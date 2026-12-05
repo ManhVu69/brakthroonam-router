@@ -4,6 +4,14 @@ const { resolveDirectHost } = require('./googleDnsHelper');
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || ['1071006060591-tmhssin2h21lcre235vtolojh4g403ep', 'apps.googleusercontent.com'].join('.');
 const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || ['GOCSPX', 'K58FWR486LdLJ1mLB8sXC4z6qDAf'].join('-');
 
+const ANTIGRAVITY_API_HOST = 'daily-cloudcode-pa.googleapis.com';
+const ANTIGRAVITY_CLIENT_VERSION = process.env.ANTIGRAVITY_CLIENT_VERSION || '2.24.0';
+const ANTIGRAVITY_HEADERS = {
+  'User-Agent': `antigravity/hub/${ANTIGRAVITY_CLIENT_VERSION} win32/x64`,
+  'X-Client-Name': 'antigravity',
+  'X-Client-Version': ANTIGRAVITY_CLIENT_VERSION
+};
+
 const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/cloud-platform',
   'https://www.googleapis.com/auth/userinfo.email',
@@ -139,13 +147,12 @@ async function getUserInfo(accessToken) {
 
 async function loadCodeAssist(accessToken) {
   try {
-    const res = await makeHttpsRequest('https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', {
+    const res = await makeHttpsRequest(`https://${ANTIGRAVITY_API_HOST}/v1internal:loadCodeAssist`, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'antigravity/1.10.0 windows/amd64',
-        'X-Goog-Api-Client': 'google-cloud-sdk vscode_cloudshelleditor/0.1'
+        ...ANTIGRAVITY_HEADERS
       }
     }, {
       metadata: {
@@ -153,50 +160,104 @@ async function loadCodeAssist(accessToken) {
         platform: 'WINDOWS_AMD64',
         pluginType: 'GEMINI',
         ideName: 'antigravity',
-        ideVersion: '1.10.0'
+        ideVersion: ANTIGRAVITY_CLIENT_VERSION
       },
       mode: 1
     });
 
     if (res.status === 200 && res.data) {
       const proj = res.data.cloudaicompanionProject?.id || res.data.cloudaicompanionProject || 'aicode-consumers';
-      return { projectId: proj, data: res.data };
+      const paidId = String(res.data?.paidTier?.id || res.data?.currentTier?.id || '').toLowerCase();
+      let tier = 'free';
+      let tierLabel = res.data?.paidTier?.name || res.data?.currentTier?.name || 'Free Tier';
+      if (paidId.includes('ultra')) {
+        tier = 'ultra';
+        tierLabel = res.data?.paidTier?.name || 'Google AI Ultra';
+      } else if (paidId.includes('pro')) {
+        tier = 'pro';
+        tierLabel = res.data?.paidTier?.name || 'Google AI Pro';
+      }
+      return { projectId: proj, tier, tierLabel, data: res.data, status: res.status };
     }
+    return { projectId: 'aicode-consumers', tier: 'free', tierLabel: 'Free Tier', status: res.status, data: res.data };
   } catch (err) {
     console.warn('[GoogleAuth] loadCodeAssist warning:', err.message);
+    return { projectId: 'aicode-consumers', tier: 'free', tierLabel: 'Free Tier', status: 0, error: err.message };
   }
-  return { projectId: 'aicode-consumers' };
 }
 
-async function fetchAvailableModels(accessToken, projectId = '') {
+function parseGoogleModelEntry(id, v) {
+  const obj = (typeof v === 'object' && v !== null) ? v : {};
+  const name = obj.displayName || obj.title || obj.name || id;
+  const remainingFraction = obj.quotaInfo?.remainingFraction !== undefined
+    ? Number(obj.quotaInfo.remainingFraction)
+    : null;
+  return {
+    id,
+    name,
+    disabled: Boolean(obj.disabled) || id.endsWith('-disabled'),
+    tagTitle: obj.tagTitle || null,
+    maxTokens: obj.maxTokens || null,
+    maxOutputTokens: obj.maxOutputTokens || null,
+    supportsThinking: Boolean(obj.supportsThinking),
+    thinkingLevel: obj.thinkingLevel || null,
+    recommended: Boolean(obj.recommended),
+    remainingFraction,
+    resetTime: obj.quotaInfo?.resetTime || null,
+    isInternal: Boolean(obj.isInternal) || /^(tab_|chat_)/.test(id) || id.endsWith('-sonar') || id.endsWith('-tiered') || !obj.displayName
+  };
+}
+
+async function fetchAvailableModelsDetailed(accessToken, projectId = '') {
   try {
     const proj = projectId || 'aicode-consumers';
-    const res = await makeHttpsRequest('https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels', {
+    const res = await makeHttpsRequest(`https://${ANTIGRAVITY_API_HOST}/v1internal:fetchAvailableModels`, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'antigravity/1.10.0 windows/amd64',
-        'X-Goog-Api-Client': 'google-cloud-sdk vscode_cloudshelleditor/0.1'
+        ...ANTIGRAVITY_HEADERS
       }
     }, { project: proj });
 
-    if (res.status === 200 && res.data) {
+    if (res.status !== 200) {
+      const errMsg = res.data?.error?.message || (typeof res.data === 'string' ? res.data.slice(0, 200) : '') || `HTTP ${res.status}`;
+      return { ok: false, status: res.status, error: errMsg, models: [] };
+    }
+
+    if (res.data) {
+      let parsed = [];
       if (Array.isArray(res.data.models)) {
-        return res.data.models.map(m => ({
-          id: m.id || m.model || m.name,
-          name: m.displayName || m.name || m.id
-        }));
+        parsed = res.data.models.map(m => {
+          if (typeof m === 'string') return parseGoogleModelEntry(m, null);
+          const id = m.id || m.model || m.modelId || m.name;
+          return id ? parseGoogleModelEntry(id, m) : null;
+        }).filter(Boolean);
+      } else if (typeof res.data.models === 'object' && res.data.models !== null) {
+        parsed = Object.entries(res.data.models)
+          .map(([k, v]) => k ? parseGoogleModelEntry(k, v) : null)
+          .filter(Boolean);
       }
-      if (typeof res.data.models === 'object') {
-        return Object.entries(res.data.models).map(([k, v]) => ({
-          id: k,
-          name: v.displayName || v.name || k
-        }));
-      }
+      return {
+        ok: true,
+        status: 200,
+        models: parsed,
+        defaultAgentModelId: res.data.defaultAgentModelId || null,
+        groupedModels: res.data.groupedModels || {},
+        agentModelSorts: res.data.agentModelSorts || []
+      };
     }
   } catch (err) {
-    console.warn('[GoogleAuth] fetchAvailableModels warning:', err.message);
+    console.warn('[GoogleAuth] fetchAvailableModelsDetailed warning:', err.message);
+    return { ok: false, status: 0, error: err.message, models: [] };
+  }
+  return { ok: false, status: 500, error: 'Empty response from fetchAvailableModels', models: [] };
+}
+
+async function fetchAvailableModels(accessToken, projectId = '') {
+  const detailed = await fetchAvailableModelsDetailed(accessToken, projectId);
+  if (detailed.ok && Array.isArray(detailed.models) && detailed.models.length > 0) {
+    return detailed.models;
   }
 
   // Fallback default Antigravity models if empty
@@ -215,13 +276,12 @@ async function fetchAvailableModels(accessToken, projectId = '') {
 async function fetchQuotaSummary(accessToken, projectId = '') {
   try {
     const proj = projectId || 'aicode-consumers';
-    const res = await makeHttpsRequest('https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary', {
+    const res = await makeHttpsRequest(`https://${ANTIGRAVITY_API_HOST}/v1internal:retrieveUserQuotaSummary`, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'antigravity/1.10.0 windows/amd64',
-        'X-Goog-Api-Client': 'google-cloud-sdk vscode_cloudshelleditor/0.1'
+        ...ANTIGRAVITY_HEADERS
       }
     }, { project: proj });
 
@@ -261,11 +321,15 @@ async function fetchQuotaSummary(accessToken, projectId = '') {
 
 module.exports = {
   GOOGLE_CLIENT_ID,
+  ANTIGRAVITY_API_HOST,
+  ANTIGRAVITY_CLIENT_VERSION,
+  ANTIGRAVITY_HEADERS,
   getAuthUrl,
   exchangeCode,
   refreshAccessToken,
   getUserInfo,
   loadCodeAssist,
+  fetchAvailableModelsDetailed,
   fetchAvailableModels,
   fetchQuotaSummary
 };

@@ -5,6 +5,18 @@ import {
   Brain, Code2, TestTube, Save, Terminal, ShieldAlert, CheckCircle, X, Zap,
   RefreshCw
 } from 'lucide-react';
+import CustomSelect from './CustomSelect';
+
+function buildModelOptions(catalogModels, currentValue, includeTier = false) {
+  const opts = catalogModels.map((m) => ({
+    value: m.id,
+    label: includeTier ? `${m.id} (${m.name}) - Tier ${m.tier}` : `${m.id} (${m.name})`,
+  }));
+  if (currentValue && !opts.some((o) => o.value === currentValue)) {
+    opts.unshift({ value: currentValue, label: currentValue });
+  }
+  return opts;
+}
 
 const PRESET_COMBOS = [
   {
@@ -181,6 +193,8 @@ export default function CombosView() {
   };
 
   const isModelConnected = (m) => {
+    if (!m) return false;
+    if (m.isDiscovered || m.isReady) return true;
     if (!providers || providers.length === 0) return true;
     const p = providers.find(prov => prov.id === m.provider);
     return p ? (p.connectedCount > 0) : false;
@@ -445,15 +459,50 @@ export default function CombosView() {
   const connectedCount = catalogModels.filter(isModelConnected).length;
 
   return (
-    <>
-      <div className="page-header" style={{ marginBottom: '16px' }}>
-        <h1 className="page-title">
-          <Cpu size={26} style={{ color: 'var(--accent)' }} />
-          Điều Phối Agent & Combos Ảo
-        </h1>
-        <p className="page-subtitle">
-          Cấu hình trực tiếp mô hình AI cho từng vai trò (Plan, Code, Test, Review, Ask) & Cơ chế xoay tua 2 tầng (2-Tier Fallback).
-        </p>
+    <div className="combos-shell">
+      <div className="combos-page-header">
+        <div>
+          <h1 className="page-title">
+            <Cpu size={24} />
+            Điều Phối Agent & Combos Ảo
+          </h1>
+          <p className="page-subtitle">
+            Cấu hình mô hình AI theo vai trò (Plan, Code, Test, Review, Ask) & Cơ chế xoay tua 2 tầng.
+          </p>
+        </div>
+
+        {activeSubTab === 'roles' && (
+          <div className="combos-header-actions">
+            {syncToast && (
+              <span className="combos-toast-inline">
+                <CheckCircle size={14} /> {syncToast}
+              </span>
+            )}
+            {rolesSavedToast && (
+              <span className="combos-toast-inline">
+                <CheckCircle size={14} /> Đã kích hoạt thành công!
+              </span>
+            )}
+            <button
+              type="button"
+              className="combos-btn-pill secondary"
+              onClick={() => setIsSkillsModalOpen(true)}
+              title="Mở Trung Tâm Cài Đặt Skills & Rules cho từng nền tảng AI Agent"
+            >
+              <Zap size={14} className={syncingSkills ? 'animate-spin' : ''} />
+              <span>Cài Đặt Skills Theo Agent</span>
+            </button>
+            <button
+              type="button"
+              className="combos-btn-pill primary"
+              onClick={handleSaveAgentRoles}
+              disabled={savingRoles}
+            >
+              <Save size={14} />
+              <span>{savingRoles ? 'Đang lưu...' : 'Lưu & Kích Hoạt Ngay'}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* TOAST NOTIFICATION CHO 1-CLICK PRESET */}
@@ -462,125 +511,57 @@ export default function CombosView() {
           position: 'fixed',
           top: '24px',
           right: '24px',
-          background: 'linear-gradient(135deg, #10b981, #059669)',
-          color: '#fff',
-          padding: '12px 20px',
-          borderRadius: '10px',
-          boxShadow: '0 8px 24px rgba(16, 185, 129, 0.4)',
+          background: 'var(--bg-surface)',
+          color: 'var(--ink-primary)',
+          border: 'var(--border-width) solid var(--border-ink)',
+          padding: '10px 18px',
+          borderRadius: 'var(--radius-md)',
+          boxShadow: 'var(--shadow-mint)',
           zIndex: 9999,
-          fontWeight: '700',
-          fontSize: '13px',
+          fontWeight: 700,
+          fontSize: 'var(--text-sm)',
           display: 'flex',
           alignItems: 'center',
           gap: '8px',
-          animation: 'fadeIn 0.2s ease'
         }}>
-          <CheckCircle2 size={18} />
+          <CheckCircle2 size={16} />
           {presetToast}
         </div>
       )}
 
-      {/* MODERN SEGMENTED TAB NAVIGATION BAR */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: '24px',
-        borderBottom: '1px solid var(--border)',
-        paddingBottom: '14px',
-        flexWrap: 'wrap',
-        gap: '12px'
-      }}>
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '4px',
-          background: 'rgba(255, 255, 255, 0.03)',
-          padding: '4px',
-          borderRadius: '10px',
-          border: '1px solid rgba(255, 255, 255, 0.08)'
-        }}>
-          {/* Tab 1 Button */}
+      {/* SEGMENTED TAB NAVIGATION BAR */}
+      <div className="combos-tabs-bar">
+        <div className="combos-tab-group">
           <button
             type="button"
-            style={{
-              padding: '7px 16px',
-              fontSize: '13px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              borderRadius: '7px',
-              fontWeight: activeSubTab === 'roles' ? '500' : '450',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              border: activeSubTab === 'roles' ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid transparent',
-              background: activeSubTab === 'roles' ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
-              color: activeSubTab === 'roles' ? '#fff' : 'var(--text-muted)',
-              boxShadow: activeSubTab === 'roles' ? '0 1px 3px rgba(0, 0, 0, 0.3)' : 'none'
-            }}
+            className={`combos-tab-btn ${activeSubTab === 'roles' ? 'is-active' : ''}`}
             onClick={() => {
               setActiveSubTab('roles');
               window.location.hash = '#combos';
             }}
           >
-            <Bot size={15} style={{ color: activeSubTab === 'roles' ? 'var(--accent-light)' : 'var(--text-dim)' }} />
+            <Bot size={15} />
             <span>Điều Phối Vai Trò & 4 Global Skills</span>
-            <span style={{
-              fontSize: '10.5px',
-              fontFamily: 'var(--font-mono)',
-              padding: '1px 6px',
-              borderRadius: '4px',
-              background: activeSubTab === 'roles' ? 'rgba(59, 130, 246, 0.15)' : 'rgba(255, 255, 255, 0.06)',
-              color: activeSubTab === 'roles' ? '#60a5fa' : 'var(--text-dim)',
-              fontWeight: '500'
-            }}>
-              Active
-            </span>
+            <span className="combos-tab-badge">Active</span>
           </button>
 
-          {/* Tab 2 Button */}
           <button
             type="button"
-            style={{
-              padding: '7px 16px',
-              fontSize: '13px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              borderRadius: '7px',
-              fontWeight: activeSubTab === 'combos' ? '500' : '450',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              border: activeSubTab === 'combos' ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid transparent',
-              background: activeSubTab === 'combos' ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
-              color: activeSubTab === 'combos' ? '#fff' : 'var(--text-muted)',
-              boxShadow: activeSubTab === 'combos' ? '0 1px 3px rgba(0, 0, 0, 0.3)' : 'none'
-            }}
+            className={`combos-tab-btn ${activeSubTab === 'combos' ? 'is-active' : ''}`}
             onClick={() => {
               setActiveSubTab('combos');
               window.location.hash = '#combos/custom';
             }}
           >
-            <Layers size={15} style={{ color: activeSubTab === 'combos' ? 'var(--accent-light)' : 'var(--text-dim)' }} />
+            <Layers size={15} />
             <span>Quản Lý Combos & Virtual Models</span>
-            <span style={{
-              fontSize: '10.5px',
-              fontFamily: 'var(--font-mono)',
-              padding: '1px 6px',
-              borderRadius: '4px',
-              background: activeSubTab === 'combos' ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.06)',
-              color: activeSubTab === 'combos' ? '#fff' : 'var(--text-dim)',
-              fontWeight: '500'
-            }}>
-              {combos.length} Combos
-            </span>
+            <span className="combos-tab-badge">{combos.length} Combos</span>
           </button>
         </div>
 
-        {/* Tab mode indicator guide */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--text-dim)' }}>
+        <div className="combos-mode-guide">
           <span>Chế độ xem:</span>
-          <strong style={{ color: '#fff' }}>
+          <strong>
             {activeSubTab === 'roles' ? 'Phân Công Vai Trò Multi-Agent' : 'Danh Sách Combos & Tra Cứu Model'}
           </strong>
         </div>
@@ -590,452 +571,237 @@ export default function CombosView() {
       {/* TAB 1: AGENT ROLES & TASK ROUTING                                        */}
       {/* ========================================================================= */}
       {activeSubTab === 'roles' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {/* Top Banner & Save Action */}
-          <div style={{
-            background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.12), rgba(18, 19, 26, 0.8))',
-            border: '1px solid rgba(99, 102, 241, 0.25)',
-            borderRadius: 'var(--radius-lg)',
-            padding: '18px 22px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '16px',
-            boxShadow: 'var(--shadow-card)'
-          }}>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#a5b4fc', fontWeight: '800', fontSize: '15px' }}>
-                <Sparkles size={18} /> Trung Tâm Điều Phối Tác Vụ Cho AI Agent (Agent Task Routing Hub)
-              </div>
-              <div style={{ fontSize: '13px', color: '#cbd5e1', marginTop: '4px', lineHeight: 1.5 }}>
-                Tất cả thay đổi tại đây được <strong>đồng bộ tự động 100%</strong> với Antigravity Multi-Agent Pipeline và tự động tạo Virtual Combos tương ứng cho Cursor, Cline, Claude Code qua endpoint OpenAI.
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-              {syncToast && (
-                <span style={{ fontSize: '12px', color: '#38bdf8', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <CheckCircle size={15} /> {syncToast}
-                </span>
-              )}
-              {rolesSavedToast && (
-                <span style={{ fontSize: '12px', color: 'var(--success)', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <CheckCircle size={15} /> Đã kích hoạt thành công!
-                </span>
-              )}
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setIsSkillsModalOpen(true)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '9px 16px',
-                  fontSize: '13px',
-                  background: 'rgba(56, 189, 248, 0.08)',
-                  borderColor: 'rgba(56, 189, 248, 0.25)',
-                  color: '#38bdf8'
-                }}
-                title="Mở Trung Tâm Cài Đặt Skills & Rules cho từng nền tảng AI Agent (Antigravity, Codex, Claude)"
-              >
-                <Zap size={15} className={syncingSkills ? 'animate-spin' : ''} />
-                <span>Cài Đặt Skills Theo Agent...</span>
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={handleSaveAgentRoles}
-                disabled={savingRoles}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '9px 18px',
-                  fontSize: '13px',
-                  boxShadow: '0 4px 14px rgba(99, 102, 241, 0.4)'
-                }}
-              >
-                <Save size={15} />
-                {savingRoles ? 'Đang lưu & đồng bộ...' : 'Lưu & Kích Hoạt Ngay'}
-              </button>
-            </div>
-          </div>
-
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
           {/* VISUAL PIPELINE WORKFLOW */}
           {agentRoles && (
-            <div style={{
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius-lg)',
-              padding: '16px 24px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '12px',
-              overflowX: 'auto',
-              boxShadow: 'var(--shadow-card)'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: '160px' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <Brain size={18} />
-                </div>
+            <div className="combos-pipeline-strip">
+              <div className="pipeline-step-node">
+                <div className="pipeline-step-icon"><Brain size={16} /></div>
                 <div>
-                  <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Pha 1: Lên Plan</div>
-                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Architect Planner</div>
-                  <div style={{ fontSize: '11px', color: '#c084fc', fontFamily: 'JetBrains Mono', marginTop: '1px' }}>{agentRoles.planner?.primaryModel}</div>
+                  <div className="pipeline-step-kicker">Pha 1: Lên Plan</div>
+                  <div className="pipeline-step-title">Architect Planner</div>
+                  <div className="pipeline-step-model">{agentRoles.planner?.primaryModel}</div>
                 </div>
               </div>
 
-              <ArrowRight size={16} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+              <ArrowRight size={15} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: '160px' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <Code2 size={18} />
-                </div>
+              <div className="pipeline-step-node">
+                <div className="pipeline-step-icon"><Code2 size={16} /></div>
                 <div>
-                  <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Pha 2: Viết Code</div>
-                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Lead Coder</div>
-                  <div style={{ fontSize: '11px', color: '#38bdf8', fontFamily: 'JetBrains Mono', marginTop: '1px' }}>{agentRoles.coder?.primaryModel}</div>
+                  <div className="pipeline-step-kicker">Pha 2: Viết Code</div>
+                  <div className="pipeline-step-title">Lead Coder</div>
+                  <div className="pipeline-step-model">{agentRoles.coder?.primaryModel}</div>
                 </div>
               </div>
 
-              <ArrowRight size={16} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+              <ArrowRight size={15} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: '160px' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <TestTube size={18} />
-                </div>
+              <div className="pipeline-step-node">
+                <div className="pipeline-step-icon"><TestTube size={16} /></div>
                 <div>
-                  <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Pha 3: Viết Test</div>
-                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Automated Tester</div>
-                  <div style={{ fontSize: '11px', color: '#34d399', fontFamily: 'JetBrains Mono', marginTop: '1px' }}>{agentRoles.tester?.primaryModel}</div>
+                  <div className="pipeline-step-kicker">Pha 3: Viết Test</div>
+                  <div className="pipeline-step-title">Automated Tester</div>
+                  <div className="pipeline-step-model">{agentRoles.tester?.primaryModel}</div>
                 </div>
               </div>
 
-              <ArrowRight size={16} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+              <ArrowRight size={15} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: '160px' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'rgba(244, 63, 94, 0.15)', color: '#f87171', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <ShieldCheck size={18} />
-                </div>
+              <div className="pipeline-step-node">
+                <div className="pipeline-step-icon"><ShieldCheck size={16} /></div>
                 <div>
-                  <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Pha 4: Thẩm định</div>
-                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Parallel Review</div>
-                  <div style={{ fontSize: '11px', color: '#f87171', fontFamily: 'JetBrains Mono', marginTop: '1px' }}>3 Reviewers song song</div>
+                  <div className="pipeline-step-kicker">Pha 4: Thẩm định</div>
+                  <div className="pipeline-step-title">Parallel Review</div>
+                  <div className="pipeline-step-model">3 Reviewers song song</div>
                 </div>
               </div>
 
-              <div style={{ width: '1px', height: '36px', background: 'rgba(255,255,255,0.1)', margin: '0 4px', flexShrink: 0 }} />
+              <div style={{ width: '1px', height: '32px', background: 'var(--border-subtle)', flexShrink: 0 }} />
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: '170px' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'rgba(52, 211, 153, 0.15)', color: '#34d399', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <Sparkles size={18} />
-                </div>
+              <div className="pipeline-step-node">
+                <div className="pipeline-step-icon"><Sparkles size={16} /></div>
                 <div>
-                  <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Cố Vấn (/ask)</div>
-                  <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Principal Advisor</div>
-                  <div style={{ fontSize: '11px', color: '#34d399', fontFamily: 'JetBrains Mono', marginTop: '1px' }}>{agentRoles.ask?.primaryModel || 'gemini-3.8-flash-high'}</div>
+                  <div className="pipeline-step-kicker">Cố Vấn (/ask)</div>
+                  <div className="pipeline-step-title">Principal Advisor</div>
+                  <div className="pipeline-step-model">{agentRoles.ask?.primaryModel || 'gemini-3.8-flash-high'}</div>
                 </div>
               </div>
             </div>
           )}
 
-          {/* 4 GLOBAL SKILLS DIRECTORY & STATUS */}
-          {agentRoles && (
-            <div style={{
-              background: 'linear-gradient(135deg, rgba(20, 24, 38, 0.95), rgba(15, 17, 26, 0.95))',
-              border: '1px solid rgba(56, 189, 248, 0.3)',
-              borderRadius: 'var(--radius-lg)',
-              padding: '22px 24px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '18px',
-              boxShadow: '0 8px 30px rgba(0, 0, 0, 0.35)'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', paddingBottom: '14px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <div style={{
-                    width: '38px', height: '38px', borderRadius: '10px',
-                    background: 'linear-gradient(135deg, #0ea5e9, #6366f1)',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff',
-                    boxShadow: '0 4px 12px rgba(14, 165, 233, 0.4)'
-                  }}>
-                    <Terminal size={20} />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '16px', fontWeight: '800', color: '#fff', letterSpacing: '-0.2px' }}>
-                      Bảng Điều Khiển 4 Kỹ Năng Toàn Cục (Global Skills: /todo, /fix, /planning, /ask)
-                    </div>
-                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                      Tự động đồng bộ sang <code style={{ color: '#38bdf8' }}>~/.gemini/config/skills/</code>. Mọi dự án mở trong Antigravity hoặc Claude Code đều kích hoạt được ngay.
-                    </div>
-                  </div>
-                </div>
+          {/* 4 GLOBAL SKILLS DIRECTORY & STATUS (COMPACT) */}
+          {agentRoles && (() => {
+            const planningModelVal = agentRoles.pipelinePolicy?.planningModel || agentRoles.planner?.primaryModel || catalogModels[0]?.id || 'gemini-3.8-flash-high';
+            const askModelVal = agentRoles.pipelinePolicy?.askModel || agentRoles.ask?.primaryModel || agentRoles.planner?.primaryModel || catalogModels[0]?.id || 'gemini-3.8-flash-high';
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <span className="badge badge-success" style={{ fontSize: '11.5px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <CheckCircle2 size={13} /> 4/4 Skills Toàn Cục Sẵn Sàng
+            return (
+              <div className="combos-panel">
+                <div className="combos-panel-head">
+                  <div className="combos-panel-head-left">
+                    <div className="combos-panel-icon"><Terminal size={18} /></div>
+                    <div>
+                      <div className="combos-panel-title">
+                        4 Kỹ Năng Toàn Cục (/todo, /fix, /planning, /ask)
+                      </div>
+                      <div className="combos-panel-sub">
+                        Đồng bộ tự động sang <code>~/.gemini/config/skills/</code>
+                      </div>
+                    </div>
+                  </div>
+                  <span className="combos-status-badge">
+                    <CheckCircle2 size={13} /> 4/4 Skills Sẵn Sàng
                   </span>
                 </div>
-              </div>
 
-              {/* 4 Skills Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '14px' }}>
-                {/* Skill /todo */}
-                <div style={{ background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(255, 255, 255, 0.07)', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '13px', fontWeight: '800', color: '#a855f7', fontFamily: 'JetBrains Mono', background: 'rgba(168, 85, 247, 0.15)', padding: '2px 8px', borderRadius: '6px' }}>
-                      /todo
-                    </span>
-                    <span style={{ fontSize: '11px', color: '#34d399', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <CheckCircle2 size={12} /> Global Active
-                    </span>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Chu Trình Toàn Diện (Full Pipeline)</div>
-                    <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px', lineHeight: 1.45 }}>
-                      Lập kế hoạch ➔ Cổng duyệt người dùng ➔ Vòng lặp [Code ➔ Test ➔ Review] tối đa {agentRoles.pipelinePolicy?.maxLoopRetries || 3} lần ➔ Ngắt mạch giải trình RCA lần {(agentRoles.pipelinePolicy?.maxLoopRetries || 3) + 1}.
+                <div className="global-skills-grid">
+                  {/* Skill /todo */}
+                  <div className="skill-card-lock">
+                    <div className="skill-card-top">
+                      <span className="skill-cmd-pill">/todo</span>
+                      <span className="skill-active-tag"><CheckCircle2 size={12} /> Global Active</span>
+                    </div>
+                    <div className="skill-card-title">Chu Trình Toàn Diện</div>
+                    <div className="skill-card-desc">
+                      Plan → Duyệt → Vòng lặp Code/Test/Review (tối đa {agentRoles.pipelinePolicy?.maxLoopRetries || 3} lần).
+                    </div>
+                    <div className="skill-models-list">
+                      <div><strong>Plan:</strong> <span className="skill-model-mono">{agentRoles.planner?.primaryModel}</span></div>
+                      <div><strong>Code:</strong> <span className="skill-model-mono">{agentRoles.coder?.primaryModel}</span></div>
+                      <div><strong>Test:</strong> <span className="skill-model-mono">{agentRoles.tester?.primaryModel}</span></div>
                     </div>
                   </div>
-                  <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.06)', paddingTop: '8px', fontSize: '11px', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <div>• <strong>Plan:</strong> <span style={{ color: '#c084fc', fontFamily: 'JetBrains Mono' }}>{agentRoles.planner?.primaryModel}</span></div>
-                    <div>• <strong>Code:</strong> <span style={{ color: '#38bdf8', fontFamily: 'JetBrains Mono' }}>{agentRoles.coder?.primaryModel}</span></div>
-                    <div>• <strong>Test:</strong> <span style={{ color: '#34d399', fontFamily: 'JetBrains Mono' }}>{agentRoles.tester?.primaryModel}</span></div>
-                    <div>• <strong>Review:</strong> <span style={{ color: '#f87171', fontFamily: 'JetBrains Mono' }}>3 Reviewers song song</span></div>
-                  </div>
-                </div>
 
-                {/* Skill /fix */}
-                <div style={{ background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(255, 255, 255, 0.07)', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '13px', fontWeight: '800', color: '#38bdf8', fontFamily: 'JetBrains Mono', background: 'rgba(56, 189, 248, 0.15)', padding: '2px 8px', borderRadius: '6px' }}>
-                      /fix
-                    </span>
-                    <span style={{ fontSize: '11px', color: '#34d399', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <CheckCircle2 size={12} /> Global Active
-                    </span>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Sửa Lỗi Nhanh Theo Vết (Targeted Fix)</div>
-                    <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px', lineHeight: 1.45 }}>
-                      Bỏ qua lập plan mới, đi thẳng vào vòng lặp [Code ➔ Test ➔ Review] tối đa {agentRoles.pipelinePolicy?.maxLoopRetries || 3} lần ➔ Ngắt mạch RCA lần {(agentRoles.pipelinePolicy?.maxLoopRetries || 3) + 1}.
+                  {/* Skill /fix */}
+                  <div className="skill-card-lock">
+                    <div className="skill-card-top">
+                      <span className="skill-cmd-pill">/fix</span>
+                      <span className="skill-active-tag"><CheckCircle2 size={12} /> Global Active</span>
+                    </div>
+                    <div className="skill-card-title">Sửa Lỗi Theo Vết</div>
+                    <div className="skill-card-desc">
+                      Bỏ qua plan mới, đi thẳng vào vòng lặp Code → Test → Review tối đa {agentRoles.pipelinePolicy?.maxLoopRetries || 3} lần.
+                    </div>
+                    <div className="skill-models-list">
+                      <div><strong>Code:</strong> <span className="skill-model-mono">{agentRoles.coder?.primaryModel}</span></div>
+                      <div><strong>Test:</strong> <span className="skill-model-mono">{agentRoles.tester?.primaryModel}</span></div>
+                      <div><strong>Review:</strong> <span className="skill-model-mono">3 Reviewers</span></div>
                     </div>
                   </div>
-                  <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.06)', paddingTop: '8px', fontSize: '11px', color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <div>• <strong>Tiền đề:</strong> Cần cung cấp bug log, stack trace hoặc plan trước đó</div>
-                    <div>• <strong>Code:</strong> <span style={{ color: '#38bdf8', fontFamily: 'JetBrains Mono' }}>{agentRoles.coder?.primaryModel}</span></div>
-                    <div>• <strong>Test & Review:</strong> <span style={{ color: '#34d399', fontFamily: 'JetBrains Mono' }}>{agentRoles.tester?.primaryModel}</span> & Reviewers</div>
-                  </div>
-                </div>
 
-                {/* Skill /planning */}
-                <div style={{ background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(255, 255, 255, 0.07)', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '13px', fontWeight: '800', color: '#eab308', fontFamily: 'JetBrains Mono', background: 'rgba(234, 179, 8, 0.15)', padding: '2px 8px', borderRadius: '6px' }}>
-                      /planning
-                    </span>
-                    <span style={{ fontSize: '11px', color: '#34d399', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <CheckCircle2 size={12} /> Global Active
-                    </span>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Kiến Trúc & Phân Rã Task (Design Only)</div>
-                    <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px', lineHeight: 1.45 }}>
-                      Phân tích bóc tách luồng dữ liệu, lập task list kiến trúc, bắt buộc phản biện ngược (Devil's Advocate). Dừng lại lưu Plan, <strong>KHÔNG viết code</strong>.
+                  {/* Skill /planning */}
+                  <div className="skill-card-lock">
+                    <div className="skill-card-top">
+                      <span className="skill-cmd-pill is-peach">/planning</span>
+                      <span className="skill-active-tag"><CheckCircle2 size={12} /> Global Active</span>
+                    </div>
+                    <div className="skill-card-title">Kiến Trúc & Phân Rã Task</div>
+                    <div className="skill-card-desc">
+                      Phân tích luồng dữ liệu, lập task list và phản biện ngược (không viết code).
+                    </div>
+                    <div className="skill-models-list">
+                      <label className="skill-select-label">Model Điều Phối Planning:</label>
+                      <CustomSelect
+                        size="sm"
+                        className="mono-text"
+                        ariaLabel="Model Điều Phối Planning"
+                        value={planningModelVal}
+                        onChange={(val) => updatePipelinePolicy('planningModel', val)}
+                        options={buildModelOptions(catalogModels, planningModelVal)}
+                      />
                     </div>
                   </div>
-                  <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.06)', paddingTop: '8px' }}>
-                    <label style={{ fontSize: '10.5px', color: '#cbd5e1', fontWeight: '600', display: 'block', marginBottom: '4px' }}>Model Điều Phối Planning:</label>
-                    <select
-                      className="form-input"
-                      value={agentRoles.pipelinePolicy?.planningModel || agentRoles.planner?.primaryModel || 'gemini-3.8-flash-high'}
-                      onChange={(e) => updatePipelinePolicy('planningModel', e.target.value)}
-                      style={{ width: '100%', fontSize: '12px', fontFamily: 'JetBrains Mono', background: '#12131a', padding: '4px 8px', height: '32px' }}
-                    >
-                      {catalogModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.id} ({m.name})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
 
-                {/* Skill /ask */}
-                <div style={{ background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(255, 255, 255, 0.07)', borderRadius: '12px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '13px', fontWeight: '800', color: '#10b981', fontFamily: 'JetBrains Mono', background: 'rgba(16, 185, 129, 0.15)', padding: '2px 8px', borderRadius: '6px' }}>
-                      /ask
-                    </span>
-                    <span style={{ fontSize: '11px', color: '#34d399', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <CheckCircle2 size={12} /> Global Active
-                    </span>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: '700', color: '#fff' }}>Tham Vấn Kỹ Thuật Đa Chiều (4-Persona)</div>
-                    <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px', lineHeight: 1.45 }}>
-                      Tham vấn qua 4 chuyên gia (Systems Designer, Tech Strategist, Scalability, Risk). Kỹ thuật Internal Multi-Persona, phản hồi thẳng thắn, <strong>Read-only (không sửa file)</strong>.
+                  {/* Skill /ask */}
+                  <div className="skill-card-lock">
+                    <div className="skill-card-top">
+                      <span className="skill-cmd-pill is-peach">/ask</span>
+                      <span className="skill-active-tag"><CheckCircle2 size={12} /> Global Active</span>
                     </div>
-                  </div>
-                  <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.06)', paddingTop: '8px' }}>
-                    <label style={{ fontSize: '10.5px', color: '#cbd5e1', fontWeight: '600', display: 'block', marginBottom: '4px' }}>Model Điều Phối Ask:</label>
-                    <select
-                      className="form-input"
-                      value={agentRoles.pipelinePolicy?.askModel || agentRoles.planner?.primaryModel || 'gemini-3.8-flash-high'}
-                      onChange={(e) => updatePipelinePolicy('askModel', e.target.value)}
-                      style={{ width: '100%', fontSize: '12px', fontFamily: 'JetBrains Mono', background: '#12131a', padding: '4px 8px', height: '32px' }}
-                    >
-                      {catalogModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.id} ({m.name})
-                        </option>
-                      ))}
-                    </select>
+                    <div className="skill-card-title">Tham Vấn Đa Chiều</div>
+                    <div className="skill-card-desc">
+                      Phản biện kiến trúc qua 4 chuyên gia ở chế độ Read-only (không sửa file).
+                    </div>
+                    <div className="skill-models-list">
+                      <label className="skill-select-label">Model Điều Phối Ask:</label>
+                      <CustomSelect
+                        size="sm"
+                        className="mono-text"
+                        ariaLabel="Model Điều Phối Ask"
+                        value={askModelVal}
+                        onChange={(val) => updatePipelinePolicy('askModel', val)}
+                        options={buildModelOptions(catalogModels, askModelVal)}
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
-          {/* PIPELINE EXECUTION & LOOP POLICY CARD */}
+          {/* COMPACT PIPELINE SETTINGS BAR */}
           {agentRoles && (
-            <div style={{
-              background: 'linear-gradient(135deg, rgba(30, 32, 48, 0.95), rgba(18, 19, 28, 0.95))',
-              border: '1px solid rgba(99, 102, 241, 0.35)',
-              borderRadius: 'var(--radius-lg)',
-              padding: '22px 24px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '18px',
-              boxShadow: '0 8px 30px rgba(0, 0, 0, 0.35)'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', paddingBottom: '14px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <div style={{
-                    width: '38px', height: '38px', borderRadius: '10px',
-                    background: 'linear-gradient(135deg, #6366f1, #a855f7)',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff',
-                    boxShadow: '0 4px 12px rgba(99, 102, 241, 0.4)'
-                  }}>
-                    <Zap size={20} />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '16px', fontWeight: '800', color: '#fff', letterSpacing: '-0.2px' }}>
-                      Cấu Hình Chu Trình Pipeline (/todo) & Chốt Ngắt Mạch Tuần Hoàn
-                    </div>
-                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                      Điều phối tập trung chu trình thực hiện: Lên Plan, Chờ xác nhận, Vòng lặp Code - Test - Review tối đa 3 lần và Ngắt mạch giải trình RCA ở lần 4.
-                    </div>
-                  </div>
+            <div className="pipeline-settings-bar">
+              <div className="pipeline-settings-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Zap size={16} />
+                  <span className="combos-panel-title">Cấu Hình Chu Trình Pipeline (/todo) & Ngắt Mạch</span>
                 </div>
-
-                <span className="badge badge-primary" style={{ fontSize: '11.5px', padding: '4px 10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Sparkles size={13} /> Áp dụng toàn cục cho mọi Agent AI
+                <span className="combos-status-badge">
+                  <Sparkles size={12} /> Áp dụng toàn cục
                 </span>
               </div>
 
-              {/* 4 Steps Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>
-                {/* 1. Planning Gate */}
-                <div style={{ background: 'rgba(0, 0, 0, 0.3)', border: '1px solid rgba(255, 255, 255, 0.06)', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '11px', fontWeight: '800', color: '#c084fc', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                      Pha 1: Lên Kế Hoạch
-                    </span>
-                    <span style={{ fontSize: '10.5px', background: 'rgba(192, 132, 252, 0.15)', color: '#c084fc', padding: '2px 6px', borderRadius: '4px', fontWeight: '700' }}>
-                      {agentRoles.planner?.primaryModel || 'gemini-3.8-flash-high'}
-                    </span>
+              <div className="pipeline-settings-grid">
+                <div className="pipeline-setting-cell">
+                  <div>
+                    <div className="pipeline-cell-label">Pha 1 · Model Plan</div>
+                    <div className="pipeline-cell-value">{agentRoles.planner?.primaryModel || 'gemini-3.8-flash-high'}</div>
                   </div>
-                  <div style={{ fontSize: '12.5px', fontWeight: '700', color: '#fff' }}>
-                    Architect Planner
-                  </div>
-                  <p style={{ fontSize: '11.5px', color: 'var(--text-muted)', margin: 0, lineHeight: 1.45 }}>
-                    Phân tích bóc tách luồng dữ liệu, lập task list kiến trúc và phân tích bắt buộc <strong>Tư Duy Ngược (Devil's Advocate & Pre-Mortem)</strong>.
-                  </p>
                 </div>
 
-                {/* 2. Approval Gate */}
-                <div style={{ background: 'rgba(0, 0, 0, 0.3)', border: '1px solid rgba(255, 255, 255, 0.06)', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '11px', fontWeight: '800', color: '#38bdf8', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                      Pha 2: Cổng Duyệt
-                    </span>
-                    <label className="switch">
-                      <input
-                        type="checkbox"
-                        checked={agentRoles.pipelinePolicy?.requirePlanApproval !== false}
-                        onChange={(e) => updatePipelinePolicy('requirePlanApproval', e.target.checked)}
-                      />
-                      <span className="slider"></span>
-                    </label>
-                  </div>
-                  <div style={{ fontSize: '12.5px', fontWeight: '700', color: '#fff' }}>
-                    Human Approval Gate
-                  </div>
-                  <p style={{ fontSize: '11.5px', color: 'var(--text-muted)', margin: 0, lineHeight: 1.45 }}>
-                    {agentRoles.pipelinePolicy?.requirePlanApproval !== false ? (
-                      <span style={{ color: '#38bdf8' }}>
-                        ● <strong>Bắt buộc dừng lại</strong> chờ người dùng bấm xác nhận kế hoạch trước khi code (Tuyệt đối không tự ý nhảy cóc).
-                      </span>
-                    ) : (
-                      <span>Tự động duyệt và viết code ngay lập tức (Fast-track).</span>
-                    )}
-                  </p>
-                </div>
-
-                {/* 3. Loop Code -> Test -> Review */}
-                <div style={{ background: 'rgba(0, 0, 0, 0.3)', border: '1px solid rgba(255, 255, 255, 0.06)', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '11px', fontWeight: '800', color: '#34d399', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                      Pha 3: Vòng Tuần Hoàn Khép Kín
-                    </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ fontSize: '11px', color: '#cbd5e1', fontWeight: '600' }}>Tối đa:</span>
-                      <input
-                        type="number"
-                        min="1"
-                        max="5"
-                        value={agentRoles.pipelinePolicy?.maxLoopRetries || 3}
-                        onChange={(e) => updatePipelinePolicy('maxLoopRetries', parseInt(e.target.value) || 3)}
-                        style={{
-                          width: '46px',
-                          padding: '2px 6px',
-                          background: '#12131a',
-                          border: '1px solid var(--border-hover)',
-                          borderRadius: '6px',
-                          color: '#34d399',
-                          fontWeight: '800',
-                          fontSize: '12px',
-                          textAlign: 'center'
-                        }}
-                      />
-                      <span style={{ fontSize: '11px', color: '#cbd5e1' }}>lần</span>
+                <div className="pipeline-setting-cell">
+                  <div>
+                    <div className="pipeline-cell-label">Pha 2 · Cổng Duyệt</div>
+                    <div className="pipeline-cell-value">
+                      {agentRoles.pipelinePolicy?.requirePlanApproval !== false ? 'Bắt buộc dừng duyệt' : 'Tự động duyệt'}
                     </div>
                   </div>
-                  <div style={{ fontSize: '12.5px', fontWeight: '700', color: '#fff' }}>
-                    Code ➔ Test ➔ Review
-                  </div>
-                  <p style={{ fontSize: '11.5px', color: 'var(--text-muted)', margin: 0, lineHeight: 1.45 }}>
-                    Tự động quay lại khâu <strong>Code</strong> để sửa khi khâu Test hoặc Review phát hiện bug. Chu trình lặp tối đa <strong>{agentRoles.pipelinePolicy?.maxLoopRetries || 3} lần</strong> liên tiếp.
-                  </p>
+                  <label className="fleet-switch" title="Bật/Tắt cổng duyệt kế hoạch">
+                    <input
+                      type="checkbox"
+                      checked={agentRoles.pipelinePolicy?.requirePlanApproval !== false}
+                      onChange={(e) => updatePipelinePolicy('requirePlanApproval', e.target.checked)}
+                    />
+                    <span className="fleet-slider"></span>
+                  </label>
                 </div>
 
-                {/* 4. Circuit Breaker at 4th */}
-                <div style={{ background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '11px', fontWeight: '800', color: '#f87171', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                      Pha 4: Ngắt Mạch Lần {(agentRoles.pipelinePolicy?.maxLoopRetries || 3) + 1}
-                    </span>
-                    <span style={{ fontSize: '10px', background: '#ef4444', color: '#fff', padding: '2px 6px', borderRadius: '4px', fontWeight: '800' }}>
-                      CIRCUIT BREAKER
-                    </span>
+                <div className="pipeline-setting-cell">
+                  <div>
+                    <div className="pipeline-cell-label">Pha 3 · Lặp Tối Đa</div>
+                    <div className="pipeline-cell-value">Code → Test → Review</div>
                   </div>
-                  <div style={{ fontSize: '12.5px', fontWeight: '700', color: '#fff' }}>
-                    Dừng Hẳn & Báo Cáo Giải Pháp
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <input
+                      type="number"
+                      min="1"
+                      max="5"
+                      className="pipeline-number-input"
+                      value={agentRoles.pipelinePolicy?.maxLoopRetries || 3}
+                      onChange={(e) => updatePipelinePolicy('maxLoopRetries', parseInt(e.target.value, 10) || 3)}
+                    />
+                    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>lần</span>
                   </div>
-                  <p style={{ fontSize: '11.5px', color: '#fca5a5', margin: 0, lineHeight: 1.45 }}>
-                    Đến lần thứ <strong>{(agentRoles.pipelinePolicy?.maxLoopRetries || 3) + 1}</strong> nếu vẫn còn bug: <strong>BẮT BUỘC DỪNG TOÀN BỘ PIPELINE</strong>. Agent lập báo cáo Root Cause Analysis (RCA) giải trình lý do không thể sửa và đưa ra 2–3 phương án giải quyết để người dùng lựa chọn.
-                  </p>
+                </div>
+
+                <div className="pipeline-setting-cell is-breaker">
+                  <div>
+                    <div className="pipeline-cell-label">Pha 4 · Circuit Breaker</div>
+                    <div className="pipeline-cell-value">
+                      Ngắt mạch & RCA ở lần {(agentRoles.pipelinePolicy?.maxLoopRetries || 3) + 1}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1139,18 +905,14 @@ export default function CombosView() {
                         </label>
                         <span style={{ fontSize: '10px', color: '#c084fc', fontWeight: '600' }}>Ưu tiên số 1</span>
                       </div>
-                      <select
-                        className="form-input"
+                      <CustomSelect
+                        size="sm"
+                        className="mono-text"
+                        ariaLabel="Primary Model Planner"
                         value={agentRoles.planner?.primaryModel || 'gemini-3.8-flash-high'}
-                        onChange={(e) => updateRolePrimary('planner', e.target.value)}
-                        style={{ width: '100%', fontSize: '13px', fontFamily: 'JetBrains Mono', background: '#12131a', border: '1px solid var(--border-hover)' }}
-                      >
-                        {catalogModels.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.id} ({m.name}) - Tier {m.tier}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => updateRolePrimary('planner', val)}
+                        options={buildModelOptions(catalogModels, agentRoles.planner?.primaryModel || 'gemini-3.8-flash-high', true)}
+                      />
                     </div>
 
                     <div>
@@ -1185,22 +947,17 @@ export default function CombosView() {
                       </div>
 
                       <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
-                        <select
-                          className="form-input"
-                          style={{ fontSize: '12px', padding: '5px 10px', height: '34px', width: '100%', background: 'transparent' }}
-                          defaultValue=""
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              addRoleFallback('planner', e.target.value);
-                              e.target.value = '';
-                            }
+                        <CustomSelect
+                          size="sm"
+                          className="mono-text"
+                          ariaLabel="Thêm model bảo hiểm Quota Planner"
+                          value=""
+                          placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
+                          onChange={(val) => {
+                            if (val) addRoleFallback('planner', val);
                           }}
-                        >
-                          <option value="" disabled>+ Thêm model vào danh sách bảo hiểm Quota...</option>
-                          {catalogModels.map(m => (
-                            <option key={m.id} value={m.id}>{m.id} ({m.name})</option>
-                          ))}
-                        </select>
+                          options={buildModelOptions(catalogModels)}
+                        />
                       </div>
                     </div>
                   </div>
@@ -1250,18 +1007,14 @@ export default function CombosView() {
                         </label>
                         <span style={{ fontSize: '10px', color: '#38bdf8', fontWeight: '600' }}>Ưu tiên số 1</span>
                       </div>
-                      <select
-                        className="form-input"
+                      <CustomSelect
+                        size="sm"
+                        className="mono-text"
+                        ariaLabel="Primary Model Coder"
                         value={agentRoles.coder?.primaryModel || 'gemini-3.8-flash-high'}
-                        onChange={(e) => updateRolePrimary('coder', e.target.value)}
-                        style={{ width: '100%', fontSize: '13px', fontFamily: 'JetBrains Mono', background: '#12131a', border: '1px solid var(--border-hover)' }}
-                      >
-                        {catalogModels.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.id} ({m.name}) - Tier {m.tier}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => updateRolePrimary('coder', val)}
+                        options={buildModelOptions(catalogModels, agentRoles.coder?.primaryModel || 'gemini-3.8-flash-high', true)}
+                      />
                     </div>
 
                     <div>
@@ -1295,22 +1048,17 @@ export default function CombosView() {
                       </div>
 
                       <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
-                        <select
-                          className="form-input"
-                          style={{ fontSize: '12px', padding: '5px 10px', height: '34px', width: '100%', background: 'transparent' }}
-                          defaultValue=""
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              addRoleFallback('coder', e.target.value);
-                              e.target.value = '';
-                            }
+                        <CustomSelect
+                          size="sm"
+                          className="mono-text"
+                          ariaLabel="Thêm model bảo hiểm Quota Coder"
+                          value=""
+                          placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
+                          onChange={(val) => {
+                            if (val) addRoleFallback('coder', val);
                           }}
-                        >
-                          <option value="" disabled>+ Thêm model vào danh sách bảo hiểm Quota...</option>
-                          {catalogModels.map(m => (
-                            <option key={m.id} value={m.id}>{m.id} ({m.name})</option>
-                          ))}
-                        </select>
+                          options={buildModelOptions(catalogModels)}
+                        />
                       </div>
                     </div>
                   </div>
@@ -1360,18 +1108,14 @@ export default function CombosView() {
                     </label>
                     <span style={{ fontSize: '10px', color: '#34d399', fontWeight: '600' }}>Ưu tiên số 1</span>
                   </div>
-                  <select
-                    className="form-input"
+                  <CustomSelect
+                    size="sm"
+                    className="mono-text"
+                    ariaLabel="Primary Model Tester"
                     value={agentRoles.tester?.primaryModel || 'gemini-3.8-flash'}
-                    onChange={(e) => updateRolePrimary('tester', e.target.value)}
-                    style={{ width: '100%', fontSize: '13px', fontFamily: 'JetBrains Mono', background: '#12131a', border: '1px solid var(--border-hover)' }}
-                  >
-                    {catalogModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.id} ({m.name}) - Tier {m.tier}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => updateRolePrimary('tester', val)}
+                    options={buildModelOptions(catalogModels, agentRoles.tester?.primaryModel || 'gemini-3.8-flash', true)}
+                  />
                 </div>
 
                 <div>
@@ -1406,22 +1150,17 @@ export default function CombosView() {
                   </div>
 
                   <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
-                    <select
-                      className="form-input"
-                      style={{ fontSize: '12px', padding: '5px 10px', height: '34px', width: '100%', background: 'transparent' }}
-                      defaultValue=""
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          addRoleFallback('tester', e.target.value);
-                          e.target.value = '';
-                        }
+                    <CustomSelect
+                      size="sm"
+                      className="mono-text"
+                      ariaLabel="Thêm model bảo hiểm Quota Tester"
+                      value=""
+                      placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
+                      onChange={(val) => {
+                        if (val) addRoleFallback('tester', val);
                       }}
-                    >
-                      <option value="" disabled>+ Thêm model vào danh sách bảo hiểm Quota...</option>
-                      {catalogModels.map(m => (
-                        <option key={m.id} value={m.id}>{m.id} ({m.name})</option>
-                      ))}
-                    </select>
+                      options={buildModelOptions(catalogModels)}
+                    />
                   </div>
                 </div>
               </div>
@@ -1471,18 +1210,14 @@ export default function CombosView() {
                     </label>
                     <span style={{ fontSize: '10px', color: '#f87171', fontWeight: '600' }}>Ưu tiên số 1</span>
                   </div>
-                  <select
-                    className="form-input"
+                  <CustomSelect
+                    size="sm"
+                    className="mono-text"
+                    ariaLabel="Primary Model Reviewer"
                     value={agentRoles.review_functional?.primaryModel || 'gemini-3.8-flash-high'}
-                    onChange={(e) => updateRolePrimary('review', e.target.value)}
-                    style={{ width: '100%', fontSize: '13px', fontFamily: 'JetBrains Mono', background: '#12131a', border: '1px solid var(--border-hover)' }}
-                  >
-                    {catalogModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.id} ({m.name}) - Tier {m.tier}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => updateRolePrimary('review', val)}
+                    options={buildModelOptions(catalogModels, agentRoles.review_functional?.primaryModel || 'gemini-3.8-flash-high', true)}
+                  />
                 </div>
 
                 <div>
@@ -1517,22 +1252,17 @@ export default function CombosView() {
                   </div>
 
                   <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
-                    <select
-                      className="form-input"
-                      style={{ fontSize: '12px', padding: '5px 10px', height: '34px', width: '100%', background: 'transparent' }}
-                      defaultValue=""
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          addRoleFallback('review', e.target.value);
-                          e.target.value = '';
-                        }
+                    <CustomSelect
+                      size="sm"
+                      className="mono-text"
+                      ariaLabel="Thêm model bảo hiểm Quota Reviewer"
+                      value=""
+                      placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
+                      onChange={(val) => {
+                        if (val) addRoleFallback('review', val);
                       }}
-                    >
-                      <option value="" disabled>+ Thêm model vào danh sách bảo hiểm Quota...</option>
-                      {catalogModels.map(m => (
-                        <option key={m.id} value={m.id}>{m.id} ({m.name})</option>
-                      ))}
-                    </select>
+                      options={buildModelOptions(catalogModels)}
+                    />
                   </div>
                 </div>
 
@@ -1625,18 +1355,14 @@ export default function CombosView() {
                       </label>
                       <span style={{ fontSize: '10px', color: '#fbbf24', fontWeight: '600' }}>Ưu tiên số 1</span>
                     </div>
-                    <select
-                      className="form-input"
+                    <CustomSelect
+                      size="sm"
+                      className="mono-text"
+                      ariaLabel="Primary Model Advisor"
                       value={agentRoles.ask?.primaryModel || 'gemini-3.8-flash-high'}
-                      onChange={(e) => updateRolePrimary('ask', e.target.value)}
-                      style={{ width: '100%', fontSize: '13px', fontFamily: 'JetBrains Mono', background: '#12131a', border: '1px solid var(--border-hover)' }}
-                    >
-                      {catalogModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.id} ({m.name}) - Tier {m.tier}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => updateRolePrimary('ask', val)}
+                      options={buildModelOptions(catalogModels, agentRoles.ask?.primaryModel || 'gemini-3.8-flash-high', true)}
+                    />
                   </div>
 
                   <div>
@@ -1671,22 +1397,17 @@ export default function CombosView() {
                     </div>
 
                     <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
-                      <select
-                        className="form-input"
-                        style={{ fontSize: '12px', padding: '5px 10px', height: '34px', width: '100%', background: 'transparent' }}
-                        defaultValue=""
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            addRoleFallback('ask', e.target.value);
-                            e.target.value = '';
-                          }
+                      <CustomSelect
+                        size="sm"
+                        className="mono-text"
+                        ariaLabel="Thêm model bảo hiểm Quota Advisor"
+                        value=""
+                        placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
+                        onChange={(val) => {
+                          if (val) addRoleFallback('ask', val);
                         }}
-                      >
-                        <option value="" disabled>+ Thêm model vào danh sách bảo hiểm Quota...</option>
-                        {catalogModels.map(m => (
-                          <option key={m.id} value={m.id}>{m.id} ({m.name})</option>
-                        ))}
-                      </select>
+                        options={buildModelOptions(catalogModels)}
+                      />
                     </div>
                   </div>
                 </div>
@@ -2637,17 +2358,22 @@ export default function CombosView() {
                       type="button"
                       disabled={isSelected}
                       onClick={() => handleAddModel(m.id)}
+                      title={m.isDiscovered ? `Model động từ ${m.sourceAccount || 'Node'}` : m.name}
                       style={{
-                        background: isSelected ? 'rgba(255, 255, 255, 0.05)' : 'var(--bg-input)',
-                        color: isSelected ? 'var(--text-dim)' : '#fff',
-                        border: '1px solid var(--border)',
+                        background: isSelected ? 'rgba(255, 255, 255, 0.05)' : m.isDiscovered ? 'rgba(6, 182, 212, 0.1)' : 'var(--bg-input)',
+                        color: isSelected ? 'var(--text-dim)' : m.isDiscovered ? '#67e8f9' : '#fff',
+                        border: isSelected ? '1px solid var(--border)' : m.isDiscovered ? '1px solid rgba(6, 182, 212, 0.3)' : '1px solid var(--border)',
                         padding: '4px 8px',
                         borderRadius: '6px',
                         fontSize: '11px',
-                        cursor: isSelected ? 'default' : 'pointer'
+                        cursor: isSelected ? 'default' : 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px'
                       }}
                     >
-                      + {m.id}
+                      <span>+ {m.id}</span>
+                      {m.isDiscovered && <span style={{ fontSize: '9px', background: 'rgba(6, 182, 212, 0.25)', color: '#22d3ee', padding: '0 4px', borderRadius: '3px', fontWeight: 'bold' }}>LIVE</span>}
                     </button>
                   );
                 })}
@@ -2684,6 +2410,6 @@ export default function CombosView() {
           </form>
         </div>
       )}
-    </>
+    </div>
   );
 }

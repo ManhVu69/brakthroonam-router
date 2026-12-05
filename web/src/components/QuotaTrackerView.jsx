@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  RotateCw, RotateCcw, Clock, Zap, Pencil, Trash2, Eye, EyeOff, Layers,
-  Hourglass, Ban, CheckCircle2, ChevronDown, RefreshCw, Copy, Check,
-  Activity, Gauge, ShieldCheck, ArrowRight, ExternalLink, SlidersHorizontal, BookOpen
+  RotateCw, Zap, Trash2, Eye, EyeOff, Layers,
+  Hourglass, Ban, CheckCircle2, RefreshCw, Copy, Check,
+  Activity, Gauge, ShieldCheck, ArrowRight, SlidersHorizontal, AlertCircle
 } from 'lucide-react';
+import CustomSelect from './CustomSelect';
 
 // 1. Google Antigravity Official Logo (from Antigravity binary /brand/antigravity-icon.png)
 function AntigravityIcon({ size = 20 }) {
@@ -56,90 +57,14 @@ function ClaudeIcon({ size = 20, color = '#D97757' }) {
 }
 
 
-// 4. Custom Glassmorphism Dropdown Select Component (Replaces native OS <select>)
-function GlassSelect({ value, onChange, options, icon: Icon, placeholder = 'Chọn...' }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef(null);
-
-  useEffect(() => {
-    function handleClickOutside(event) {
-      if (containerRef.current && !containerRef.current.contains(event.target)) {
-        setIsOpen(false);
-      }
-    }
-    function handleKeyDown(e) {
-      if (e.key === 'Escape') setIsOpen(false);
-    }
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      document.addEventListener('keydown', handleKeyDown);
-    }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen]);
-
-  const selectedOption = options.find((opt) => opt.value === value) || options[0];
-
-  return (
-    <div className="custom-glass-select-container" ref={containerRef}>
-      <button
-        type="button"
-        className={`custom-glass-select-trigger ${isOpen ? 'is-open' : ''}`}
-        onClick={() => setIsOpen(!isOpen)}
-        aria-haspopup="listbox"
-        aria-expanded={isOpen}
-      >
-        <div className="select-trigger-content">
-          {selectedOption?.icon ? (
-            <span className="select-option-icon">{selectedOption.icon}</span>
-          ) : (
-            Icon && <Icon size={14} className="select-default-icon" />
-          )}
-          <span className="select-trigger-label">{selectedOption ? selectedOption.label : placeholder}</span>
-        </div>
-        <ChevronDown size={13} className={`select-chevron ${isOpen ? 'rotated' : ''}`} />
-      </button>
-
-      {isOpen && (
-        <div className="custom-glass-select-menu" role="listbox">
-          {options.map((opt) => {
-            const isSelected = opt.value === value;
-            return (
-              <div
-                key={opt.value}
-                role="option"
-                aria-selected={isSelected}
-                className={`custom-glass-select-item ${isSelected ? 'selected' : ''}`}
-                onClick={() => {
-                  onChange(opt.value);
-                  setIsOpen(false);
-                }}
-              >
-                <div className="select-item-left">
-                  {opt.icon && <span className="select-option-icon">{opt.icon}</span>}
-                  <span className="select-item-label">{opt.label}</span>
-                </div>
-                <div className="select-item-right">
-                  {opt.count !== undefined && (
-                    <span className="select-item-count">{opt.count}</span>
-                  )}
-                  {isSelected && <Check size={13} className="select-item-check" />}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
+// Module-level snapshot cache to avoid empty-state flash when switching tabs back to #quotas
+let lastAccountsSnapshot = null;
 
 export default function QuotaTrackerView() {
   const REFRESH_INTERVAL = 15;
-  const [accounts, setAccounts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [accounts, setAccounts] = useState(() => lastAccountsSnapshot ?? []);
+  const [loading, setLoading] = useState(() => lastAccountsSnapshot === null);
+  const [loadError, setLoadError] = useState(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [providerFilter, setProviderFilter] = useState('all'); // 'all' | 'antigravity' | 'codex'
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'active' | 'turned-off'
@@ -149,6 +74,7 @@ export default function QuotaTrackerView() {
   const [hiddenQuotas, setHiddenQuotas] = useState({}); // { `${accountId}-${quotaIdx}`: true }
   const [toastMessage, setToastMessage] = useState(null);
   const [copiedEmail, setCopiedEmail] = useState(null);
+  const requestSeqRef = useRef(0);
 
   const showToast = (msg) => {
     setToastMessage(msg);
@@ -163,7 +89,14 @@ export default function QuotaTrackerView() {
   };
 
   const fetchAccounts = useCallback(async (silent = false, forceRefresh = false) => {
-    if (!silent) setIsRefreshing(true);
+    const reqSeq = ++requestSeqRef.current;
+    if (!silent) {
+      setIsRefreshing(true);
+      if (lastAccountsSnapshot === null) {
+        setLoading(true);
+        setLoadError(null);
+      }
+    }
     try {
       const res = await fetch(`/api/quota-tracker?_t=${Date.now()}${forceRefresh ? '&refresh=true' : ''}`, {
         cache: 'no-store',
@@ -172,14 +105,26 @@ export default function QuotaTrackerView() {
           'Pragma': 'no-cache'
         }
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
       const data = await res.json();
       if (data && Array.isArray(data.accounts)) {
+        if (reqSeq !== requestSeqRef.current) return;
+        lastAccountsSnapshot = data.accounts;
         setAccounts(data.accounts);
+        setLoadError(null);
+      } else {
+        throw new Error('Invalid quota payload');
       }
     } catch (e) {
+      if (reqSeq !== requestSeqRef.current) return;
       console.error('Failed to fetch quota accounts', e);
+      setLoadError('Không thể kết nối tới Gateway để tải dữ liệu hạn mức.');
     } finally {
-      setLoading(false);
+      if (reqSeq === requestSeqRef.current) {
+        setLoading(false);
+      }
       if (!silent) {
         setTimeout(() => setIsRefreshing(false), 300);
       }
@@ -187,7 +132,10 @@ export default function QuotaTrackerView() {
   }, []);
 
   useEffect(() => {
-    fetchAccounts(false);
+    const timer = setTimeout(() => {
+      fetchAccounts(lastAccountsSnapshot !== null);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchAccounts]);
 
   // Auto-refresh countdown loop
@@ -219,9 +167,11 @@ export default function QuotaTrackerView() {
   const handleToggleAccount = async (account) => {
     const nextActive = !account.isActive;
     // Optimistic update
-    setAccounts((prev) =>
-      prev.map((acc) => (acc.id === account.id ? { ...acc, isActive: nextActive } : acc))
-    );
+    setAccounts((prev) => {
+      const next = prev.map((acc) => (acc.id === account.id ? { ...acc, isActive: nextActive } : acc));
+      lastAccountsSnapshot = next;
+      return next;
+    });
 
     try {
       const res = await fetch('/api/quota-tracker/toggle', {
@@ -229,61 +179,70 @@ export default function QuotaTrackerView() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: account.id, isActive: nextActive })
       });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (data.success) {
+      if (data?.success) {
         showToast(`Đã ${nextActive ? 'BẬT' : 'TẮT'} tài khoản ${account.email}`);
+      } else {
+        fetchAccounts(true); // rollback
       }
     } catch (e) {
       console.error(e);
-      fetchAccounts(); // rollback
+      fetchAccounts(true); // rollback
     }
   };
 
   // Batch toggle: Turn off empty
   const handleTurnOffEmpty = async () => {
     try {
-      setAccounts((prev) =>
-        prev.map((acc) => {
+      setAccounts((prev) => {
+        const next = prev.map((acc) => {
           if (acc.minRemaining === 0) {
             return { ...acc, isActive: false };
           }
           return acc;
-        })
-      );
+        });
+        lastAccountsSnapshot = next;
+        return next;
+      });
 
-      await fetch('/api/quota-tracker/batch-toggle', {
+      const res = await fetch('/api/quota-tracker/batch-toggle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'turn-off-empty' })
       });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       showToast('Đã tự động tắt toàn bộ tài khoản cạn hạn mức (0%)');
     } catch (e) {
       console.error(e);
-      fetchAccounts();
+      fetchAccounts(true);
     }
   };
 
   // Batch toggle: Turn on available
   const handleTurnOnAvailable = async () => {
     try {
-      setAccounts((prev) =>
-        prev.map((acc) => {
+      setAccounts((prev) => {
+        const next = prev.map((acc) => {
           if (acc.minRemaining > 0) {
             return { ...acc, isActive: true };
           }
           return acc;
-        })
-      );
+        });
+        lastAccountsSnapshot = next;
+        return next;
+      });
 
-      await fetch('/api/quota-tracker/batch-toggle', {
+      const res = await fetch('/api/quota-tracker/batch-toggle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'turn-on-available' })
       });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       showToast('Đã kích hoạt lại toàn bộ tài khoản còn hạn ngạch');
     } catch (e) {
       console.error(e);
-      fetchAccounts();
+      fetchAccounts(true);
     }
   };
 
@@ -298,8 +257,13 @@ export default function QuotaTrackerView() {
         method: 'DELETE'
       });
       if (res.ok) {
+        setAccounts((prev) => {
+          const next = prev.filter((acc) => acc.id !== account.id);
+          lastAccountsSnapshot = next;
+          return next;
+        });
         showToast(`Đã xóa tài khoản ${account.email}`);
-        fetchAccounts();
+        fetchAccounts(true);
       } else {
         showToast('Lỗi khi xóa tài khoản');
       }
@@ -318,6 +282,9 @@ export default function QuotaTrackerView() {
   };
 
 
+  const isInitialLoading = loading && accounts.length === 0;
+  const isInitialError = !loading && Boolean(loadError) && accounts.length === 0;
+
   // Options for custom GlassSelect dropdowns
   const providerOptions = useMemo(() => {
     const totalCount = accounts.length;
@@ -327,8 +294,8 @@ export default function QuotaTrackerView() {
     return [
       {
         value: 'all',
-        label: `Tất cả Provider (${totalCount})`,
-        icon: <Layers size={14} color="#38bdf8" />,
+        label: isInitialLoading ? 'Tất cả Provider' : `Tất cả Provider (${totalCount})`,
+        icon: <Layers size={14} color="var(--ink-primary)" />,
         count: totalCount
       },
       {
@@ -344,7 +311,7 @@ export default function QuotaTrackerView() {
         count: antiCount
       }
     ];
-  }, [accounts]);
+  }, [accounts, isInitialLoading]);
 
   const statusOptions = useMemo(() => {
     const activeCount = accounts.filter(a => a.isActive).length;
@@ -354,7 +321,7 @@ export default function QuotaTrackerView() {
       {
         value: 'all',
         label: 'Tất cả trạng thái',
-        icon: <Activity size={14} color="#34d399" />
+        icon: <Activity size={14} color="var(--ink-primary)" />
       },
       {
         value: 'active',
@@ -430,22 +397,22 @@ export default function QuotaTrackerView() {
           position: 'fixed',
           bottom: '24px',
           right: '24px',
-          backgroundColor: '#161922',
-          color: '#f8fafc',
-          border: '1px solid rgba(255, 255, 255, 0.12)',
+          backgroundColor: 'var(--bg-surface)',
+          color: 'var(--ink-primary)',
+          border: 'var(--border-width) solid var(--border-ink)',
           padding: '10px 18px',
-          borderRadius: '8px',
-          fontSize: '13px',
-          fontWeight: '500',
-          boxShadow: '0 12px 30px rgba(0, 0, 0, 0.5)',
+          borderRadius: 'var(--radius-md)',
+          fontSize: 'var(--text-sm)',
+          fontWeight: 600,
+          boxShadow: 'var(--shadow-mint)',
           zIndex: 9999,
           display: 'flex',
           alignItems: 'center',
           gap: '10px',
-          fontFamily: 'var(--font-text)',
+          fontFamily: 'var(--font-sans)',
           animation: 'fadeIn 0.15s ease'
         }}>
-          <CheckCircle2 size={16} color="#10b981" />
+          <CheckCircle2 size={16} color="var(--ink-primary)" />
           <span>{toastMessage}</span>
         </div>
       )}
@@ -489,28 +456,51 @@ export default function QuotaTrackerView() {
         <div className="quota-telemetry-card">
           <span className="kpi-label">Tài khoản giám sát</span>
           <div className="kpi-val">
-            <span>{telemetry.activeAccs}</span>
-            <span style={{ fontSize: '13px', color: 'var(--text-dim)', fontWeight: '400' }}>/ {telemetry.totalAccs}</span>
+            {isInitialLoading || isInitialError ? (
+              <>
+                <span>--</span>
+                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', fontWeight: 500 }}>/ --</span>
+              </>
+            ) : (
+              <>
+                <span>{telemetry.activeAccs}</span>
+                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', fontWeight: 500 }}>/ {telemetry.totalAccs}</span>
+              </>
+            )}
           </div>
           <span className="kpi-sub">
-            {telemetry.totalQuotasCount} hạn ngạch API đang đo
+            {isInitialLoading
+              ? 'Đang đồng bộ từ Gateway...'
+              : isInitialError
+                ? 'Không thể tải danh sách'
+                : `${telemetry.totalQuotasCount} hạn ngạch API đang đo`}
           </span>
         </div>
 
         <div className="quota-telemetry-card">
           <span className="kpi-label">Sức khỏe Quota trung bình</span>
-          <div className="kpi-val" style={{ color: telemetry.avgHealth > 50 ? '#34d399' : '#fbbf24' }}>
-            <span>{telemetry.avgHealth}%</span>
+          <div className={`kpi-val ${!isInitialLoading && !isInitialError && telemetry.avgHealth <= 50 ? 'is-warn' : ''}`}>
+            <span>{isInitialLoading || isInitialError ? '--%' : `${telemetry.avgHealth}%`}</span>
           </div>
           <span className="kpi-sub">
-            {telemetry.avgHealth >= 90 ? 'Hạn mức rất dồi dào' : 'Cần chú ý xoay tua'}
+            {isInitialLoading
+              ? 'Đang kiểm tra hạn mức...'
+              : isInitialError
+                ? 'Chưa có dữ liệu đo'
+                : (telemetry.avgHealth >= 90 ? 'Hạn mức rất dồi dào' : 'Cần chú ý xoay tua')}
           </span>
         </div>
 
         <div className="quota-telemetry-card">
           <span className="kpi-label">Reset gần nhất</span>
-          <div className="kpi-val" style={{ fontSize: '16px', color: '#60a5fa' }}>
-            <span>{telemetry.soonestReset}</span>
+          <div className="kpi-val" style={{ fontSize: 'var(--text-lg)' }}>
+            <span>
+              {isInitialLoading
+                ? 'Đang đồng bộ...'
+                : isInitialError
+                  ? 'Chưa rõ'
+                  : telemetry.soonestReset}
+            </span>
           </div>
           <span className="kpi-sub">
             Tự động hồi phục token
@@ -519,8 +509,8 @@ export default function QuotaTrackerView() {
 
         <div className="quota-telemetry-card">
           <span className="kpi-label">Auto-Sync Engine</span>
-          <div className="kpi-val" style={{ fontSize: '16px' }}>
-            <span style={{ color: autoRefresh ? '#34d399' : 'var(--text-dim)' }}>
+          <div className="kpi-val" style={{ fontSize: 'var(--text-lg)' }}>
+            <span style={{ color: autoRefresh ? 'var(--ink-primary)' : 'var(--ink-muted)' }}>
               {autoRefresh ? `Đang bật (${countdown}s)` : 'Tạm dừng'}
             </span>
           </div>
@@ -533,22 +523,26 @@ export default function QuotaTrackerView() {
       {/* 3. Toolbar / Filters Bar */}
       <div className="quota-toolbar">
         <div className="quota-toolbar-group">
-          {/* Provider Filter - Custom Glassmorphism Dropdown */}
-          <GlassSelect
+          {/* Provider Filter - Shared CustomSelect */}
+          <CustomSelect
+            size="sm"
             value={providerFilter}
             onChange={setProviderFilter}
             options={providerOptions}
             icon={Layers}
             placeholder="Lọc Provider..."
+            ariaLabel="Lọc Provider"
           />
 
-          {/* Status Filter - Custom Glassmorphism Dropdown */}
-          <GlassSelect
+          {/* Status Filter - Shared CustomSelect */}
+          <CustomSelect
+            size="sm"
             value={statusFilter}
             onChange={setStatusFilter}
             options={statusOptions}
             icon={Activity}
             placeholder="Lọc trạng thái..."
+            ariaLabel="Lọc trạng thái"
           />
 
           {/* Expiring First Button */}
@@ -614,8 +608,52 @@ export default function QuotaTrackerView() {
         </div>
       </div>
 
-      {/* 4. Cards 2-Column Responsive Bento Grid with Empty State */}
-      {accounts.length === 0 ? (
+      {/* 4. Cards 2-Column Responsive Bento Grid with Loading, Error & Empty States */}
+      {isInitialLoading ? (
+        <div className="quota-cards-grid quota-skeleton-grid" aria-busy="true" aria-label="Đang tải dữ liệu Quota">
+          {[0, 1].map((idx) => (
+            <div key={idx} className="quota-pro-card quota-skeleton-card">
+              <div className="quota-card-head">
+                <div className="quota-card-identity" style={{ flex: 1 }}>
+                  <div className="quota-skeleton-block quota-skeleton-avatar" />
+                  <div className="quota-info-meta" style={{ flex: 1, gap: '6px' }}>
+                    <div className="quota-skeleton-block quota-skeleton-line" style={{ width: '48%' }} />
+                    <div className="quota-skeleton-block quota-skeleton-line sm" style={{ width: '68%' }} />
+                  </div>
+                </div>
+                <div className="quota-skeleton-block quota-skeleton-pill" />
+              </div>
+
+              <div className="quota-skeleton-block quota-skeleton-subhead" />
+
+              <div className="quota-rows-container">
+                <div className="quota-skeleton-block quota-skeleton-metric" />
+                <div className="quota-skeleton-block quota-skeleton-metric" />
+                <div className="quota-skeleton-block quota-skeleton-metric" />
+              </div>
+
+              <div className="quota-card-footer">
+                <div className="quota-skeleton-block quota-skeleton-footer" style={{ width: '42%' }} />
+                <div className="quota-skeleton-block quota-skeleton-footer" style={{ width: '24%' }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : isInitialError ? (
+        <div className="quota-empty-filter-state quota-error-state">
+          <AlertCircle size={32} className="text-muted" />
+          <h3>Không thể tải dữ liệu Quota</h3>
+          <p>{loadError}</p>
+          <button
+            type="button"
+            className="quota-action-btn"
+            onClick={() => fetchAccounts(false, true)}
+          >
+            <RotateCw size={13} />
+            <span>Thử lại</span>
+          </button>
+        </div>
+      ) : accounts.length === 0 ? (
         <div className="quota-empty-hero">
           <div className="quota-empty-ambient-glow" />
           <div className="quota-empty-content">
@@ -884,10 +922,18 @@ export default function QuotaTrackerView() {
       {/* 5. Smart Clean Footer */}
       <div className="quota-footer-bar">
         <div>
-          Đang hiển thị <strong style={{ color: '#fff', fontFamily: 'var(--font-mono)' }}>{displayedAccounts.length}</strong> / {accounts.length} tài khoản
+          {isInitialLoading ? (
+            <span>Đang đồng bộ danh sách tài khoản từ Gateway...</span>
+          ) : isInitialError ? (
+            <span>Không thể tải dữ liệu tài khoản từ Gateway</span>
+          ) : (
+            <>
+              Đang hiển thị <strong style={{ color: 'var(--ink-primary)', fontFamily: 'var(--font-mono)' }}>{displayedAccounts.length}</strong> / {accounts.length} tài khoản
+            </>
+          )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ fontSize: '11.5px', color: 'var(--text-dim)' }}>
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
             Dữ liệu cache thời gian thực · Cập nhật trực tiếp từ Gateway
           </span>
         </div>

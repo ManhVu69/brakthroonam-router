@@ -20,7 +20,7 @@
   "scripts": {
     "start": "node bin/cli.js",
     "build:web": "cd web && npm run build",
-    "test": "node -e \"console.log('OK')\""
+    "test": "node tests/antigravitySwitch.test.js"
   },
   "keywords": [
     "ai",

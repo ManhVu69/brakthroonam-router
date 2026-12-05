@@ -531,11 +531,13 @@ function getActiveRequests() {
   }
   const list = Array.from(activeRequests.values());
 
-  // Also include real-time Antigravity conversation if active
-  const liveAg = detectAntigravityLiveSession();
-  if (liveAg && liveAg.isStreaming) {
-    if (!list.some(r => r.id === liveAg.id)) {
-      list.unshift(liveAg);
+  // Also include real-time Antigravity conversation ONLY if no live MITM trace is active
+  if (!list.some(r => r.source === 'mitm')) {
+    const liveAg = detectAntigravityLiveSession();
+    if (liveAg && liveAg.isStreaming) {
+      if (!list.some(r => r.id === liveAg.id)) {
+        list.unshift(liveAg);
+      }
     }
   }
 
@@ -552,7 +554,14 @@ function logUsage({
   prompt_tokens = 0,
   completion_tokens = 0,
   duration_ms = 0,
-  status = 'ok'
+  status = 'ok',
+  source = 'proxy',
+  original_account = null,
+  account_tier = null,
+  swap_reason = null,
+  http_status = 200,
+  attempts_json = null,
+  is_downgraded = 0
 }) {
   const db = getDb();
   const total_tokens = prompt_tokens + completion_tokens;
@@ -560,8 +569,9 @@ function logUsage({
     INSERT INTO usage_logs (
       provider, account_id, account_name, model, requested_model, agent_role,
       prompt_tokens, completion_tokens, total_tokens, 
-      duration_ms, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      duration_ms, status, source, original_account, account_tier,
+      swap_reason, http_status, attempts_json, is_downgraded
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     provider,
     account_id,
@@ -573,7 +583,14 @@ function logUsage({
     completion_tokens,
     total_tokens,
     duration_ms,
-    status
+    status,
+    source,
+    original_account,
+    account_tier,
+    swap_reason,
+    http_status,
+    attempts_json,
+    is_downgraded ? 1 : 0
   );
 }
 
@@ -653,7 +670,8 @@ function getRecentLogs(limit = 50) {
   return db.prepare(`
     SELECT id, timestamp, provider, account_id, account_name, model, 
            requested_model, agent_role,
-           prompt_tokens, completion_tokens, total_tokens, duration_ms, status, external_id
+           prompt_tokens, completion_tokens, total_tokens, duration_ms, status, external_id,
+           source, original_account, account_tier, swap_reason, http_status, attempts_json, is_downgraded
     FROM usage_logs
     ORDER BY timestamp DESC, id DESC
     LIMIT ?

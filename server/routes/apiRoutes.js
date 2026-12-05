@@ -36,7 +36,8 @@ const clientConfigService = require('../services/clientConfigService');
 const {
   fetchAntigravityLiveQuota,
   fetchCodexLiveQuota,
-  clearQuotaCache
+  clearQuotaCache,
+  invalidateAccountQuotaCache
 } = require('../services/liveQuotaService');
 const { getLiveTaskExecution } = require('../services/taskTrackerService');
 
@@ -261,6 +262,7 @@ router.get('/auth/google/callback', async (req, res) => {
             test_message = 'Connected via Google OAuth', models_count = ?, quotas = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(credentials, name, modelsCount, JSON.stringify(quotas), accountId);
+      invalidateAccountQuotaCache(accountId, email);
     } else {
       accountId = 'acc_' + Math.random().toString(36).substring(2, 10);
       db.prepare(`
@@ -372,13 +374,36 @@ router.post('/providers/:provider/accounts', async (req, res) => {
 
 router.post('/providers/:provider/accounts/:id/test', async (req, res) => {
   const tested = await testAndSaveAccountStatus(req.params.id);
+  invalidateAccountQuotaCache(req.params.id, tested?.email);
   res.json(tested);
 });
 
 router.post('/providers/:provider/accounts/:id/probe', async (req, res) => {
   try {
     const probe = await probeAccountModels(req.params.id);
-    res.json(probe);
+    const catalog = getAllCatalogModels();
+    res.json({
+      success: true,
+      ...probe,
+      catalogUpdated: true,
+      totalCatalogModels: catalog.length
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/providers/:provider/accounts/:id/probe-and-sync', async (req, res) => {
+  try {
+    const deepScan = Boolean(req.body?.deepScan || req.query?.deepScan === 'true');
+    const probe = await probeAccountModels(req.params.id, { deepScan });
+    const catalog = getAllCatalogModels();
+    res.json({
+      success: true,
+      ...probe,
+      catalogUpdated: true,
+      totalCatalogModels: catalog.length
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -389,11 +414,13 @@ router.patch('/providers/:provider/accounts/:id', async (req, res) => {
   if (req.body.api_key) {
     await testAndSaveAccountStatus(req.params.id);
   }
+  invalidateAccountQuotaCache(req.params.id, updated?.email);
   res.json(updated);
 });
 
 router.delete('/providers/:provider/accounts/:id', (req, res) => {
   deleteAccount(req.params.id);
+  invalidateAccountQuotaCache(req.params.id);
   res.json({ success: true });
 });
 
@@ -401,6 +428,57 @@ router.delete('/providers/:provider/accounts/:id', (req, res) => {
 router.get('/models/catalog', (req, res) => {
   const models = getAllCatalogModels();
   res.json(models);
+});
+
+router.get('/models/discovered', (req, res) => {
+  const { getDiscoveredModels } = require('../services/modelDiscoveryService');
+  const provider = req.query.provider || null;
+  res.json(getDiscoveredModels(provider));
+});
+
+router.post('/models/deep-scan', async (req, res) => {
+  try {
+    const db = getDb();
+    const targetProvider = req.body?.provider;
+    let query = "SELECT id, provider, email, name FROM provider_accounts WHERE is_active = 1";
+    const params = [];
+    if (targetProvider) {
+      query += " AND provider = ?";
+      params.push(targetProvider);
+    }
+    query += " ORDER BY priority ASC";
+
+    const accounts = db.prepare(query).all(...params);
+    // Pick the top active account per provider for deep heuristic discovery
+    const seenProviders = new Set();
+    const targetAccounts = [];
+    for (const acc of accounts) {
+      if (!seenProviders.has(acc.provider)) {
+        seenProviders.add(acc.provider);
+        targetAccounts.push(acc);
+      }
+    }
+
+    const results = [];
+    for (const acc of targetAccounts) {
+      try {
+        const probe = await probeAccountModels(acc.id, { deepScan: true });
+        results.push({ provider: acc.provider, account: acc.email || acc.name, readyCount: probe.readyCount });
+      } catch (e) {
+        results.push({ provider: acc.provider, account: acc.email || acc.name, error: e.message });
+      }
+    }
+
+    const catalog = getAllCatalogModels();
+    res.json({
+      success: true,
+      scannedProviders: Array.from(seenProviders),
+      results,
+      totalCatalogModels: catalog.length
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // --- 6. COMBOS ---
@@ -555,7 +633,8 @@ router.get('/usage/logs', (req, res) => {
 router.post('/usage/clear-logs', (req, res) => {
   try {
     const db = getDb();
-    db.prepare("DELETE FROM request_logs").run();
+    db.prepare("DELETE FROM usage_logs").run();
+    antigravityMitmService.clearRecentMitmLogs();
     res.json({ success: true, message: 'Đã dọn dẹp toàn bộ lịch sử request logs!' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -841,6 +920,20 @@ router.get('/antigravity/mitm/status', (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+router.get('/antigravity/mitm/logs', (req, res) => {
+  try {
+    const limit = parseInt(req.query.limit, 10) || 50;
+    const logs = antigravityMitmService.getRecentMitmLogs(limit);
+    res.json(logs);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/antigravity/mitm/events', (req, res) => {
+  antigravityMitmService.subscribeMitmEvents(res);
 });
 
 router.post('/antigravity/mitm/enable', async (req, res) => {

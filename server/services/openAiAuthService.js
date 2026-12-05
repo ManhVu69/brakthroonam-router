@@ -137,6 +137,9 @@ function ensureCallbackServer() {
                 test_message = 'Connected via OpenAI Codex OAuth', models_count = 5, quotas = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
           `).run(creds, name, JSON.stringify(quotas), existing.id);
+          try {
+            require('./liveQuotaService').invalidateAccountQuotaCache(existing.id, email);
+          } catch (_) {}
         } else {
           const accountId = 'acc_' + Math.random().toString(36).substring(2, 10);
           db.prepare(`

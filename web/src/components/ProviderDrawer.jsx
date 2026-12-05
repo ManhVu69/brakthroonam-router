@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CustomSelect from './CustomSelect';
 import {
   X, Plus, Key, Trash2, CheckCircle2, AlertCircle, ArrowLeft,
   RefreshCw, Check, Edit2, ShieldCheck, AlertTriangle,
@@ -6,7 +7,7 @@ import {
   Server, Activity, Shield, Terminal, ArrowRight, Gauge,
   SlidersHorizontal, Sliders, Settings, Upload, MoveUp, MoveDown,
   UserCheck, HardDrive, Radio, Sparkles, ExternalLink, ArrowUpRight,
-  Code2, FileCode, CheckSquare, Search, Network
+  Code2, FileCode, CheckSquare, Search, Network, Lock
 } from 'lucide-react';
 
 // 1. Google Full-color SVG Official
@@ -125,6 +126,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [addMode, setAddMode] = useState('oauth');
   const [showImportModal, setShowImportModal] = useState(false);
   const [showAdvancedSettingsModal, setShowAdvancedSettingsModal] = useState(false);
   const [roleModalAccount, setRoleModalAccount] = useState(null);
@@ -149,12 +151,15 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
   // Action states
   const [testingId, setTestingId] = useState(null);
   const [testingAll, setTestingAll] = useState(false);
+  const [deepScanning, setDeepScanning] = useState(false);
   const [probingId, setProbingId] = useState(null);
   const [probeModalData, setProbeModalData] = useState(null);
   const [copiedEmailId, setCopiedEmailId] = useState(null);
   const [isLoggingInGoogle, setIsLoggingInGoogle] = useState(false);
   const [expandedModelsMap, setExpandedModelsMap] = useState({});
+  const [showInternalModels, setShowInternalModels] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
+  const [toastType, setToastType] = useState('success');
 
   // Edit Key Modal
   const [editingAccount, setEditingAccount] = useState(null);
@@ -172,6 +177,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
           event.data.type === 'CLAUDE_AUTH_SUCCESS')
       ) {
         setIsLoggingInGoogle(false);
+        setShowAddForm(false);
         fetchAccounts();
         if (onUpdated) onUpdated();
         showToast('Kết nối tài khoản OAuth thành công!');
@@ -182,9 +188,10 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     return () => window.removeEventListener('message', handleOAuthMessage);
   }, [provider]);
 
-  const showToast = (msg) => {
+  const showToast = (msg, type = 'success') => {
+    setToastType(type);
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    setTimeout(() => setToastMessage(null), type === 'error' ? 5000 : 3500);
   };
 
   const fetchSettings = async () => {
@@ -464,20 +471,60 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     }
   };
 
-  const handleProbeModels = async (accountId) => {
+  const handleProbeAndSync = async (accountId, openModal = false) => {
     try {
       setProbingId(accountId);
-      const res = await fetch(`/api/providers/${provider.id}/accounts/${accountId}/probe`, {
+      let res = await fetch(`/api/providers/${provider.id}/accounts/${accountId}/probe-and-sync`, {
         method: 'POST'
       });
+      if (res.status === 404) {
+        res = await fetch(`/api/providers/${provider.id}/accounts/${accountId}/probe`, {
+          method: 'POST'
+        });
+      }
       const data = await res.json();
-      setProbeModalData(data);
+      if (!res.ok) throw new Error(data.error || 'Quét thất bại');
+
+      if (openModal) {
+        setProbeModalData(data);
+      }
       await fetchAccounts();
       if (onUpdated) onUpdated();
+
+      const targetAcc = accounts.find(a => a.id === accountId);
+      const accLabel = targetAcc?.email || targetAcc?.name || 'tài khoản';
+      const readyCount = data.readyCount || 0;
+      showToast(`Đã quét & nạp thành công ${readyCount} models sẵn sàng từ ${accLabel} vào Router Catalog!`);
     } catch (e) {
-      alert('Lỗi quét models: ' + e.message);
+      showToast('Lỗi quét & nạp models: ' + e.message, 'error');
     } finally {
       setProbingId(null);
+    }
+  };
+
+  const handleProbeModels = async (accountId) => {
+    return handleProbeAndSync(accountId, true);
+  };
+
+  const handleDeepScanProvider = async () => {
+    try {
+      setDeepScanning(true);
+      const res = await fetch('/api/models/deep-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: provider.id })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Deep scan thất bại');
+      await fetchAccounts();
+      if (onUpdated) onUpdated();
+      const total = data.totalCatalogModels || 0;
+      const foundReady = data.results?.[0]?.readyCount ?? 0;
+      showToast(`📡 Deep Scan hoàn tất! Đã quét ${foundReady} models sẵn sàng (${total} tổng trong Catalog).`);
+    } catch (e) {
+      showToast('Lỗi Deep Scan: ' + e.message, 'error');
+    } finally {
+      setDeepScanning(false);
     }
   };
 
@@ -560,9 +607,42 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     <div className="provider-console-shell">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="pro-toast">
-          <Check size={14} style={{ color: '#10b981' }} />
+        <div
+          className="pro-toast"
+          style={toastType === 'error' ? {
+            background: 'var(--highlight-peach)',
+            border: 'var(--border-width) solid var(--status-danger)',
+            color: 'var(--status-danger)'
+          } : {
+            background: 'var(--bg-surface)',
+            border: 'var(--border-width) solid var(--border-ink)',
+            color: 'var(--ink-primary)',
+            boxShadow: 'var(--shadow-mint)'
+          }}
+        >
+          {toastType === 'error'
+            ? <AlertCircle size={14} style={{ color: 'var(--status-danger)', flexShrink: 0 }} />
+            : <Check size={14} style={{ color: 'var(--ink-primary)', flexShrink: 0 }} />
+          }
           <span>{toastMessage}</span>
+          {toastType === 'error' && (
+            <button
+              type="button"
+              onClick={() => setToastMessage(null)}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: '#fca5a5',
+                cursor: 'pointer',
+                padding: '0 0 0 6px',
+                display: 'flex',
+                alignItems: 'center'
+              }}
+              title="Đóng"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
       )}
 
@@ -598,34 +678,40 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
         <div className="engine-header-controls">
           <div className="control-group" title="Thuật toán điều phối phân bổ request">
             <label className="control-label mono-text">Routing Strategy:</label>
-            <select
-              className="control-select mono-text"
+            <CustomSelect
+              size="sm"
+              className="mono-text"
+              ariaLabel="Routing Strategy"
               value={routingStrategy}
-              onChange={(e) => {
-                setRoutingStrategy(e.target.value);
-                saveSettings(e.target.value, heartbeatInterval, autoEvict429);
+              onChange={(val) => {
+                setRoutingStrategy(val);
+                saveSettings(val, heartbeatInterval, autoEvict429);
               }}
-            >
-              <option value="priority">#1 Priority Waterfall (Mặc định)</option>
-              <option value="round-robin">Round-Robin Load Balance</option>
-              <option value="least-quota">Least Quota Usage</option>
-            </select>
+              options={[
+                { value: 'priority', label: '#1 Priority Waterfall (Mặc định)' },
+                { value: 'round-robin', label: 'Round-Robin Load Balance' },
+                { value: 'least-quota', label: 'Least Quota Usage' },
+              ]}
+            />
           </div>
 
           <div className="control-group" title="Tần suất heartbeat kiểm tra trạng thái">
             <label className="control-label mono-text">Live Probe:</label>
-            <select
-              className="control-select mono-text"
+            <CustomSelect
+              size="sm"
+              className="mono-text"
+              ariaLabel="Live Probe"
               value={heartbeatInterval}
-              onChange={(e) => {
-                setHeartbeatInterval(e.target.value);
-                saveSettings(routingStrategy, e.target.value, autoEvict429);
+              onChange={(val) => {
+                setHeartbeatInterval(val);
+                saveSettings(routingStrategy, val, autoEvict429);
               }}
-            >
-              <option value="30s">Ping mỗi 30s</option>
-              <option value="60s">Ping mỗi 60s</option>
-              <option value="auto-evict">Auto-evict khi lỗi 429 liên tiếp</option>
-            </select>
+              options={[
+                { value: '30s', label: 'Ping mỗi 30s' },
+                { value: '60s', label: 'Ping mỗi 60s' },
+                { value: 'auto-evict', label: 'Auto-evict khi lỗi 429 liên tiếp' },
+              ]}
+            />
           </div>
 
           <div className="header-action-buttons">
@@ -643,6 +729,17 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
             <button
               type="button"
               className="btn-engine secondary"
+              onClick={handleDeepScanProvider}
+              disabled={deepScanning || accounts.length === 0}
+              title="Quét sâu (Heuristic + API) để tự động tìm các model thế hệ mới nhất"
+            >
+              <Radio size={13} className={deepScanning ? 'spin' : ''} />
+              <span>{deepScanning ? 'Đang dò...' : 'Deep Scan Model'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn-engine secondary"
               onClick={() => setShowAdvancedSettingsModal(true)}
               title="Mở cấu hình hạ tầng nâng cao"
             >
@@ -653,124 +750,190 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
             <button
               type="button"
               className="btn-engine primary"
-              onClick={() => setShowAddForm(!showAddForm)}
-              title="Thêm tài khoản thủ công"
+              onClick={() => {
+                setAddMode('oauth');
+                setShowAddForm(!showAddForm);
+              }}
+              title="Thêm tài khoản mới"
             >
               <Plus size={14} />
-              <span>{showAddForm ? 'Đóng' : '+ Thêm API Key'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-engine-icon"
-              onClick={onClose}
-              title="Đóng bảng điều khiển"
-            >
-              <X size={15} />
+              <span>{showAddForm ? 'Đóng' : 'Thêm tài khoản'}</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* 2. MANUAL ADD FORM (COLLAPSIBLE CARD) */}
+      {/* 2. ADD ACCOUNT FORM (COLLAPSIBLE CARD: OAUTH LOGIN + MANUAL API KEY) */}
       {showAddForm && (
-        <form onSubmit={handleAddAccount} className="manual-add-glass-card">
+        <div className="manual-add-glass-card">
           <div className="form-head">
             <div className="form-head-left">
-              <Key size={15} style={{ color: '#06b6d4' }} />
-              <span className="form-title">Nạp API Key vào Gateway Pool ({provider.name})</span>
+              {addMode === 'oauth' ? (
+                isGemini ? <GoogleGLogo size={16} /> : <Sparkles size={15} style={{ color: '#06b6d4' }} />
+              ) : (
+                <Key size={15} style={{ color: '#06b6d4' }} />
+              )}
+              <span className="form-title">Thêm tài khoản mới ({provider.name})</span>
             </div>
             <button type="button" className="btn-icon micro" onClick={() => setShowAddForm(false)}>
               <X size={14} />
             </button>
           </div>
 
-          <div className="grid-3">
-            <div className="form-field">
-              <label className="field-label">Gmail / Định danh tài khoản *</label>
-              <input
-                type="text"
-                className="field-input"
-                placeholder="user@gmail.com hoặc Key Alias"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="form-field">
-              <label className="field-label">Tên gợi nhớ (Tùy chọn)</label>
-              <input
-                type="text"
-                className="field-input"
-                placeholder="vd: Work Coder Primary"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </div>
-
-            <div className="form-field">
-              <label className="field-label">Gán vai trò chuyên biệt</label>
-              <select
-                className="field-input"
-                value={accountRole}
-                onChange={(e) => setAccountRole(e.target.value)}
-              >
-                <option value="all">All Roles (Tất cả vai trò)</option>
-                <option value="coder">Coder (Chuyên viết mã)</option>
-                <option value="planner">Planner (Lập kế hoạch)</option>
-                <option value="reviewer">Code Reviewer (Thẩm định)</option>
-                <option value="tester">Tester (Kiểm thử)</option>
-                <option value="background">Background Agent</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="grid-2 mt-2">
-            <div className="form-field">
-              <label className="field-label">API Key *</label>
-              <input
-                type="password"
-                className="field-input mono-text"
-                placeholder={isGemini ? "AIzaSy..." : isClaude ? "sk-ant-..." : "sk-..."}
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="form-field">
-              <label className="field-label">Độ ưu tiên điều phối</label>
-              <select
-                className="field-input mono-text"
-                value={priority}
-                onChange={(e) => setPriority(Number(e.target.value))}
-              >
-                <option value={1}>#1 Primary (Ưu tiên số 1)</option>
-                <option value={2}>#2 Fallback (Dự phòng slot 2)</option>
-                <option value={3}>#3 Standby (Chờ slot 3)</option>
-                <option value={4}>#4 Low Priority</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="form-foot-actions">
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="btn-engine secondary small"
-              onClick={() => setShowAddForm(false)}
+              className={`btn-engine small ${addMode === 'oauth' ? 'primary' : 'secondary'}`}
+              onClick={() => setAddMode('oauth')}
             >
-              Hủy
+              {isGemini ? <GoogleGLogo size={14} /> : <Sparkles size={13} />}
+              <span>{isGemini ? 'Đăng nhập Google (OAuth 2.0)' : 'Đăng nhập OAuth 2.0'}</span>
             </button>
             <button
-              type="submit"
-              className="btn-engine primary small"
-              disabled={saving}
+              type="button"
+              className={`btn-engine small ${addMode === 'apikey' ? 'primary' : 'secondary'}`}
+              onClick={() => setAddMode('apikey')}
             >
-              {saving ? 'Đang xác thực & Lưu...' : 'Lưu vào Gateway Pool'}
+              <Key size={13} />
+              <span>Nhập API Key thủ công</span>
             </button>
           </div>
-        </form>
+
+          {addMode === 'oauth' ? (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(148, 163, 184, 0.25)' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxWidth: '640px' }}>
+                <span className="form-title" style={{ fontSize: '13px' }}>
+                  {isGemini
+                    ? 'Kết nối bằng tài khoản Google (OAuth 2.0)'
+                    : isCodex
+                    ? 'Kết nối bằng tài khoản OpenAI (OAuth)'
+                    : 'Kết nối bằng tài khoản Anthropic (OAuth)'}
+                </span>
+                <span className="field-label">
+                  {isGemini
+                    ? 'Tự động trích xuất Token Antigravity và đồng bộ hạn mức Quota từ Google Cloud Code mà không cần tạo API Key thủ công.'
+                    : isCodex
+                    ? 'Đăng nhập phiên OpenAI/Codex tự động xoay tua models khi chạy các Agent lập trình.'
+                    : 'Đăng nhập phiên Anthropic Claude cấp quyền các model Claude.'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                className="btn-bento-action primary"
+                style={{ width: 'auto', padding: '10px 18px' }}
+                onClick={handleStartOAuth}
+                disabled={isLoggingInGoogle}
+              >
+                {isLoggingInGoogle ? (
+                  <RefreshCw size={14} className="spin" />
+                ) : isGemini ? (
+                  <GoogleGLogo size={16} />
+                ) : (
+                  <Sparkles size={16} />
+                )}
+                <span>
+                  {isLoggingInGoogle
+                    ? 'Đang kết nối OAuth...'
+                    : isGemini
+                    ? 'Đăng nhập Google (OAuth 2.0)'
+                    : 'Đăng nhập OAuth'}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleAddAccount}>
+              <div className="grid-3">
+                <div className="form-field">
+                  <label className="field-label">Gmail / Định danh tài khoản *</label>
+                  <input
+                    type="text"
+                    className="field-input"
+                    placeholder="user@gmail.com hoặc Key Alias"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label className="field-label">Tên gợi nhớ (Tùy chọn)</label>
+                  <input
+                    type="text"
+                    className="field-input"
+                    placeholder="vd: Work Coder Primary"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label className="field-label">Gán vai trò chuyên biệt</label>
+                  <CustomSelect
+                    ariaLabel="Gán vai trò chuyên biệt"
+                    value={accountRole}
+                    onChange={setAccountRole}
+                    options={[
+                      { value: 'all', label: 'All Roles (Tất cả vai trò)' },
+                      { value: 'coder', label: 'Coder (Chuyên viết mã)' },
+                      { value: 'planner', label: 'Planner (Lập kế hoạch)' },
+                      { value: 'reviewer', label: 'Code Reviewer (Thẩm định)' },
+                      { value: 'tester', label: 'Tester (Kiểm thử)' },
+                      { value: 'background', label: 'Background Agent' },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="grid-2 mt-2">
+                <div className="form-field">
+                  <label className="field-label">API Key *</label>
+                  <input
+                    type="password"
+                    className="field-input mono-text"
+                    placeholder={isGemini ? "AIzaSy..." : isClaude ? "sk-ant-..." : "sk-..."}
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label className="field-label">Độ ưu tiên điều phối</label>
+                  <CustomSelect
+                    className="mono-text"
+                    ariaLabel="Độ ưu tiên điều phối"
+                    value={priority}
+                    onChange={(val) => setPriority(Number(val))}
+                    options={[
+                      { value: 1, label: '#1 Primary (Ưu tiên số 1)' },
+                      { value: 2, label: '#2 Fallback (Dự phòng slot 2)' },
+                      { value: 3, label: '#3 Standby (Chờ slot 3)' },
+                      { value: 4, label: '#4 Low Priority' },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="form-foot-actions">
+                <button
+                  type="button"
+                  className="btn-engine secondary small"
+                  onClick={() => setShowAddForm(false)}
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  className="btn-engine primary small"
+                  disabled={saving}
+                >
+                  {saving ? 'Đang xác thực & Lưu...' : 'Lưu vào Gateway Pool'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       )}
 
       {/* 3. MAIN CONTENT: ZERO-ACCOUNT STATE OR POPULATED FLEET TABLE */}
@@ -898,10 +1061,13 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                   <button
                     type="button"
                     className="btn-bento-action secondary"
-                    onClick={() => setShowAddForm(true)}
+                    onClick={() => {
+                      setAddMode('apikey');
+                      setShowAddForm(true);
+                    }}
                   >
                     <Plus size={14} />
-                    <span>+ Thêm API Key</span>
+                    <span>Thêm API Key</span>
                   </button>
 
                   <button
@@ -1050,33 +1216,95 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
 
                 // Probed models parsing
                 let probedMap = {};
+                let parsedProbedList = [];
                 let hasProbed = false;
+                let isAuthoritativeScan = false;
                 let realReadyCount = 0;
                 let realCappedCount = 0;
+                let realLockedCount = 0;
                 let realUnsupportedCount = 0;
+                let totalLatency = 0;
+                let latencyCount = 0;
                 try {
                   if (acc.probed_models) {
                     const parsed = JSON.parse(acc.probed_models);
                     if (Array.isArray(parsed) && parsed.length > 0) {
                       hasProbed = true;
+                      parsedProbedList = parsed;
+                      isAuthoritativeScan = parsed.some(p => p.verifiedBy || p.entitlement);
                       parsed.forEach(p => {
                         probedMap[p.modelId] = p;
-                        if (p.statusCode === 200) realReadyCount++;
-                        else if (p.statusCode === 429) realCappedCount++;
-                        else if (p.statusCode === 404) realUnsupportedCount++;
+                        const hiddenInternal = Boolean(p.isInternal);
+                        if (p.entitlement === 'disabled' || p.modelId?.endsWith('-disabled')) {
+                          if (!hiddenInternal || !isAuthoritativeScan) realLockedCount++;
+                        } else if (p.statusCode === 200) {
+                          if (!hiddenInternal || !isAuthoritativeScan) realReadyCount++;
+                          if (p.latencyMs) {
+                            totalLatency += p.latencyMs;
+                            latencyCount++;
+                          }
+                        } else if (p.statusCode === 429) {
+                          if (!hiddenInternal || !isAuthoritativeScan) realCappedCount++;
+                        } else if (p.statusCode === 404) {
+                          realUnsupportedCount++;
+                        }
                       });
                     }
                   }
                 } catch (e) {}
 
+                const avgLatency = latencyCount > 0 ? Math.round(totalLatency / latencyCount) : 120;
+
+                // Build per-node model list: authoritative scan results when present, otherwise merge with catalog
+                let displayedNodeModels = [];
+                if (isAuthoritativeScan && parsedProbedList.length > 0) {
+                  displayedNodeModels = parsedProbedList.map(p => ({
+                    id: p.modelId,
+                    name: p.displayName || p.modelId,
+                    tier: (/(neon|carbon|opus|sonnet|xhigh|high|pro|thinking)/.test(p.modelId)) ? 1 : (/(low|lite|mini|haiku)/.test(p.modelId) ? 3 : 2),
+                    ctx: p.maxTokens >= 1000000 ? `${(p.maxTokens / 1048576 >= 0.99 ? Math.round(p.maxTokens / 1048576) : 1)}.0M` : (p.maxTokens ? `${Math.round(p.maxTokens / 1024)}K` : '128K'),
+                    isInternal: Boolean(p.isInternal)
+                  }));
+                  displayedNodeModels.sort((a, b) => {
+                    const pa = probedMap[a.id];
+                    const pb = probedMap[b.id];
+                    const rank = (p) => (p?.statusCode === 200 && p?.entitlement !== 'disabled') ? 0 : (p?.statusCode === 429 ? 1 : (p?.entitlement === 'disabled' ? 2 : 3));
+                    const diff = rank(pa) - rank(pb);
+                    if (diff !== 0) return diff;
+                    return (a.tier || 2) - (b.tier || 2);
+                  });
+                } else {
+                  const accountModelIds = Object.keys(probedMap);
+                  displayedNodeModels = [...models];
+                  accountModelIds.forEach(mId => {
+                    if (!displayedNodeModels.some(dm => dm.id === mId)) {
+                      displayedNodeModels.push({
+                        id: mId,
+                        name: mId,
+                        tier: (mId.includes('thinking') || mId.includes('high') || mId.includes('pro')) ? 1 : 2,
+                        ctx: mId.includes('gemini') ? '1.0M' : '128K',
+                        isInternal: false
+                      });
+                    }
+                  });
+                }
+
+                const internalModelsCount = displayedNodeModels.filter(m => m.isInternal).length;
+                const visibleNodeModels = showInternalModels
+                  ? displayedNodeModels
+                  : displayedNodeModels.filter(m => !m.isInternal);
+                const modelsToRender = visibleNodeModels.length > 0 ? visibleNodeModels : displayedNodeModels;
+
                 const userEmail = acc.email || acc.name || 'User';
                 const initial = userEmail.charAt(0).toUpperCase();
                 const currentRole = acc.role || 'all';
                 const roleMeta = ROLE_CONFIGS[currentRole] || ROLE_CONFIGS.all;
+                const accTier = (acc.account_tier || '').toLowerCase();
 
-                // Status derivation
+                // Status derivation (clear stale 429 flag if latest scan confirmed ready with 0 capped)
                 const isVerified = acc.test_status === 'verified' || (hasProbed && realReadyCount > 0);
-                const is429 = acc.last_error && (acc.last_error.includes('429') || acc.last_error.includes('Quota'));
+                const hasStale429Error = acc.last_error && (acc.last_error.includes('429') || acc.last_error.includes('Quota'));
+                const is429 = Boolean(hasStale429Error && !(hasProbed && realReadyCount > 0 && realCappedCount === 0)) || (hasProbed && realReadyCount === 0 && realCappedCount > 0);
 
                 return (
                   <div key={acc.id} className={`fleet-row-group ${!acc.is_active ? 'is-inactive-row' : ''}`}>
@@ -1142,6 +1370,27 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                               {isOAuth ? 'OAuth 2.0' : 'API Key'}
                             </span>
 
+                            {isGemini && accTier && (
+                              <span
+                                className="mono-text"
+                                title={acc.account_tier_label || accTier.toUpperCase()}
+                                style={{
+                                  fontSize: '10px',
+                                  fontWeight: 700,
+                                  padding: '2px 7px',
+                                  borderRadius: '5px',
+                                  letterSpacing: '0.04em',
+                                  ...(accTier === 'ultra'
+                                    ? { background: 'rgba(168, 85, 247, 0.18)', color: '#d8b4fe', border: '1px solid rgba(168, 85, 247, 0.45)' }
+                                    : accTier === 'pro'
+                                      ? { background: 'rgba(6, 182, 212, 0.16)', color: '#67e8f9', border: '1px solid rgba(6, 182, 212, 0.4)' }
+                                      : { background: 'rgba(148, 163, 184, 0.12)', color: '#94a3b8', border: '1px solid rgba(148, 163, 184, 0.25)' })
+                                }}
+                              >
+                                {accTier.toUpperCase()}
+                              </span>
+                            )}
+
                             {/* Clickable Role Tag */}
                             <button
                               type="button"
@@ -1206,9 +1455,14 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                                 <span>Cooldown (429 dính)</span>
                               </span>
                             ) : isVerified ? (
-                              <span className="health-tag healthy">
+                              <span className="health-tag healthy" title={acc.test_message || `Đã xác nhận ${realReadyCount || acc.models_count || 0} models sẵn sàng`}>
                                 <span className="status-dot green"></span>
-                                <span>Healthy (142ms)</span>
+                                <span>Healthy ({realReadyCount > 0 ? `${realReadyCount} sẵn sàng • ` : ''}{avgLatency}ms)</span>
+                              </span>
+                            ) : acc.test_status === 'failed' ? (
+                              <span className="health-tag failed" title={acc.test_message || 'Xác thực thất bại'}>
+                                <span className="status-dot red"></span>
+                                <span>Lỗi xác thực</span>
                               </span>
                             ) : (
                               <span className="health-tag untested">
@@ -1220,11 +1474,12 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             <button
                               type="button"
                               className="btn-recheck-probe"
-                              onClick={() => handleTestConnection(acc.id)}
-                              disabled={isTesting}
-                              title="Probe kết nối tức thì"
+                              onClick={() => handleProbeAndSync(acc.id)}
+                              disabled={isProbing}
+                              title="Quét toàn diện & nạp models khả dụng vào Router"
+                              style={{ cursor: isProbing ? 'wait' : 'pointer' }}
                             >
-                              <RefreshCw size={11} className={isTesting ? 'spin' : ''} />
+                              <RefreshCw size={11} className={isProbing ? 'spin' : ''} />
                             </button>
                           </div>
 
@@ -1235,7 +1490,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                               onClick={() => toggleExpandModels(acc.id)}
                             >
                               <Search size={10} />
-                              <span>{isExpanded ? 'Thu gọn' : 'Ma trận models'} ({models.length})</span>
+                              <span>{isExpanded ? 'Thu gọn' : 'Ma trận models'} ({modelsToRender.length})</span>
                               {isExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
                             </button>
                           </div>
@@ -1245,17 +1500,6 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                       {/* Cột 4: ĐIỀU PHỐI & THAO TÁC */}
                       <div className="col-fleet-actions">
                         <div className="actions-button-group">
-                          {/* Sửa vai trò */}
-                          <button
-                            type="button"
-                            className="fleet-btn"
-                            onClick={() => setRoleModalAccount(acc)}
-                            title="Gán vai trò chuyên biệt"
-                          >
-                            <SlidersHorizontal size={12} />
-                            <span>Vai trò</span>
-                          </button>
-
                           {/* Copy Token */}
                           <button
                             type="button"
@@ -1311,44 +1555,74 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                         <div className="matrix-info-ribbon">
                           <span className="ribbon-text mono-text">
                             {hasProbed
-                              ? `Kết quả quét thực tế: ${realReadyCount} Sẵn sàng • ${realCappedCount} Hết quota (429) • ${realUnsupportedCount} Không hỗ trợ (404)`
-                              : `Danh mục ${models.length} flagship models có thể điều phối qua Node này`}
+                              ? `Kết quả quét thực tế: ${realReadyCount} Sẵn sàng • ${realCappedCount} Hết quota (429) • ${realLockedCount} Khóa theo gói${realUnsupportedCount > 0 ? ` • ${realUnsupportedCount} Không hỗ trợ (404)` : ''}`
+                              : `Danh mục ${modelsToRender.length} flagship models có thể điều phối qua Node này`}
                           </span>
-                          <button
-                            type="button"
-                            className="btn-engine secondary micro"
-                            onClick={() => handleProbeModels(acc.id)}
-                            disabled={isProbing}
-                          >
-                            <Search size={11} className={isProbing ? 'spin' : ''} />
-                            <span>{isProbing ? 'Đang quét...' : 'Quét sâu toàn bộ Models'}</span>
-                          </button>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            {internalModelsCount > 0 && (
+                              <button
+                                type="button"
+                                className="btn-engine secondary micro"
+                                onClick={() => setShowInternalModels(prev => !prev)}
+                                title="Ẩn/hiện các model phụ nội bộ hệ thống (tab_*, chat_*, *-tiered)"
+                              >
+                                <span>{showInternalModels ? 'Ẩn' : 'Hiện'} model hệ thống ({internalModelsCount})</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn-engine secondary micro"
+                              onClick={() => handleProbeAndSync(acc.id, true)}
+                              disabled={isProbing}
+                            >
+                              <Search size={11} className={isProbing ? 'spin' : ''} />
+                              <span>{isProbing ? 'Đang quét...' : 'Quét sâu toàn bộ Models'}</span>
+                            </button>
+                          </div>
                         </div>
 
                         <div className="matrix-models-grid">
-                          {models.map((m) => {
+                          {modelsToRender.map((m) => {
                             const probeInfo = probedMap[m.id];
-                            const isReady = probeInfo?.statusCode === 200;
-                            const isCapped = probeInfo?.statusCode === 429;
-                            const is404 = probeInfo?.statusCode === 404;
+                            const isDisabledEntitlement = probeInfo?.entitlement === 'disabled' || m.id?.endsWith('-disabled');
+                            const isScopeError = probeInfo?.statusCode === 403 && !isDisabledEntitlement;
+                            const isReady = !isDisabledEntitlement && probeInfo?.statusCode === 200;
+                            const isCapped = !isDisabledEntitlement && probeInfo?.statusCode === 429;
+                            const is404 = !isDisabledEntitlement && probeInfo?.statusCode === 404;
+                            const pctRemaining = (probeInfo?.remainingFraction !== null && probeInfo?.remainingFraction !== undefined)
+                              ? Math.round(Number(probeInfo.remainingFraction) * 100)
+                              : null;
 
                             return (
                               <div
                                 key={m.id}
-                                className={`matrix-model-card ${isReady ? 'ready' : isCapped ? 'capped' : is404 ? 'unsupported' : ''}`}
+                                className={`matrix-model-card ${isReady ? 'ready' : isCapped ? 'capped' : (is404 || isDisabledEntitlement || isScopeError) ? 'unsupported' : ''}`}
                               >
                                 <div className="card-top-row">
-                                  <span className="tier-tag mono-text">T{m.tier}</span>
-                                  <span className="ctx-tag mono-text">{m.ctx}</span>
+                                  <span className="tier-tag mono-text">T{m.tier || 2}</span>
+                                  <span className="ctx-tag mono-text">{m.ctx || '128K'}</span>
                                 </div>
-                                <div className="card-model-id mono-text" title={m.id}>
+                                <div className="card-model-id mono-text" title={m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}>
                                   {m.id}
                                 </div>
                                 <div className="card-status-line mono-text">
-                                  {isReady && <span className="status-ready">● Sẵn sàng ({probeInfo.latencyMs}ms)</span>}
-                                  {isCapped && <span className="status-capped">▲ Hết quota (429)</span>}
-                                  {is404 && <span className="status-unsupported">✕ Không hỗ trợ</span>}
-                                  {!probeInfo && <span className="status-untested">○ Chưa test</span>}
+                                  {isDisabledEntitlement ? (
+                                    <span style={{ color: '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                      <Lock size={10} /> Khóa theo gói ({probeInfo?.tagTitle || 'Pro/Ultra'})
+                                    </span>
+                                  ) : isScopeError ? (
+                                    <span style={{ color: '#f87171' }}>⚠ Thiếu quyền OAuth (Đăng nhập lại)</span>
+                                  ) : isReady ? (
+                                    <span className="status-ready">
+                                      ● Sẵn sàng{pctRemaining !== null ? ` • ${pctRemaining}%` : ''} ({probeInfo.latencyMs}ms)
+                                    </span>
+                                  ) : isCapped ? (
+                                    <span className="status-capped">▲ Hết quota (429)</span>
+                                  ) : is404 ? (
+                                    <span className="status-unsupported">✕ Không hỗ trợ</span>
+                                  ) : (
+                                    <span className="status-untested">○ Chưa test</span>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -1434,30 +1708,34 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
             <div className="modal-body">
               <div className="settings-field-group">
                 <label className="settings-label">Thuật toán điều phối (Routing Policy)</label>
-                <select
-                  className="field-input mono-text"
+                <CustomSelect
+                  className="mono-text"
+                  ariaLabel="Thuật toán điều phối (Routing Policy)"
                   value={routingStrategy}
-                  onChange={(e) => setRoutingStrategy(e.target.value)}
-                >
-                  <option value="priority">#1 Priority Waterfall (Ưu tiên slot 1, fallback slot 2)</option>
-                  <option value="round-robin">Round-Robin Load Balance (Xoay tua tuần tự)</option>
-                  <option value="least-quota">Least Quota Usage (Ưu tiên node còn nhiều quota nhất)</option>
-                </select>
+                  onChange={setRoutingStrategy}
+                  options={[
+                    { value: 'priority', label: '#1 Priority Waterfall (Ưu tiên slot 1, fallback slot 2)' },
+                    { value: 'round-robin', label: 'Round-Robin Load Balance (Xoay tua tuần tự)' },
+                    { value: 'least-quota', label: 'Least Quota Usage (Ưu tiên node còn nhiều quota nhất)' },
+                  ]}
+                />
                 <span className="field-sub">Cơ chế tự động chuyển slot khi phát hiện mã lỗi 429 hoặc 503 từ thượng nguồn.</span>
               </div>
 
               <div className="settings-field-group mt-3">
                 <label className="settings-label">Tần suất Live Heartbeat Probe</label>
-                <select
-                  className="field-input mono-text"
+                <CustomSelect
+                  className="mono-text"
+                  ariaLabel="Tần suất Live Heartbeat Probe"
                   value={heartbeatInterval}
-                  onChange={(e) => setHeartbeatInterval(e.target.value)}
-                >
-                  <option value="15s">Ping mỗi 15 giây (High Telemetry)</option>
-                  <option value="30s">Ping mỗi 30 giây (Tiêu chuẩn)</option>
-                  <option value="60s">Ping mỗi 60 giây (Tiết kiệm request)</option>
-                  <option value="auto-evict">Tự động cách ly khi lỗi 429 liên tiếp</option>
-                </select>
+                  onChange={setHeartbeatInterval}
+                  options={[
+                    { value: '15s', label: 'Ping mỗi 15 giây (High Telemetry)' },
+                    { value: '30s', label: 'Ping mỗi 30 giây (Tiêu chuẩn)' },
+                    { value: '60s', label: 'Ping mỗi 60 giây (Tiết kiệm request)' },
+                    { value: 'auto-evict', label: 'Tự động cách ly khi lỗi 429 liên tiếp' },
+                  ]}
+                />
               </div>
 
               <div className="settings-field-group mt-3">

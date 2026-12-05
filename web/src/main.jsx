@@ -1,6 +1,10 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import './styles/tokens.css'
+import './styles/style-lock-provider.css'
+import './styles/style-lock-quotas.css'
+import './styles/style-lock-combos.css'
 import App from './App.jsx'
 
 try {

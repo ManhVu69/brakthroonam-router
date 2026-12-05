@@ -5,14 +5,14 @@ const googleAuthService = require('./googleAuthService');
 const { getDb } = require('../db');
 const { resolveDirectHost } = require('./googleDnsHelper');
 
-async function pingSingleModel(modelId, key, accessToken) {
+async function pingSingleModel(modelId, key, accessToken, projectId = 'aicode-consumers') {
   const t0 = Date.now();
   let studioModel = modelId;
   if (modelId === 'gemini-3.8-flash-high' || modelId === 'gemini-3.8-flash-medium' || modelId === 'gemini-3.8-flash-low') {
     studioModel = 'gemini-3.8-flash';
   }
 
-  const hostname = accessToken ? 'cloudcode-pa.googleapis.com' : 'generativelanguage.googleapis.com';
+  const hostname = accessToken ? googleAuthService.ANTIGRAVITY_API_HOST : 'generativelanguage.googleapis.com';
   const targetHost = await resolveDirectHost(hostname);
 
   return new Promise(resolve => {
@@ -24,10 +24,9 @@ async function pingSingleModel(modelId, key, accessToken) {
       path = '/v1internal:generateContent';
       headers['Host'] = hostname;
       headers['Authorization'] = `Bearer ${accessToken}`;
-      headers['User-Agent'] = 'antigravity/1.10.0 windows/amd64';
-      headers['X-Goog-Api-Client'] = 'google-cloud-sdk vscode_cloudshelleditor/0.1';
+      Object.assign(headers, googleAuthService.ANTIGRAVITY_HEADERS);
       body = JSON.stringify({
-        project: 'aicode-consumers',
+        project: projectId || 'aicode-consumers',
         model: modelId,
         request: { contents: [{ role: 'user', parts: [{ text: 'Ping' }] }] }
       });
@@ -51,16 +50,31 @@ async function pingSingleModel(modelId, key, accessToken) {
         const latency = Date.now() - t0;
         let snippet = d.substring(0, 220).replace(/\s+/g, ' ');
         let statusText = '';
+        let errorKind = null;
         let isSuccess = false;
         if (res.statusCode === 200) {
           statusText = '200 OK (Sẵn sàng • Google Gemini)';
           isSuccess = true;
         } else if (res.statusCode === 429) {
           statusText = '429 Quota Exceeded (Hết hạn mức / Capped)';
+          errorKind = 'quota';
+        } else if (res.statusCode === 403) {
+          if (/insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(d)) {
+            statusText = '403 Thiếu quyền OAuth (Cần đăng nhập lại)';
+            errorKind = 'oauth_scope';
+          } else {
+            statusText = '403 Không có quyền gói cho model này';
+            errorKind = 'entitlement';
+          }
+        } else if (res.statusCode === 401) {
+          statusText = '401 Token hết hạn hoặc bị thu hồi';
+          errorKind = 'auth';
         } else if (res.statusCode === 503) {
           statusText = '503 High Demand (Google quá tải tạm thời)';
+          errorKind = 'overload';
         } else if (res.statusCode === 404) {
           statusText = '404 Not Found (Chưa hỗ trợ trên Google)';
+          errorKind = 'not_found';
         } else {
           statusText = `HTTP ${res.statusCode}`;
         }
@@ -69,6 +83,7 @@ async function pingSingleModel(modelId, key, accessToken) {
           modelId,
           statusCode: res.statusCode,
           statusText,
+          errorKind,
           channel: 'Google Gemini',
           isSuccess,
           latencyMs: latency,
@@ -83,14 +98,78 @@ async function pingSingleModel(modelId, key, accessToken) {
   });
 }
 
+async function pingSingleClaudeModel(modelId, key, accessToken) {
+  const t0 = Date.now();
+  return new Promise(resolve => {
+    const postData = JSON.stringify({
+      model: modelId,
+      max_tokens: 1,
+      messages: [{ role: 'user', content: 'Ping' }]
+    });
+
+    const headers = {
+      'Content-Type': 'application/json',
+      'anthropic-version': '2023-06-01'
+    };
+    if (key) {
+      headers['x-api-key'] = key;
+    } else if (accessToken) {
+      headers['Authorization'] = `Bearer ${accessToken}`;
+    }
+
+    const req = https.request({
+      hostname: 'api.anthropic.com',
+      port: 443,
+      path: '/v1/messages',
+      method: 'POST',
+      headers,
+      timeout: 8000
+    }, res => {
+      let d = '';
+      res.on('data', c => d += c);
+      res.on('end', () => {
+        const latency = Date.now() - t0;
+        let isSuccess = res.statusCode === 200;
+        let statusText = res.statusCode === 200 ? '200 OK (Anthropic Claude)' : `HTTP ${res.statusCode}`;
+        if (res.statusCode === 429) statusText = '429 Quota Exceeded (Anthropic)';
+        if (res.statusCode === 404) statusText = '404 Model Not Found';
+        resolve({
+          modelId,
+          statusCode: res.statusCode,
+          statusText,
+          channel: 'Anthropic Claude',
+          isSuccess,
+          latencyMs: latency,
+          responseSnippet: d.substring(0, 150).replace(/\s+/g, ' ')
+        });
+      });
+    });
+
+    req.on('error', e => resolve({ modelId, statusCode: 500, statusText: e.message, channel: 'Network', latencyMs: Date.now() - t0, responseSnippet: e.message }));
+    req.on('timeout', () => { req.destroy(); resolve({ modelId, statusCode: 408, statusText: 'Timeout', channel: 'Network', latencyMs: 8000, responseSnippet: 'Timed out' }); });
+    req.write(postData);
+    req.end();
+  });
+}
+
 /**
  * Perform a real-time live probe on all candidate models with raw HTTP evidence
  * and persist the verified result to SQLite
  */
-async function probeAccountModels(accountId) {
+async function probeAccountModels(accountId, options = {}) {
   const db = getDb();
   const account = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(accountId);
   if (!account) throw new Error('Account not found');
+
+  const {
+    recordDiscoveredModel,
+    getHeuristicCandidates,
+    fetchAnthropicModels,
+    harvestLocalClientModels
+  } = require('./modelDiscoveryService');
+
+  // Harvest any newly configured models from local clients (~/.gemini, ~/.codex, ~/.claude)
+  harvestLocalClientModels();
 
   // Dedicated live probe flow for OpenAI Codex / ChatGPT accounts
   if (account.provider === 'codex') {
@@ -193,8 +272,20 @@ async function probeAccountModels(accountId) {
       totalCatalog = probeResults.length;
     }
 
-    const readyCount = probeResults.filter(r => r.statusCode === 200).length;
-    const statusMsg = `${readyCount} models khả dụng trực tiếp từ OpenAI / ChatGPT`;
+    const readyResults = probeResults.filter(r => r.statusCode === 200);
+    const readyCount = readyResults.length;
+    const avgLatency = readyResults.length > 0
+      ? Math.round(readyResults.reduce((sum, r) => sum + (r.latencyMs || 0), 0) / readyResults.length)
+      : 120;
+    const statusMsg = `${readyCount} models sẵn sàng • ${avgLatency}ms`;
+
+    // Sync newly discovered OpenAI/ChatGPT models to global discovered_models registry
+    for (const r of readyResults) {
+      recordDiscoveredModel(r.modelId, 'codex', 'api_scan', {
+        isVerified: true,
+        latencyMs: r.latencyMs
+      });
+    }
 
     db.prepare(`
       UPDATE provider_accounts
@@ -228,14 +319,14 @@ async function probeAccountModels(accountId) {
   let keyToUse = account.api_key;
   let accessTokenToUse = null;
 
+  let creds = {};
   if (account.auth_type === 'oauth') {
-    let creds = {};
     try {
       creds = typeof account.credentials === 'string' ? JSON.parse(account.credentials) : (account.credentials || {});
     } catch (e) {}
 
     accessTokenToUse = creds.accessToken;
-    const isExpired = creds.expiresAt && Date.now() > (creds.expiresAt - 60000);
+    const isExpired = !accessTokenToUse || (creds.expiresAt && Date.now() > (creds.expiresAt - 60000));
     if (isExpired && creds.refreshToken) {
       try {
         const renewed = await googleAuthService.refreshAccessToken(creds.refreshToken);
@@ -243,7 +334,9 @@ async function probeAccountModels(accountId) {
         creds.accessToken = renewed.access_token;
         creds.expiresAt = Date.now() + (renewed.expires_in || 3600) * 1000;
         db.prepare("UPDATE provider_accounts SET credentials = ? WHERE id = ?").run(JSON.stringify(creds), account.id);
-      } catch (rfErr) {}
+      } catch (rfErr) {
+        console.warn('[Probe] OAuth token refresh warning:', rfErr.message);
+      }
     }
   }
 
@@ -252,12 +345,34 @@ async function probeAccountModels(accountId) {
 
   // 1. Dedicated live probe flow for Anthropic Claude accounts
   if (account.provider === 'claude') {
-    const claudeModels = (providerDef.models || []).map(m => m.id);
+    let liveClaudeIds = [];
+    if (keyToUse) {
+      const liveList = await fetchAnthropicModels(keyToUse);
+      liveClaudeIds = liveList.map(m => m.id);
+    }
+    const baseClaudeIds = (providerDef.models || []).map(m => m.id);
+    const heuristicClaudeIds = options.deepScan ? getHeuristicCandidates('claude') : [];
+    const claudeModels = Array.from(new Set([...baseClaudeIds, ...liveClaudeIds, ...heuristicClaudeIds]));
+
     const probeResults = await Promise.all(claudeModels.map(m => pingSingleClaudeModel(m, keyToUse, accessTokenToUse)));
-    const readyCount = probeResults.filter(r => r.statusCode === 200).length;
+    const readyResults = probeResults.filter(r => r.statusCode === 200);
+    const readyCount = readyResults.length;
     const cappedCount = probeResults.filter(r => r.statusCode === 429).length;
     const unsupportedCount = probeResults.filter(r => r.statusCode === 404).length;
-    const statusMsg = `${readyCount} models sẵn sàng • ${cappedCount} hết quota (429) • ${unsupportedCount} chưa hỗ trợ`;
+    const avgLatency = readyResults.length > 0
+      ? Math.round(readyResults.reduce((sum, r) => sum + (r.latencyMs || 0), 0) / readyResults.length)
+      : 150;
+    const statusMsg = `${readyCount} models sẵn sàng • ${avgLatency}ms`;
+
+    for (const r of probeResults) {
+      if (r.statusCode === 200 || r.statusCode === 429) {
+        const src = liveClaudeIds.includes(r.modelId) ? 'api_scan' : 'heuristic_probe';
+        recordDiscoveredModel(r.modelId, 'claude', src, {
+          isVerified: true,
+          latencyMs: r.latencyMs
+        });
+      }
+    }
 
     db.prepare(`
       UPDATE provider_accounts
@@ -289,7 +404,294 @@ async function probeAccountModels(accountId) {
     };
   }
 
-  // 2. Dedicated dynamic scan for Google Gemini accounts (Scan ALL available models)
+  // 2A. Dedicated 2-Tier Authoritative Scan for Google Gemini OAuth accounts (Ultra / Pro / Free)
+  if ((account.provider === 'gemini' || account.provider === 'antigravity') && account.auth_type === 'oauth') {
+    if (!accessTokenToUse) {
+      const errMsg = 'Không có OAuth Access Token hợp lệ (vui lòng đăng nhập lại Google OAuth)';
+      db.prepare(`
+        UPDATE provider_accounts
+        SET test_status = 'failed', test_message = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(errMsg, errMsg, account.id);
+      return {
+        accountId: account.id,
+        email: account.email || account.name,
+        tier: account.account_tier || 'free',
+        tierLabel: account.account_tier_label || 'Free Tier',
+        readyCount: 0,
+        cappedCount: 0,
+        lockedCount: 0,
+        unsupportedCount: 0,
+        totalCatalogFromGoogle: 0,
+        error: errMsg,
+        probeResults: [],
+        probedAt: new Date().toISOString()
+      };
+    }
+
+    // Tier 1: Call loadCodeAssist + fetchAvailableModelsDetailed (0 inference quota spent)
+    const ca = await googleAuthService.loadCodeAssist(accessTokenToUse);
+    if (ca.projectId) {
+      creds.projectId = ca.projectId;
+    }
+    const targetProject = creds.projectId || 'aicode-consumers';
+    const accountTier = ca.tier || 'free';
+    const accountTierLabel = ca.tierLabel || 'Free Tier';
+
+    let detailed = await googleAuthService.fetchAvailableModelsDetailed(accessTokenToUse, targetProject);
+    if (!detailed.ok && detailed.status === 401 && creds.refreshToken) {
+      try {
+        const renewed = await googleAuthService.refreshAccessToken(creds.refreshToken);
+        accessTokenToUse = renewed.access_token;
+        creds.accessToken = renewed.access_token;
+        creds.expiresAt = Date.now() + (renewed.expires_in || 3600) * 1000;
+        detailed = await googleAuthService.fetchAvailableModelsDetailed(accessTokenToUse, targetProject);
+      } catch (_) {}
+    }
+
+    if (!detailed.ok) {
+      const errMsg = detailed.status === 403
+        ? 'Lỗi phân quyền OAuth (403) — Vui lòng đăng nhập lại Google OAuth'
+        : (detailed.error || `Google API HTTP ${detailed.status}`);
+      db.prepare(`
+        UPDATE provider_accounts
+        SET test_status = 'failed',
+            test_message = ?,
+            last_error = ?,
+            account_tier = ?,
+            account_tier_label = ?,
+            credentials = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(errMsg, errMsg, accountTier, accountTierLabel, JSON.stringify(creds), account.id);
+
+      return {
+        accountId: account.id,
+        email: account.email || account.name,
+        tier: accountTier,
+        tierLabel: accountTierLabel,
+        readyCount: 0,
+        cappedCount: 0,
+        lockedCount: 0,
+        unsupportedCount: 0,
+        totalCatalogFromGoogle: 0,
+        error: errMsg,
+        probeResults: [],
+        probedAt: new Date().toISOString()
+      };
+    }
+
+    // Also refresh quota gauges from retrieveUserQuotaSummary
+    let quotasJson = null;
+    try {
+      const quotas = await googleAuthService.fetchQuotaSummary(accessTokenToUse, targetProject);
+      if (Array.isArray(quotas) && quotas.length > 0) {
+        quotasJson = JSON.stringify(quotas);
+      }
+    } catch (_) {}
+
+    // Tier 2: Selective 1-request Live Health Ping on representative enabled model
+    const enabledModels = detailed.models.filter(m => !m.disabled);
+    const defaultCandidate = detailed.defaultAgentModelId
+      ? enabledModels.find(m => m.id === detailed.defaultAgentModelId)
+      : null;
+    const representative = defaultCandidate || enabledModels.find(m => !m.isInternal) || enabledModels[0];
+    const pingTarget = representative ? representative.id : null;
+
+    let livePing = { statusCode: 200, statusText: '200 OK', errorKind: null, latencyMs: 120, isSuccess: true };
+    const extraPings = new Map();
+
+    if (pingTarget) {
+      livePing = await pingSingleModel(pingTarget, null, accessTokenToUse, targetProject);
+      extraPings.set(pingTarget, livePing);
+
+      // Optional explicit pingAll mode (only if requested)
+      if (options.pingAll === true && livePing.errorKind !== 'oauth_scope' && livePing.statusCode !== 401) {
+        const restToPing = enabledModels.filter(m => !m.isInternal && m.id !== pingTarget).map(m => m.id);
+        const BATCH_SIZE = 5;
+        for (let i = 0; i < restToPing.length; i += BATCH_SIZE) {
+          const batch = restToPing.slice(i, i + BATCH_SIZE);
+          const batchRes = await Promise.all(batch.map(id => pingSingleModel(id, null, accessTokenToUse, targetProject)));
+          for (const r of batchRes) extraPings.set(r.modelId, r);
+          if (i + BATCH_SIZE < restToPing.length) {
+            await new Promise(r => setTimeout(r, 120));
+          }
+        }
+      }
+    }
+
+    const globalAuthBlock = livePing.errorKind === 'oauth_scope' || livePing.statusCode === 401;
+
+    const probeResults = detailed.models.map(m => {
+      if (m.disabled) {
+        return {
+          modelId: m.id,
+          displayName: m.name,
+          statusCode: 403,
+          entitlement: 'disabled',
+          isSuccess: false,
+          statusText: `Khóa theo gói (${m.tagTitle || 'Paid Pro/Ultra'})`,
+          channel: 'Google Gemini',
+          latencyMs: 0,
+          remainingFraction: null,
+          resetTime: null,
+          isInternal: m.isInternal,
+          maxTokens: m.maxTokens,
+          tagTitle: m.tagTitle
+        };
+      }
+
+      if (globalAuthBlock) {
+        return {
+          modelId: m.id,
+          displayName: m.name,
+          statusCode: livePing.statusCode,
+          entitlement: 'enabled',
+          errorKind: livePing.errorKind,
+          isSuccess: false,
+          statusText: livePing.statusText,
+          channel: 'Google Gemini',
+          latencyMs: livePing.latencyMs,
+          remainingFraction: m.remainingFraction,
+          resetTime: m.resetTime,
+          isInternal: m.isInternal,
+          maxTokens: m.maxTokens,
+          verifiedBy: 'live_ping'
+        };
+      }
+
+      if (extraPings.has(m.id)) {
+        const pr = extraPings.get(m.id);
+        return {
+          ...pr,
+          displayName: m.name,
+          entitlement: 'enabled',
+          remainingFraction: pr.statusCode === 429 ? 0 : m.remainingFraction,
+          resetTime: m.resetTime,
+          isInternal: m.isInternal,
+          maxTokens: m.maxTokens,
+          verifiedBy: 'live_ping'
+        };
+      }
+
+      if (m.remainingFraction !== null && m.remainingFraction <= 0) {
+        return {
+          modelId: m.id,
+          displayName: m.name,
+          statusCode: 429,
+          entitlement: 'enabled',
+          isSuccess: false,
+          statusText: '429 Hết hạn mức (0% còn lại)',
+          channel: 'Google Gemini',
+          latencyMs: livePing.latencyMs,
+          remainingFraction: 0,
+          resetTime: m.resetTime,
+          isInternal: m.isInternal,
+          maxTokens: m.maxTokens,
+          verifiedBy: 'google_entitlement'
+        };
+      }
+
+      return {
+        modelId: m.id,
+        displayName: m.name,
+        statusCode: 200,
+        entitlement: 'enabled',
+        isSuccess: true,
+        statusText: '200 OK (Sẵn sàng • Google Gemini)',
+        channel: 'Google Gemini',
+        latencyMs: livePing.latencyMs,
+        remainingFraction: m.remainingFraction,
+        resetTime: m.resetTime,
+        isInternal: m.isInternal,
+        maxTokens: m.maxTokens,
+        verifiedBy: 'google_entitlement'
+      };
+    });
+
+    // Record enabled non-internal 200 models into global discovered_models catalog
+    for (const r of probeResults) {
+      if (r.statusCode === 200 && !r.isInternal) {
+        recordDiscoveredModel(r.modelId, 'gemini', 'api_scan', {
+          displayName: r.displayName,
+          isVerified: true,
+          latencyMs: r.latencyMs,
+          contextWindow: r.maxTokens || 1000000
+        });
+      }
+    }
+
+    const readyPublic = probeResults.filter(r => r.statusCode === 200 && !r.isInternal);
+    const readyAll = probeResults.filter(r => r.statusCode === 200);
+    const readyCount = readyPublic.length > 0 ? readyPublic.length : readyAll.length;
+    const cappedCount = probeResults.filter(r => r.statusCode === 429 && !r.isInternal).length;
+    const lockedCount = probeResults.filter(r => r.entitlement === 'disabled').length;
+    const unsupportedCount = probeResults.filter(r => r.statusCode === 404).length;
+
+    const avgLatency = livePing.latencyMs || 120;
+    const statusTextMsg = globalAuthBlock
+      ? livePing.statusText
+      : `${readyCount} models sẵn sàng • ${avgLatency}ms`;
+    const newTestStatus = globalAuthBlock
+      ? 'failed'
+      : (readyCount > 0 ? 'verified' : (cappedCount > 0 ? 'warning' : 'failed'));
+
+    const isHealthyScan = !globalAuthBlock && readyCount > 0 && cappedCount === 0;
+
+    db.prepare(`
+      UPDATE provider_accounts
+      SET test_status = ?,
+          test_message = ?,
+          models_count = ?,
+          probed_models = ?,
+          account_tier = ?,
+          account_tier_label = ?,
+          credentials = ?,
+          quotas = COALESCE(?, quotas),
+          last_error = CASE WHEN ? = 1 THEN NULL ELSE ? END,
+          priority = CASE WHEN ? = 1 AND priority >= 90 THEN 2 ELSE priority END,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(
+      newTestStatus,
+      statusTextMsg,
+      readyCount,
+      JSON.stringify(probeResults),
+      accountTier,
+      accountTierLabel,
+      JSON.stringify(creds),
+      quotasJson,
+      isHealthyScan ? 1 : 0,
+      globalAuthBlock ? livePing.statusText : account.last_error,
+      isHealthyScan ? 1 : 0,
+      account.id
+    );
+
+    if (isHealthyScan && account.email) {
+      try {
+        require('./antigravityMitmService').clearAccountExhausted(account.email);
+      } catch (_) {}
+    }
+
+    return {
+      accountId: account.id,
+      email: account.email || account.name,
+      tier: accountTier,
+      tierLabel: accountTierLabel,
+      readyCount,
+      cappedCount,
+      lockedCount,
+      unsupportedCount,
+      totalCatalogFromGoogle: detailed.models.length,
+      defaultAgentModelId: detailed.defaultAgentModelId,
+      catalogSource: 'Google Antigravity',
+      googleCatalogSample: readyAll.map(r => r.modelId).slice(0, 20),
+      probeResults,
+      probedAt: new Date().toISOString()
+    };
+  }
+
+  // 2B. Dedicated dynamic scan for Google Gemini API Key accounts
   let dynamicModels = [];
   if (account.provider === 'gemini') {
     try {
@@ -304,7 +706,9 @@ async function probeAccountModels(accountId) {
         const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${keyToUse}`;
         const listRes = await makeGet(listUrl);
         if (listRes.status === 200 && Array.isArray(listRes.data?.models)) {
-          dynamicModels = listRes.data.models.map(x => x.name.replace('models/', ''));
+          dynamicModels = listRes.data.models
+            .filter(x => !x.supportedGenerationMethods || x.supportedGenerationMethods.includes('generateContent'))
+            .map(x => x.name.replace('models/', ''));
         }
       }
     } catch (err) {
@@ -312,20 +716,52 @@ async function probeAccountModels(accountId) {
     }
   }
 
-  // Merge predefined catalog with all dynamically discovered models
+  // Merge predefined catalog with all dynamically discovered models + heuristic candidates
   const baseCatalogModels = (providerDef.models || []).map(m => m.id);
-  const combinedSet = new Set([...baseCatalogModels, ...dynamicModels]);
+  const { getDiscoveredModels } = require('./modelDiscoveryService');
+  const previouslyDiscovered = getDiscoveredModels('gemini').map(d => d.id);
+  const heuristicGemini = options.deepScan ? getHeuristicCandidates('gemini') : [];
+  const combinedSet = new Set([...baseCatalogModels, ...dynamicModels, ...previouslyDiscovered, ...heuristicGemini]);
   const modelsToProbe = Array.from(combinedSet);
 
-  // Parallel probe with timeout safety
-  const probeResults = await Promise.all(modelsToProbe.map(m => pingSingleModel(m, keyToUse, accessTokenToUse)));
+  let credsObj = {};
+  try { credsObj = JSON.parse(account.credentials || '{}'); } catch(e){}
+  const targetProject = credsObj.projectId || 'aicode-consumers';
 
-  const readyCount = probeResults.filter(r => r.statusCode === 200).length;
+  // Controlled batch probe (5 concurrent) to prevent triggering Google burst 429 rate limits
+  const probeResults = [];
+  const BATCH_SIZE = 5;
+  for (let i = 0; i < modelsToProbe.length; i += BATCH_SIZE) {
+    const batch = modelsToProbe.slice(i, i + BATCH_SIZE);
+    const batchRes = await Promise.all(batch.map(m => pingSingleModel(m, keyToUse, accessTokenToUse, targetProject)));
+    probeResults.push(...batchRes);
+    if (i + BATCH_SIZE < modelsToProbe.length) {
+      await new Promise(r => setTimeout(r, 120));
+    }
+  }
+
+  const readyResults = probeResults.filter(r => r.statusCode === 200);
+  const readyCount = readyResults.length;
   const cappedCount = probeResults.filter(r => r.statusCode === 429).length;
   const spikeCount = probeResults.filter(r => r.statusCode === 503).length;
   const unsupportedCount = probeResults.filter(r => r.statusCode === 404).length;
 
-  const statusMsg = `${readyCount} models sẵn sàng • ${cappedCount} hết quota (429) • ${spikeCount + unsupportedCount} chưa hỗ trợ`;
+  // Record all valid models (200 OK or 429 Capped) into global discovered_models registry
+  for (const r of probeResults) {
+    if (r.statusCode === 200 || r.statusCode === 429) {
+      const src = dynamicModels.includes(r.modelId) ? 'api_scan' : (options.deepScan ? 'heuristic_probe' : 'api_scan');
+      recordDiscoveredModel(r.modelId, 'gemini', src, {
+        isVerified: true,
+        latencyMs: r.latencyMs
+      });
+    }
+  }
+
+  const avgLatency = readyResults.length > 0
+    ? Math.round(readyResults.reduce((sum, r) => sum + (r.latencyMs || 0), 0) / readyResults.length)
+    : (probeResults[0]?.latencyMs || 120);
+
+  const statusMsg = `${readyCount} models sẵn sàng • ${avgLatency}ms`;
 
   // Persist probe results into SQLite
   db.prepare(`
@@ -443,22 +879,29 @@ async function verifyAccountConnection(account) {
         return { status: 'failed', message: 'No access token available' };
       }
 
-      if (!creds.projectId) {
-        const ca = await googleAuthService.loadCodeAssist(accessToken);
-        creds.projectId = ca.projectId || 'aicode-consumers';
+      const ca = await googleAuthService.loadCodeAssist(accessToken);
+      if (ca.projectId) {
+        creds.projectId = ca.projectId;
+      } else if (!creds.projectId) {
+        creds.projectId = 'aicode-consumers';
       }
 
       // Check models and quotas via Google Cloud Code endpoint
-      const models = await googleAuthService.fetchAvailableModels(accessToken, creds.projectId);
+      const detailed = await googleAuthService.fetchAvailableModelsDetailed(accessToken, creds.projectId);
       const quotas = await googleAuthService.fetchQuotaSummary(accessToken, creds.projectId);
 
-      const count = models.length > 0 ? models.length : 8;
+      const enabledCount = detailed.ok
+        ? detailed.models.filter(m => !m.disabled && !m.isInternal).length
+        : 8;
+      const count = enabledCount > 0 ? enabledCount : (detailed.models?.length || 8);
       return {
         status: 'verified',
         modelsCount: count,
+        accountTier: ca.tier || 'free',
+        accountTierLabel: ca.tierLabel || 'Free Tier',
         quotas: JSON.stringify(quotas),
         updatedCredentials: JSON.stringify(creds),
-        message: `OAuth connected successfully! (${count} models, ${quotas.length} quota limits tracked)`
+        message: `OAuth connected (${ca.tierLabel || 'Free Tier'} • ${count} models, ${quotas.length} quota limits)`
       };
     } catch (err) {
       return { status: 'failed', message: `OAuth verification error: ${err.message}` };

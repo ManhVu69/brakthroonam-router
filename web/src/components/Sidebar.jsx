@@ -1,8 +1,45 @@
-import React, { useState } from 'react';
-import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo, Radio, AlertTriangle, ArrowRight } from 'lucide-react';
 
 export default function Sidebar({ currentTab, setCurrentTab, status }) {
   const [copied, setCopied] = useState(false);
+  const [mitmStatus, setMitmStatus] = useState(null);
+  const [mitmActivity, setMitmActivity] = useState(null);
+
+  useEffect(() => {
+    let es = null;
+    fetch('/api/antigravity/mitm/status')
+      .then(r => r.ok ? r.json() : null)
+      .then(d => {
+        if (d) {
+          setMitmStatus(d);
+          if (d.latestActivity) setMitmActivity(d.latestActivity);
+        }
+      })
+      .catch(() => {});
+
+    try {
+      es = new EventSource('/api/antigravity/mitm/events');
+      es.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.status) setMitmStatus(msg.status);
+          if (msg.type === 'snapshot') {
+            if (msg.status?.latestActivity) setMitmActivity(msg.status.latestActivity);
+            else if (Array.isArray(msg.logs) && msg.logs[0]) setMitmActivity(msg.logs[0]);
+          } else if (msg.type === 'request_start' || msg.type === 'request_update' || msg.type === 'request_complete' || msg.type === 'request_error') {
+            if (msg.data) setMitmActivity(msg.data);
+          } else if (msg.type === 'cleared') {
+            setMitmActivity(null);
+          }
+        } catch (_) {}
+      };
+    } catch (_) {}
+
+    return () => {
+      if (es) es.close();
+    };
+  }, []);
 
   const navItems = [
     { id: 'provider', label: 'Provider', icon: Network },
@@ -64,7 +101,73 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
       </nav>
 
       {/* Server Status & Gateway Quick-Connect */}
-      <div className="sidebar-footer">
+      <div className="sidebar-footer" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        {(mitmStatus?.isRunning || mitmActivity) && (() => {
+          const act = mitmActivity;
+          const shortMail = (em) => (em ? String(em).split('@')[0] : '');
+          const tier = (act?.actualTier || mitmStatus?.priorityAccount?.tier || 'free').toLowerCase();
+          const tierColors = tier === 'ultra'
+            ? { bg: 'rgba(168, 85, 247, 0.2)', fg: '#d8b4fe' }
+            : tier === 'pro'
+              ? { bg: 'rgba(6, 182, 212, 0.18)', fg: '#67e8f9' }
+              : { bg: 'rgba(148, 163, 184, 0.16)', fg: '#cbd5e1' };
+          const isStreaming = act?.status === 'streaming';
+          const isError = act?.status === 'error';
+          const isSwapped = act?.ideEmail && act?.actualEmail && act.ideEmail.toLowerCase() !== act.actualEmail.toLowerCase();
+
+          return (
+            <div
+              onClick={() => setCurrentTab('usage')}
+              title="Nhấp để xem chi tiết MITM Live Execution Trace"
+              style={{
+                background: act?.isDowngraded ? 'rgba(245, 158, 11, 0.08)' : 'rgba(16, 185, 129, 0.06)',
+                border: act?.isDowngraded ? '1px solid rgba(245, 158, 11, 0.45)' : '1px solid rgba(16, 185, 129, 0.28)',
+                borderRadius: '10px',
+                padding: '9px 11px',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+                fontSize: '11px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: isError ? '#f87171' : '#34d399' }}>
+                  <Radio size={12} className={isStreaming ? 'animate-pulse' : ''} />
+                  <span>MITM Live</span>
+                </span>
+                <span className="mono-text" style={{ fontSize: '9.5px', fontWeight: 700, padding: '1px 5px', borderRadius: '4px', background: tierColors.bg, color: tierColors.fg }}>
+                  {tier.toUpperCase()}
+                </span>
+              </div>
+
+              {act ? (
+                <>
+                  <div className="mono-text" style={{ color: 'var(--text-main)', fontSize: '10.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {isSwapped ? `${shortMail(act.ideEmail)} → ${shortMail(act.actualEmail)}` : shortMail(act.actualEmail)}
+                  </div>
+                  <div className="mono-text" style={{ color: '#38bdf8', fontSize: '10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{act.actualModel}</span>
+                    <span style={{ color: 'var(--text-dim)', flexShrink: 0 }}>T{act.modelTier || 2}</span>
+                  </div>
+                  {act.isDowngraded && (
+                    <div className="mono-text" style={{ color: '#fbbf24', fontSize: '9.5px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px', marginTop: '1px' }}>
+                      <AlertTriangle size={10} style={{ flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        Hạ: {act.requestedModel} → {act.actualModel}
+                      </span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="mono-text" style={{ color: 'var(--text-muted)', fontSize: '10.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  #1: {shortMail(mitmStatus?.priorityAccount?.email || mitmStatus?.currentAccount || 'None')}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         <div className="server-status-card" onClick={handleCopyPort} title="Click để sao chép Endpoint URL">
           <div className="server-status-header">
             <div className="pulse-indicator">

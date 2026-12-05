@@ -11,6 +11,7 @@ function listAccountsByProvider(provider) {
 
   return db.prepare(`
     SELECT id, provider, name, email, auth_type, priority, is_active, role,
+           account_tier, account_tier_label,
            consecutive_uses, test_status, test_message, models_count, quotas, probed_models,
            last_used_at, last_error, last_error_at, created_at, updated_at,
            CASE WHEN api_key IS NOT NULL AND length(api_key) > 8 
@@ -27,6 +28,7 @@ function getAllActiveAccounts() {
   const db = getDb();
   return db.prepare(`
     SELECT id, provider, name, email, auth_type, priority, is_active, role,
+           account_tier, account_tier_label,
            consecutive_uses, test_status, test_message, models_count, quotas, probed_models,
            last_used_at, last_error, last_error_at, created_at, updated_at
     FROM provider_accounts
@@ -39,6 +41,7 @@ function getAccountById(id) {
   const db = getDb();
   return db.prepare(`
     SELECT id, provider, name, email, auth_type, priority, is_active, role,
+           account_tier, account_tier_label,
            consecutive_uses, test_status, test_message, models_count, quotas, probed_models,
            last_used_at, last_error, last_error_at, created_at, updated_at,
            CASE WHEN api_key IS NOT NULL AND length(api_key) > 8 
@@ -108,6 +111,14 @@ async function testAndSaveAccountStatus(id) {
   if (testResult.quotas) {
     updates.push("quotas = ?");
     params.push(testResult.quotas);
+  }
+  if (testResult.accountTier) {
+    updates.push("account_tier = ?");
+    params.push(testResult.accountTier);
+  }
+  if (testResult.accountTierLabel) {
+    updates.push("account_tier_label = ?");
+    params.push(testResult.accountTierLabel);
   }
   if (testResult.updatedCredentials) {
     updates.push("credentials = ?");

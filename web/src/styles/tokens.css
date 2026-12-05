@@ -1,0 +1,56 @@
+:root {
+  /* Surfaces & Canvas */
+  --bg-canvas: #fefbf0;
+  --bg-surface: #ffffff;
+  --bg-surface-muted: #eaf2ed;
+  --bg-nav-active: #d7f9bc;
+
+  /* Ink & Borders */
+  --ink-primary: #123c32;
+  --ink-secondary: #3f6056;
+  --ink-muted: #668078;
+  --border-ink: #123c32;
+  --border-subtle: #d4ddd8;
+  --border-width: 1.5px;
+
+  /* Hard Offset Shadow & Highlighter Accents */
+  --accent-mint: #22e584;
+  --accent-peach: #f4ae82;
+  --accent-sky: #8ec5fc;
+  --accent-gray: #d4ddd8;
+  --highlight-mint: #c4f7c9;
+  --highlight-peach: #fde0cf;
+  --status-danger: #c93b2b;
+
+  /* Typography */
+  --font-sans: "Plus Jakarta Sans", "DM Sans", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.5rem;
+  --leading-tight: 1.25;
+  --leading-normal: 1.45;
+  --tracking-tight: -0.02em;
+  --tracking-caps: 0.07em;
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-pill: 9999px;
+
+  /* Hard Offset Shadows (0px blur) */
+  --shadow-mint: 4px 4px 0 0 var(--accent-mint), 4px 4px 0 1.5px var(--border-ink);
+  --shadow-peach: 4px 4px 0 0 var(--accent-peach), 4px 4px 0 1.5px var(--border-ink);
+  --shadow-sky: 4px 4px 0 0 var(--accent-sky), 4px 4px 0 1.5px var(--border-ink);
+  --shadow-gray: 4px 4px 0 0 var(--accent-gray), 4px 4px 0 1.5px var(--border-ink);
+  --shadow-ink-sm: 2px 2px 0 0 var(--border-ink);
+
+  /* Compact Dashboard Spacing (base 4px) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+}

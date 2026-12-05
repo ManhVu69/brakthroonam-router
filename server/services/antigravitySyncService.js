@@ -8,14 +8,7 @@ let lastKnownActiveEmail = null;
 let syncIntervalTimer = null;
 
 function readAntigravityCurrentUsername() {
-  try {
-    const googleAccPath = path.join(os.homedir(), '.gemini', 'google_accounts.json');
-    if (fs.existsSync(googleAccPath)) {
-      const data = JSON.parse(fs.readFileSync(googleAccPath, 'utf8'));
-      if (data.active) return data.active.trim();
-    }
-  } catch (err) {}
-
+  // Prioritize Antigravity IDE's own app_storage.json over Gemini CLI's ~/.gemini/google_accounts.json
   try {
     const appStoragePath = process.platform === 'win32'
       ? path.join(process.env.APPDATA || os.homedir(), 'Antigravity', 'app_storage.json')
@@ -25,6 +18,14 @@ function readAntigravityCurrentUsername() {
       if (data['agy.onboarding.lastLoginUsername'] && typeof data['agy.onboarding.lastLoginUsername'] === 'string') {
         return data['agy.onboarding.lastLoginUsername'].trim();
       }
+    }
+  } catch (err) {}
+
+  try {
+    const googleAccPath = path.join(os.homedir(), '.gemini', 'google_accounts.json');
+    if (fs.existsSync(googleAccPath)) {
+      const data = JSON.parse(fs.readFileSync(googleAccPath, 'utf8'));
+      if (data.active) return data.active.trim();
     }
   } catch (err) {}
 
@@ -42,7 +43,7 @@ function syncAntigravityActiveAccount() {
   const isSwitch = (lastKnownActiveEmail !== null && lastKnownActiveEmail.toLowerCase() !== currentEmail.toLowerCase());
   lastKnownActiveEmail = currentEmail;
 
-  const existingAcc = db.prepare("SELECT * FROM provider_accounts WHERE lower(email) = lower(?) AND provider = 'gemini'").get(currentEmail);
+  const existingAcc = db.prepare("SELECT * FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(currentEmail);
 
   if (existingAcc) {
     const { isAccountExhausted } = require('./antigravityMitmService');
@@ -51,11 +52,13 @@ function syncAntigravityActiveAccount() {
       return { changed: false, email: currentEmail };
     }
 
-    if (existingAcc.priority !== 1 || isSwitch) {
-      console.log(`[AntigravitySync] 🔄 Detected Antigravity account switch to: ${currentEmail}. Promoting to Priority 1.`);
+    // Only auto-promote if the user genuinely switched accounts inside Antigravity IDE (isSwitch === true).
+    // Never overwrite the user's manual Priority #1 choice on steady-state 2s polls or startup!
+    if (isSwitch) {
+      console.log(`[AntigravitySync] 🔄 Detected Antigravity IDE account switch to: ${currentEmail}. Promoting to Priority 1.`);
       
       db.transaction(() => {
-        db.prepare("UPDATE provider_accounts SET priority = priority + 1 WHERE id != ? AND provider = 'gemini'").run(existingAcc.id);
+        db.prepare("UPDATE provider_accounts SET priority = priority + 1 WHERE id != ? AND provider IN ('gemini', 'antigravity') AND priority < 90").run(existingAcc.id);
         db.prepare("UPDATE provider_accounts SET priority = 1, is_active = 1, last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(existingAcc.id);
       })();
     }
@@ -102,15 +105,25 @@ function handleQuotaExhausted(accountId, model = '') {
   const acc = db.prepare("SELECT * FROM provider_accounts WHERE id = ?").get(accountId);
   if (!acc) return null;
 
+  const { isAccountExhausted } = require('./antigravityMitmService');
+  const isGeminiGroup = acc.provider === 'gemini' || acc.provider === 'antigravity';
+
   console.warn(`[QuotaFailover] ⚠️ Account ${acc.email || acc.name} hit 429 quota exhaustion on model '${model}'. Auto-failing over...`);
 
-  // Find next best candidate account with priority >= 2 and active
-  const nextAcc = db.prepare(`
-    SELECT * FROM provider_accounts 
-    WHERE provider = ? AND is_active = 1 AND id != ?
-    ORDER BY priority ASC, last_used_at ASC
-    LIMIT 1
-  `).get(acc.provider, accountId);
+  // Find next best candidate account with is_active = 1 and priority < 90 (never promote already-demoted accounts!)
+  const candidates = isGeminiGroup
+    ? db.prepare(`
+        SELECT * FROM provider_accounts
+        WHERE provider IN ('gemini', 'antigravity') AND is_active = 1 AND id != ? AND priority < 90
+        ORDER BY priority ASC, last_used_at ASC
+      `).all(accountId)
+    : db.prepare(`
+        SELECT * FROM provider_accounts
+        WHERE provider = ? AND is_active = 1 AND id != ? AND priority < 90
+        ORDER BY priority ASC, last_used_at ASC
+      `).all(acc.provider, accountId);
+
+  const nextAcc = candidates.find(c => !(isGeminiGroup && isAccountExhausted(c.email))) || null;
 
   db.transaction(() => {
     // Demote exhausted account
@@ -118,15 +131,18 @@ function handleQuotaExhausted(accountId, model = '') {
       UPDATE provider_accounts 
       SET priority = 99, 
           last_error = '429 Quota Exhausted (Auto-failover active)', 
-          last_error_at = CURRENT_TIMESTAMP 
+          last_error_at = CURRENT_TIMESTAMP,
+          updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(accountId);
 
     if (nextAcc) {
       // Promote next ready account to Priority 1
       db.prepare("UPDATE provider_accounts SET priority = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(nextAcc.id);
-      // Re-index remaining accounts
-      const remaining = db.prepare("SELECT id FROM provider_accounts WHERE provider = ? AND id NOT IN (?, ?) ORDER BY priority ASC").all(acc.provider, nextAcc.id, accountId);
+      // Re-index ONLY active, non-demoted remaining accounts (never reset priority >= 90 or inactive accounts)
+      const remaining = isGeminiGroup
+        ? db.prepare("SELECT id FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1 AND priority < 90 AND id NOT IN (?, ?) ORDER BY priority ASC").all(nextAcc.id, accountId)
+        : db.prepare("SELECT id FROM provider_accounts WHERE provider = ? AND is_active = 1 AND priority < 90 AND id NOT IN (?, ?) ORDER BY priority ASC").all(acc.provider, nextAcc.id, accountId);
       let p = 2;
       for (const r of remaining) {
         db.prepare("UPDATE provider_accounts SET priority = ? WHERE id = ?").run(p++, r.id);

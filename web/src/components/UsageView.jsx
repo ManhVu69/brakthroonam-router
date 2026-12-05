@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import {
   BarChart3, Activity, Layers, UserCheck, RefreshCw, Zap, Clock,
-  ShieldCheck, Flame, PieChart, CheckCircle2, AlertCircle
+  ShieldCheck, Flame, PieChart, CheckCircle2, AlertCircle, Radio, AlertTriangle
 } from 'lucide-react';
 import TopologyGraph from './TopologyGraph';
 
 export default function UsageView() {
   const [summary, setSummary] = useState(null);
   const [logs, setLogs] = useState([]);
+  const [mitmLogs, setMitmLogs] = useState([]);
   const [activeRequests, setActiveRequests] = useState([]);
   const [detectedAgents, setDetectedAgents] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -24,6 +25,37 @@ export default function UsageView() {
       if (interval) clearInterval(interval);
     };
   }, [autoRefresh]);
+
+  useEffect(() => {
+    let es = null;
+    fetch('/api/antigravity/mitm/logs?limit=40', { cache: 'no-store' })
+      .then(r => r.ok ? r.json() : [])
+      .then(d => { if (Array.isArray(d)) setMitmLogs(d); })
+      .catch(() => {});
+
+    try {
+      es = new EventSource('/api/antigravity/mitm/events');
+      es.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'snapshot' && Array.isArray(msg.logs)) {
+            setMitmLogs(msg.logs);
+          } else if (msg.type === 'cleared') {
+            setMitmLogs([]);
+          } else if (msg.data && ['request_start', 'request_update', 'request_complete', 'request_error'].includes(msg.type)) {
+            setMitmLogs(prev => {
+              const filtered = prev.filter(x => x.id !== msg.data.id);
+              return [msg.data, ...filtered].slice(0, 50);
+            });
+          }
+        } catch (_) {}
+      };
+    } catch (_) {}
+
+    return () => {
+      if (es) es.close();
+    };
+  }, []);
 
   const fetchData = async () => {
     try {
@@ -92,6 +124,135 @@ export default function UsageView() {
         detectedAgents={detectedAgents}
         onRefresh={fetchData}
       />
+
+      {/* 1.5. MITM LIVE EXECUTION TRACE (REAL-TIME ANTIGRAVITY ROUTING) */}
+      <div className="card" style={{ marginBottom: '24px' }}>
+        <div className="card-header">
+          <span className="card-title">
+            <Radio size={18} style={{ color: '#34d399' }} />
+            MITM Live Execution Trace (Antigravity Real-Time)
+          </span>
+          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+            Hiển thị chính xác tài khoản, gói (Ultra/Pro/Free) & model thực tế xử lý qua cổng MITM
+          </span>
+        </div>
+
+        {mitmLogs.length === 0 ? (
+          <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '13px' }}>
+            Chưa có request MITM nào được ghi nhận. Khi bạn gõ lệnh trong Antigravity IDE (lúc MITM đang bật), luồng chạy sẽ hiện tại đây theo thời gian thực.
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12.5px' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--border)', color: 'var(--text-dim)', fontSize: '11px', letterSpacing: '0.04em' }}>
+                  <th style={{ padding: '10px 14px' }}>THỜI GIAN</th>
+                  <th style={{ padding: '10px 14px' }}>TÀI KHOẢN (IDE ➔ THỰC CHẠY)</th>
+                  <th style={{ padding: '10px 14px' }}>MODEL (YÊU CẦU ➔ THỰC CHẠY)</th>
+                  <th style={{ padding: '10px 14px' }}>ĐỊNH TUYẾN & RETRY</th>
+                  <th style={{ padding: '10px 14px' }}>TOKENS</th>
+                  <th style={{ padding: '10px 14px' }}>LATENCY</th>
+                  <th style={{ padding: '10px 14px' }}>TRẠNG THÁI</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mitmLogs.slice(0, 30).map((m) => {
+                  const tier = (m.actualTier || 'free').toLowerCase();
+                  const tierStyle = tier === 'ultra'
+                    ? { background: 'rgba(168, 85, 247, 0.2)', color: '#d8b4fe', border: '1px solid rgba(168, 85, 247, 0.4)' }
+                    : tier === 'pro'
+                      ? { background: 'rgba(6, 182, 212, 0.16)', color: '#67e8f9', border: '1px solid rgba(6, 182, 212, 0.35)' }
+                      : { background: 'rgba(148, 163, 184, 0.14)', color: '#94a3b8', border: '1px solid rgba(148, 163, 184, 0.25)' };
+                  const isSwapped = m.ideEmail && m.actualEmail && m.ideEmail.toLowerCase() !== m.actualEmail.toLowerCase();
+                  const shortMail = (em) => (em ? String(em).split('@')[0] : '');
+                  const modelTierLabel = m.modelTier === 1 ? 'T1 Cao' : (m.modelTier === 3 ? 'T3 Nhẹ' : 'T2 Chuẩn');
+                  const swapReasonMap = {
+                    direct: { text: 'Direct', bg: 'rgba(16, 185, 129, 0.12)', fg: '#34d399' },
+                    priority_override: { text: 'Priority #1', bg: 'rgba(56, 189, 248, 0.15)', fg: '#38bdf8' },
+                    proactive_cooldown: { text: 'Cooldown Swap', bg: 'rgba(245, 158, 11, 0.16)', fg: '#fbbf24' },
+                    smart_downgrade: { text: '⚠️ Smart Downgrade', bg: 'rgba(239, 68, 68, 0.18)', fg: '#fca5a5' },
+                    capability_swap: { text: 'Capability Swap', bg: 'rgba(168, 85, 247, 0.16)', fg: '#d8b4fe' },
+                    reactive_429: { text: '429 Failover', bg: 'rgba(245, 158, 11, 0.18)', fg: '#fbbf24' },
+                    reactive_503: { text: '503 Failover', bg: 'rgba(245, 158, 11, 0.18)', fg: '#fbbf24' },
+                    reactive_401: { text: '401 Failover', bg: 'rgba(239, 68, 68, 0.16)', fg: '#fca5a5' }
+                  };
+                  const rMeta = swapReasonMap[m.swapReason] || { text: m.swapReason || 'Direct', bg: 'rgba(148, 163, 184, 0.14)', fg: '#cbd5e1' };
+                  const attempts = Array.isArray(m.attempts) ? m.attempts : [];
+
+                  return (
+                    <tr
+                      key={m.id}
+                      style={{
+                        borderBottom: '1px solid var(--border)',
+                        background: m.isDowngraded ? 'rgba(245, 158, 11, 0.05)' : undefined
+                      }}
+                    >
+                      <td style={{ padding: '10px 14px', color: 'var(--text-dim)', whiteSpace: 'nowrap', fontFamily: 'var(--font-mono)' }}>
+                        {formatTime(m.timestamp)}
+                      </td>
+                      <td style={{ padding: '10px 14px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          {isSwapped ? (
+                            <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
+                              <span style={{ color: 'var(--text-dim)', textDecoration: 'line-through', marginRight: '4px' }}>{shortMail(m.ideEmail)}</span>
+                              ➔ {m.actualEmail}
+                            </span>
+                          ) : (
+                            <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>{m.actualEmail}</span>
+                          )}
+                          <span className="mono-text" style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', ...tierStyle }}>
+                            {tier.toUpperCase()}
+                          </span>
+                        </div>
+                      </td>
+                      <td style={{ padding: '10px 14px' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <span style={{ color: m.isDowngraded ? '#fbbf24' : '#38bdf8', fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
+                              {m.isDowngraded && m.requestedModel ? `${m.requestedModel} ➔ ${m.actualModel}` : (m.actualModel || m.requestedModel)}
+                            </span>
+                            <span className="mono-text" style={{ fontSize: '10px', padding: '1px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.06)', color: 'var(--text-muted)' }}>
+                              {modelTierLabel}
+                            </span>
+                          </div>
+                          {m.isDowngraded && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 700, color: '#f87171' }}>
+                              <AlertTriangle size={11} /> HẠ MODEL (Hết acc cấp cao)
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ padding: '10px 14px' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                          <span className="mono-text" style={{ display: 'inline-block', width: 'fit-content', fontSize: '10.5px', fontWeight: 700, padding: '2px 7px', borderRadius: '5px', background: rMeta.bg, color: rMeta.fg }}>
+                            {rMeta.text}
+                          </span>
+                          {attempts.length > 1 && (
+                            <span className="mono-text" style={{ fontSize: '10px', color: 'var(--text-dim)' }}>
+                              {attempts.map(a => `${shortMail(a.email)}(${a.status})`).join(' ➔ ')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ padding: '10px 14px', fontWeight: 600, color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
+                        {m.status === 'streaming' ? '...' : formatNumber(m.totalTokens)}
+                      </td>
+                      <td style={{ padding: '10px 14px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                        {m.durationMs ? `${m.durationMs}ms` : '...'}
+                      </td>
+                      <td style={{ padding: '10px 14px' }}>
+                        <span className={`badge ${m.status === 'ok' ? 'badge-success' : m.status === 'streaming' ? 'badge-dim' : 'badge-error'}`}>
+                          {m.status === 'ok' ? (m.httpStatus || 200) : m.status === 'streaming' ? 'Streaming' : (m.httpStatus || 'ERR')}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {/* 2. METRIC CARDS */}
       <div className="grid-4" style={{ marginBottom: '24px' }}>
@@ -286,18 +447,51 @@ export default function UsageView() {
               </thead>
               <tbody>
                 {logs.map((log) => (
-                  <tr key={log.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                  <tr key={log.id} style={{ borderBottom: '1px solid var(--border)', background: log.is_downgraded ? 'rgba(245, 158, 11, 0.05)' : undefined }}>
                     <td style={{ padding: '10px 16px', color: 'var(--text-dim)', whiteSpace: 'nowrap', fontFamily: 'var(--font-mono)' }}>
                       {formatTime(log.timestamp)}
                     </td>
                     <td style={{ padding: '10px 16px' }}>
-                      <span className="badge badge-dim">{log.provider}</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                        <span className="badge badge-dim">{log.provider}</span>
+                        {log.source === 'mitm' && (
+                          <span className="mono-text" style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', background: 'rgba(16, 185, 129, 0.14)', color: '#34d399' }}>
+                            MITM
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td style={{ padding: '10px 16px', fontWeight: '500', color: 'var(--text-main)' }}>
-                      {log.account_name}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span>{log.account_name}</span>
+                        {log.account_tier && (
+                          <span className="mono-text" style={{
+                            fontSize: '10px', fontWeight: 700, padding: '1px 5px', borderRadius: '4px',
+                            background: log.account_tier === 'ultra' ? 'rgba(168, 85, 247, 0.2)' : (log.account_tier === 'pro' ? 'rgba(6, 182, 212, 0.16)' : 'rgba(148, 163, 184, 0.14)'),
+                            color: log.account_tier === 'ultra' ? '#d8b4fe' : (log.account_tier === 'pro' ? '#67e8f9' : '#94a3b8')
+                          }}>
+                            {String(log.account_tier).toUpperCase()}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td style={{ padding: '10px 16px', color: '#38bdf8', fontFamily: 'var(--font-mono)' }}>
-                      {log.model}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span style={{ color: log.is_downgraded ? '#fbbf24' : '#38bdf8' }}>
+                          {log.is_downgraded && log.requested_model && log.requested_model !== log.model
+                            ? `${log.requested_model} ➔ ${log.model}`
+                            : log.model}
+                        </span>
+                        {log.is_downgraded ? (
+                          <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', background: 'rgba(239, 68, 68, 0.18)', color: '#fca5a5' }}>
+                            ⚠️ Hạ model
+                          </span>
+                        ) : log.swap_reason && log.swap_reason !== 'direct' ? (
+                          <span style={{ fontSize: '10px', padding: '1px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.14)', color: '#38bdf8' }}>
+                            {log.swap_reason}
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     <td style={{ padding: '10px 16px', fontWeight: '600', color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}>
                       {formatNumber(log.total_tokens)}

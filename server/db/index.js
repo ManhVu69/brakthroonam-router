@@ -86,6 +86,20 @@ function initTables(db) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS discovered_models (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      display_name TEXT,
+      discovery_source TEXT NOT NULL DEFAULT 'api_scan',
+      first_seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      last_verified_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      is_verified INTEGER DEFAULT 1,
+      tier INTEGER DEFAULT 2,
+      context_window INTEGER DEFAULT 128000,
+      latency_ms INTEGER DEFAULT 120,
+      raw_metadata TEXT
+    );
   `);
 
   // Migrate missing columns if upgrading
@@ -111,6 +125,12 @@ function initTables(db) {
   if (!cols.includes('role')) {
     try { db.exec("ALTER TABLE provider_accounts ADD COLUMN role TEXT DEFAULT 'all'"); } catch {}
   }
+  if (!cols.includes('account_tier')) {
+    try { db.exec("ALTER TABLE provider_accounts ADD COLUMN account_tier TEXT"); } catch {}
+  }
+  if (!cols.includes('account_tier_label')) {
+    try { db.exec("ALTER TABLE provider_accounts ADD COLUMN account_tier_label TEXT"); } catch {}
+  }
 
   const usageCols = db.prepare("PRAGMA table_info(usage_logs)").all().map(c => c.name);
   if (!usageCols.includes('requested_model')) {
@@ -118,6 +138,27 @@ function initTables(db) {
   }
   if (!usageCols.includes('agent_role')) {
     try { db.exec("ALTER TABLE usage_logs ADD COLUMN agent_role TEXT"); } catch {}
+  }
+  if (!usageCols.includes('source')) {
+    try { db.exec("ALTER TABLE usage_logs ADD COLUMN source TEXT DEFAULT 'proxy'"); } catch {}
+  }
+  if (!usageCols.includes('original_account')) {
+    try { db.exec("ALTER TABLE usage_logs ADD COLUMN original_account TEXT"); } catch {}
+  }
+  if (!usageCols.includes('account_tier')) {
+    try { db.exec("ALTER TABLE usage_logs ADD COLUMN account_tier TEXT"); } catch {}
+  }
+  if (!usageCols.includes('swap_reason')) {
+    try { db.exec("ALTER TABLE usage_logs ADD COLUMN swap_reason TEXT"); } catch {}
+  }
+  if (!usageCols.includes('http_status')) {
+    try { db.exec("ALTER TABLE usage_logs ADD COLUMN http_status INTEGER DEFAULT 200"); } catch {}
+  }
+  if (!usageCols.includes('attempts_json')) {
+    try { db.exec("ALTER TABLE usage_logs ADD COLUMN attempts_json TEXT"); } catch {}
+  }
+  if (!usageCols.includes('is_downgraded')) {
+    try { db.exec("ALTER TABLE usage_logs ADD COLUMN is_downgraded INTEGER DEFAULT 0"); } catch {}
   }
 
   // Seed default combos if empty
@@ -176,6 +217,8 @@ function initTables(db) {
         requireApiKey: false,
         port: 20129,
         host: '0.0.0.0',
+        mitmFailoverPolicy: 'smart_downgrade',
+        mitmRespectRouterPriority: true,
         providerStrategies: {
           gemini: { fallbackStrategy: 'round-robin', stickyLimit: 3 },
           codex: { fallbackStrategy: 'round-robin', stickyLimit: 3 },
@@ -183,6 +226,22 @@ function initTables(db) {
         }
       })
     );
+  } else {
+    try {
+      const cfg = JSON.parse(existingSettings.value || '{}');
+      let changed = false;
+      if (cfg.mitmFailoverPolicy === undefined) {
+        cfg.mitmFailoverPolicy = 'smart_downgrade';
+        changed = true;
+      }
+      if (cfg.mitmRespectRouterPriority === undefined) {
+        cfg.mitmRespectRouterPriority = true;
+        changed = true;
+      }
+      if (changed) {
+        db.prepare("UPDATE settings SET value = ? WHERE key = 'app_config'").run(JSON.stringify(cfg));
+      }
+    } catch {}
   }
 }
 

@@ -8,16 +8,22 @@ const PROVIDERS = {
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
     authTypes: ['oauth', 'api_key'],
     models: [
-      // Tier 1: Antigravity Flagship & Deep Thinking Suite
+      // Tier 1: Antigravity Flagship & Deep Thinking Suite (Gemini 4 & Claude)
+      { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-argon', name: 'Gemini 4 Argon (Next-Gen)', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', tier: 1, ctx: '2.0M' },
       { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6 (Thinking)', tier: 1, ctx: '200K' },
       { id: 'claude-opus-4.6', name: 'Claude Opus 4.6 (Thinking)', tier: 1, ctx: '200K' },
-      { id: 'gemini-4-argon', name: 'Gemini 4 Argon (Next-Gen)', tier: 1, ctx: '2.0M' },
       { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash High (Deep Thinking)', tier: 1, ctx: '1.0M' },
       { id: 'gemini-3.8-flash-medium', name: 'Gemini 3.8 Flash Medium (Fast Reasoning)', tier: 1, ctx: '1.0M' },
       { id: 'gemini-3.8-pro', name: 'Gemini 3.8 Pro (Heavy Code Reasoning)', tier: 1, ctx: '2.0M' },
       { id: 'gemini-2.0-flash-thinking-exp', name: 'Gemini 2.0 Flash Thinking Exp', tier: 1, ctx: '1.0M' },
 
       // Tier 2: Standard, Balanced & Open-Source Heavyweights
+      { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)', tier: 2, ctx: '1.0M' },
       { id: 'gpt-oss-120b', name: 'GPT-OSS 120B (Medium)', tier: 2, ctx: '128K' },
       { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Balanced Standard)', tier: 2, ctx: '1.0M' },
       { id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash Low (Rapid Response)', tier: 2, ctx: '500K' },
@@ -83,22 +89,165 @@ function getProviderById(id) {
   return PROVIDERS[id] || null;
 }
 
+const { getDb } = require('../db');
+
+function inferModelTier(modelId) {
+  const m = String(modelId || '').toLowerCase();
+  // Tier 1: Flagships, deep thinking, heavy reasoning, ultra/pro/opus/sonnet/xhigh/high
+  if (m.includes('thinking') || m.includes('xhigh') || m.includes('high') || m.includes('opus') || m.includes('sonnet') ||
+      m.includes('o1') || m.includes('o3') || m.includes('o4') || m.includes('pro') || m.includes('argon') ||
+      m.includes('hydrogen') || m.includes('carbon') || m.includes('neon') ||
+      m.includes('sol') || m.includes('astra')) {
+    if (m.includes('hydrogen-low')) return 3;
+    if (m.includes('hydrogen-medium')) return 2;
+    return 1;
+  }
+  // Tier 3: Lightweight, mini, fast, sub-second
+  if (m.includes('lite') || m.includes('8b') || m.includes('mini') || m.includes('low') ||
+      m.includes('nano') || m.includes('micro') || m.includes('haiku') || m.includes('turbo')) {
+    return 3;
+  }
+  // Tier 2: Standard, balanced, general
+  return 2;
+}
+
+function inferModelContext(modelId) {
+  const m = String(modelId || '').toLowerCase();
+  if (m.includes('gemini-1.5-pro') || m.includes('gemini-2.5-pro') || m.includes('gemini-3.8-pro') ||
+      m.includes('argon') || m.includes('hydrogen') || m.includes('carbon') || m.includes('neon')) {
+    return '2.0M';
+  }
+  if (m.includes('gemini')) return '1.0M';
+  if (m.includes('sol') || m.includes('astra') || m.includes('gpt-6') || m.includes('gpt-5')) return '262K';
+  if (m.includes('claude') || m.includes('o1') || m.includes('o3')) return '200K';
+  if (m.includes('gpt-4')) return '128K';
+  return '128K';
+}
+
+function formatModelDisplayName(modelId) {
+  return String(modelId || '')
+    .split(/[-_]/)
+    .map(word => {
+      if (/^\d+(\.\d+)*[a-z]?$/i.test(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(' ');
+}
+
 function getAllCatalogModels() {
-  const models = [];
+  const modelsMap = new Map();
+
+  // 1. Load static base catalog
   for (const p of Object.values(PROVIDERS)) {
     for (const m of p.models) {
-      models.push({
+      modelsMap.set(m.id, {
         ...m,
         provider: p.id,
-        providerName: p.name
+        providerName: p.name,
+        isDiscovered: false
       });
     }
   }
-  // Sort models by tier ASC (Tier 1 first, then Tier 2, then Tier 3)
-  return models.sort((a, b) => a.tier - b.tier);
+
+  // 2. Dynamically ingest models probed and verified from all active accounts in SQLite
+  try {
+    const db = getDb();
+    const activeAccounts = db.prepare(`
+      SELECT id, provider, name, email, probed_models
+      FROM provider_accounts
+      WHERE is_active = 1 AND probed_models IS NOT NULL AND probed_models != ''
+    `).all();
+
+    for (const acc of activeAccounts) {
+      let probedList = [];
+      try {
+        probedList = JSON.parse(acc.probed_models || '[]');
+      } catch (_) {}
+
+      if (!Array.isArray(probedList)) continue;
+
+      for (const item of probedList) {
+        if (item.statusCode !== 200 || item.entitlement === 'disabled' || item.isInternal === true) continue;
+        const modelId = item.modelId || item.id;
+        if (!modelId) continue;
+
+        const accTag = acc.email || acc.name;
+
+        if (modelsMap.has(modelId)) {
+          const existing = modelsMap.get(modelId);
+          existing.isReady = true;
+          existing.latencyMs = item.latencyMs || existing.latencyMs;
+          if (!existing.sourceAccounts) existing.sourceAccounts = [];
+          if (accTag && !existing.sourceAccounts.includes(accTag)) {
+            existing.sourceAccounts.push(accTag);
+          }
+        } else {
+          const provId = acc.provider || 'gemini';
+          const provName = PROVIDERS[provId]?.name || (provId.charAt(0).toUpperCase() + provId.slice(1));
+
+          modelsMap.set(modelId, {
+            id: modelId,
+            name: item.displayName || item.name || formatModelDisplayName(modelId),
+            tier: inferModelTier(modelId),
+            ctx: inferModelContext(modelId),
+            provider: provId,
+            providerName: provName,
+            isDiscovered: true,
+            isReady: true,
+            latencyMs: item.latencyMs || 100,
+            sourceAccount: accTag,
+            sourceAccounts: accTag ? [accTag] : []
+          });
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[providerService] Error loading dynamic probed models:', err.message);
+  }
+
+  // Merge auto-discovered models from global discovered_models registry (MITM sniffer, Proxy sniffer, Harvester, Heuristic)
+  try {
+    const db = getDb();
+    const discoveredRows = db.prepare("SELECT * FROM discovered_models WHERE is_verified = 1").all();
+    for (const row of discoveredRows) {
+      if (modelsMap.has(row.id)) {
+        const existing = modelsMap.get(row.id);
+        existing.isAutoDiscovered = true;
+        existing.discoverySource = row.discovery_source;
+        existing.isReady = true;
+      } else {
+        const provId = row.provider || 'gemini';
+        const provName = PROVIDERS[provId]?.name || (provId.charAt(0).toUpperCase() + provId.slice(1));
+        modelsMap.set(row.id, {
+          id: row.id,
+          name: row.display_name || formatModelDisplayName(row.id),
+          tier: row.tier || inferModelTier(row.id),
+          ctx: row.context_window || inferModelContext(row.id),
+          provider: provId,
+          providerName: provName,
+          isDiscovered: true,
+          isAutoDiscovered: true,
+          discoverySource: row.discovery_source,
+          isReady: true,
+          latencyMs: row.latency_ms || 120,
+          sourceAccount: `Auto (${row.discovery_source})`,
+          sourceAccounts: [`Auto (${row.discovery_source})`]
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[providerService] Error loading discovered_models:', err.message);
+  }
+
+  const allModels = Array.from(modelsMap.values());
+  return allModels.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    return a.id.localeCompare(b.id);
+  });
 }
 
 function detectProviderForModel(modelName) {
+  if (!modelName) return 'gemini';
   const m = modelName.toLowerCase();
 
   // Check provider catalog first
@@ -112,7 +261,22 @@ function detectProviderForModel(modelName) {
     return 'claude';
   }
 
-  if (m.includes('4.6') || m.includes('argon') || m.includes('gpt-oss') || m.startsWith('ag/') || m.includes('gemini') || m.includes('antigravity') || m.includes('vertex')) {
+  // Check dynamic probed models and discovered_models registry
+  try {
+    const db = getDb();
+    const discovered = db.prepare("SELECT provider FROM discovered_models WHERE lower(id) = ? LIMIT 1").get(m);
+    if (discovered && discovered.provider) {
+      return discovered.provider;
+    }
+    const rows = db.prepare("SELECT provider, probed_models FROM provider_accounts WHERE is_active = 1").all();
+    for (const row of rows) {
+      if (row.probed_models && row.probed_models.includes(m)) {
+        return row.provider;
+      }
+    }
+  } catch (_) {}
+
+  if (m.includes('4.6') || m.includes('argon') || m.includes('hydrogen') || m.includes('carbon') || m.includes('neon') || m.includes('gpt-oss') || m.startsWith('ag/') || m.includes('gemini') || m.includes('antigravity') || m.includes('vertex')) {
     return 'gemini';
   }
   if (m.startsWith('cx/') || m.includes('gpt-') || m.includes('o1') || m.includes('o3') || m.includes('codex') || m.includes('sol') || m.includes('astra') || m.includes('terra') || m.includes('luna') || m.includes('6.2') || m.includes('5.6')) {

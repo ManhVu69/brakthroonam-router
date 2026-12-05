@@ -38,25 +38,31 @@ export default function SettingsView({ status, onStatusChange }) {
   const handleToggleMitm = async (enable) => {
     try {
       setMitmLoading(true);
-      window.location.href = enable ? 'brakthroonam://setup-antigravity' : 'brakthroonam://uninstall-antigravity';
+      const needsHostsChange = enable ? !mitmStatus?.hostsConfigured : Boolean(mitmStatus?.hostsConfigured);
+      if (needsHostsChange) {
+        window.location.href = enable ? 'brakthroonam://setup-antigravity' : 'brakthroonam://uninstall-antigravity';
+      }
       const url = enable ? '/api/antigravity/mitm/enable' : '/api/antigravity/mitm/disable';
       const res = await fetch(url, { method: 'POST' });
       const data = await res.json();
+      setMitmStatus((prev) => ({ ...(prev || {}), ...data }));
       if (data.success) {
-        showToast('👉 Hãy bấm "Mở Brakthroonam Router" trên trình duyệt và chọn "Yes" trên hộp thoại UAC!');
+        showToast(data.message || (needsHostsChange
+          ? '👉 Hãy bấm "Mở Brakthroonam Router" trên trình duyệt và chọn "Yes" trên hộp thoại UAC!'
+          : '✅ Đã cập nhật trạng thái MITM Proxy!'));
         let attempts = 0;
         const intervalId = setInterval(async () => {
           attempts++;
           const st = await fetch('/api/antigravity/mitm/status').then(r => r.json()).catch(() => null);
           if (st) {
             setMitmStatus(st);
-            if ((enable && st.hostsConfigured) || (!enable && !st.hostsConfigured) || attempts >= 20) {
+            if ((enable && st.hostsConfigured && st.isRunning) || (!enable && !st.hostsConfigured) || attempts >= 20) {
               clearInterval(intervalId);
             }
           }
         }, 1500);
       } else {
-        throw new Error(data.error || 'Thao tác thất bại');
+        throw new Error(data.error || data.message || 'Thao tác thất bại');
       }
     } catch (e) {
       showToast('Lỗi cấu hình MITM: ' + e.message);
@@ -109,6 +115,22 @@ export default function SettingsView({ status, onStatusChange }) {
         }
       }
     }));
+  };
+
+  const handleSaveMitmPolicy = async (patch) => {
+    const updated = { ...config, ...patch };
+    setConfig(updated);
+    try {
+      await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+      fetchMitmStatus();
+      showToast('Đã cập nhật chính sách điều phối MITM!');
+    } catch (e) {
+      showToast('Lỗi cập nhật chính sách MITM: ' + e.message);
+    }
   };
 
   const handleSave = async (e) => {
@@ -748,9 +770,30 @@ export default function SettingsView({ status, onStatusChange }) {
       </div>
 
       {/* 4.5. ANTIGRAVITY AUTO-SWITCH (MITM PROXY 1-CLICK) */}
+      {(() => {
+        const isMitmFullyActive = Boolean(mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
+        const isMitmBroken = Boolean(mitmStatus?.hostsConfigured && !mitmStatus?.isRunning);
+        const borderColor = isMitmBroken
+          ? '1.5px solid rgba(239, 68, 68, 0.55)'
+          : isMitmFullyActive
+            ? '1.5px solid rgba(16, 185, 129, 0.5)'
+            : '1px solid var(--border)';
+        const accentBg = isMitmBroken
+          ? 'rgba(239, 68, 68, 0.15)'
+          : isMitmFullyActive
+            ? 'rgba(16, 185, 129, 0.15)'
+            : 'rgba(99, 102, 241, 0.1)';
+        const iconBg = isMitmBroken
+          ? 'rgba(239, 68, 68, 0.15)'
+          : isMitmFullyActive
+            ? 'rgba(16, 185, 129, 0.15)'
+            : 'rgba(99, 102, 241, 0.15)';
+        const iconColor = isMitmBroken ? '#ef4444' : isMitmFullyActive ? '#10b981' : '#6366f1';
+
+        return (
       <div style={{
         background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.05) 0%, rgba(249, 115, 22, 0.03) 100%)',
-        border: mitmStatus?.hostsConfigured ? '1.5px solid rgba(16, 185, 129, 0.5)' : '1px solid var(--border)',
+        border: borderColor,
         borderRadius: 'var(--radius-lg)',
         padding: '24px',
         display: 'flex',
@@ -767,7 +810,7 @@ export default function SettingsView({ status, onStatusChange }) {
           width: '120px',
           height: '120px',
           borderRadius: '50%',
-          background: mitmStatus?.hostsConfigured ? 'rgba(16, 185, 129, 0.15)' : 'rgba(99, 102, 241, 0.1)',
+          background: accentBg,
           filter: 'blur(30px)',
           pointerEvents: 'none'
         }} />
@@ -778,16 +821,16 @@ export default function SettingsView({ status, onStatusChange }) {
               width: '38px',
               height: '38px',
               borderRadius: '10px',
-              background: mitmStatus?.hostsConfigured ? 'rgba(16, 185, 129, 0.15)' : 'rgba(99, 102, 241, 0.15)',
+              background: iconBg,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: mitmStatus?.hostsConfigured ? '#10b981' : '#6366f1'
+              color: iconColor
             }}>
               <Globe size={20} />
             </div>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '16px', fontWeight: '800', color: 'var(--text-main)' }}>
                   Antigravity Native Auto-Switch (MITM Proxy)
                 </span>
@@ -796,20 +839,55 @@ export default function SettingsView({ status, onStatusChange }) {
                   fontWeight: '800',
                   padding: '2px 8px',
                   borderRadius: '12px',
-                  background: mitmStatus?.hostsConfigured ? 'rgba(16, 185, 129, 0.2)' : 'rgba(100, 116, 139, 0.2)',
-                  color: mitmStatus?.hostsConfigured ? '#34d399' : '#94a3b8',
-                  border: mitmStatus?.hostsConfigured ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid rgba(100, 116, 139, 0.3)'
+                  background: isMitmBroken
+                    ? 'rgba(239, 68, 68, 0.2)'
+                    : isMitmFullyActive
+                      ? 'rgba(16, 185, 129, 0.2)'
+                      : 'rgba(100, 116, 139, 0.2)',
+                  color: isMitmBroken ? '#fca5a5' : isMitmFullyActive ? '#34d399' : '#94a3b8',
+                  border: isMitmBroken
+                    ? '1px solid rgba(239, 68, 68, 0.45)'
+                    : isMitmFullyActive
+                      ? '1px solid rgba(16, 185, 129, 0.4)'
+                      : '1px solid rgba(100, 116, 139, 0.3)'
                 }}>
-                  {mitmStatus?.hostsConfigured ? '● ĐANG BẬT & ĐÁNH CHẶN NGẦM' : '○ CHƯA KÍCH HOẠT'}
+                  {isMitmBroken
+                    ? '⚠ HOSTS ĐANG TRỎ 127.0.0.1 NHƯNG CỔNG 443 ĐÃ DỪNG'
+                    : isMitmFullyActive
+                      ? '● ĐANG BẬT & ĐÁNH CHẶN NGẦM'
+                      : '○ CHƯA KÍCH HOẠT'}
                 </span>
               </div>
               <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-                Tự động bắt lỗi 429 Quota trong App Antigravity và thay token của tài khoản dự phòng trong Pool tức thì. Bạn không bao giờ phải đăng xuất / đăng nhập thủ công!
+                {isMitmBroken
+                  ? 'Cảnh báo: File hosts đang chuyển hướng cloudcode-pa về 127.0.0.1 nhưng cổng 443 không lắng nghe — Antigravity sẽ báo lỗi mạng. Hãy bấm "Bật lại cổng 443" hoặc "Tắt Proxy & Trả Mạng Gốc".'
+                  : 'Tự động bắt lỗi 429 Quota trong App Antigravity và thay token của tài khoản dự phòng trong Pool tức thì. Bạn không bao giờ phải đăng xuất / đăng nhập thủ công!'}
               </p>
             </div>
           </div>
 
-          <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {isMitmBroken && (
+              <button
+                type="button"
+                onClick={() => handleToggleMitm(true)}
+                disabled={mitmLoading}
+                className="btn"
+                style={{
+                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                  border: 'none',
+                  color: '#ffffff',
+                  fontWeight: '800',
+                  fontSize: '13px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <Zap size={14} />
+                {mitmLoading ? 'Đang bật...' : 'Bật lại cổng 443'}
+              </button>
+            )}
             {mitmStatus?.hostsConfigured ? (
               <button
                 type="button"
@@ -895,7 +973,83 @@ export default function SettingsView({ status, onStatusChange }) {
             </div>
           </div>
         </div>
+
+        {/* MITM Failover & Priority #1 Policies */}
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+          gap: '14px',
+          background: 'rgba(255, 255, 255, 0.02)',
+          padding: '16px 18px',
+          borderRadius: '12px',
+          border: '1px solid var(--border)'
+        }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ fontSize: '12.5px', fontWeight: '700', color: 'var(--text-main)' }}>
+              Chính sách khi hết acc Ultra/Pro
+            </div>
+            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+              Xử lý khi acc Ultra cạn quota và chỉ còn acc Pro/Free (không có Neon/Carbon/Opus 5.5):
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '2px' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'smart_downgrade' })}
+                style={{
+                  fontSize: '12px',
+                  padding: '6px 12px',
+                  fontWeight: 700,
+                  background: (config?.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? 'rgba(245, 158, 11, 0.18)' : 'var(--bg-input)',
+                  color: (config?.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? '#fbbf24' : 'var(--text-muted)',
+                  border: (config?.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? '1px solid rgba(245, 158, 11, 0.5)' : '1px solid var(--border)'
+                }}
+              >
+                ⚠️ Smart Downgrade (Mặc định)
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'strict' })}
+                style={{
+                  fontSize: '12px',
+                  padding: '6px 12px',
+                  fontWeight: 700,
+                  background: config?.mitmFailoverPolicy === 'strict' ? 'rgba(168, 85, 247, 0.18)' : 'var(--bg-input)',
+                  color: config?.mitmFailoverPolicy === 'strict' ? '#d8b4fe' : 'var(--text-muted)',
+                  border: config?.mitmFailoverPolicy === 'strict' ? '1px solid rgba(168, 85, 247, 0.5)' : '1px solid var(--border)'
+                }}
+              >
+                🛡️ Strict Mode (Giữ nguyên Model)
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}>
+            <div>
+              <div style={{ fontSize: '12.5px', fontWeight: '700', color: 'var(--text-main)' }}>
+                Luôn ưu tiên định tuyến theo Priority #1 trên Router
+              </div>
+              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                Khi bật, mọi lệnh từ Antigravity IDE sẽ ưu tiên chạy qua tài khoản đang xếp #1 trong Router (kể cả khác tài khoản login trong IDE).
+              </div>
+            </div>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', cursor: 'pointer', marginTop: '4px' }}>
+              <input
+                type="checkbox"
+                checked={config?.mitmRespectRouterPriority !== false}
+                onChange={(e) => handleSaveMitmPolicy({ mitmRespectRouterPriority: e.target.checked })}
+                style={{ width: '16px', height: '16px', accentColor: '#10b981' }}
+              />
+              <span style={{ fontSize: '12.5px', fontWeight: 700, color: config?.mitmRespectRouterPriority !== false ? '#34d399' : 'var(--text-dim)' }}>
+                {config?.mitmRespectRouterPriority !== false ? '● Đang bật Priority #1 Override' : '○ Đang tắt (Chỉ xoay khi IDE lỗi 429)'}
+              </span>
+            </label>
+          </div>
+        </div>
       </div>
+        );
+      })()}
 
       {/* 5. SYSTEM DIAGNOSTICS & PATHS */}
       <div style={{

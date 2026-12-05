@@ -203,34 +203,33 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
           position: 'fixed',
           bottom: '24px',
           right: '24px',
-          background: 'rgba(18, 20, 26, 0.95)',
-          backdropFilter: 'blur(16px)',
-          color: '#f8fafc',
-          border: '1px solid rgba(16, 185, 129, 0.35)',
+          background: 'var(--bg-surface)',
+          color: 'var(--ink-primary)',
+          border: 'var(--border-width) solid var(--border-ink)',
           padding: '10px 16px',
-          borderRadius: '8px',
-          boxShadow: '0 8px 30px rgba(0, 0, 0, 0.5)',
-          fontSize: '13px',
-          fontWeight: '500',
+          borderRadius: 'var(--radius-md)',
+          boxShadow: 'var(--shadow-mint)',
+          fontSize: 'var(--text-sm)',
+          fontWeight: 600,
           display: 'flex',
           alignItems: 'center',
           gap: '8px',
           zIndex: 9999
         }}>
-          <Check size={15} style={{ color: '#10b981' }} />
+          <Check size={15} style={{ color: 'var(--ink-primary)' }} />
           {toastMessage}
         </div>
       )}
 
-      {/* 1. Modern Header Command Bar (Linear / Raycast Style) */}
+      {/* 1. Modern Header Command Bar */}
       <header className="gateway-top-bar">
         <div className="brand-hero">
           <div className="brand-logo-gem">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <rect x="2" y="2" width="20" height="8" rx="2" stroke="#3b82f6" />
-              <rect x="2" y="14" width="20" height="8" rx="2" stroke="#60a5fa" />
-              <line x1="6" y1="6" x2="6.01" y2="6" stroke="#3b82f6" strokeWidth="3" />
-              <line x1="6" y1="18" x2="6.01" y2="18" stroke="#60a5fa" strokeWidth="3" />
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--ink-primary)" strokeWidth="2">
+              <rect x="2" y="2" width="20" height="8" rx="2" />
+              <rect x="2" y="14" width="20" height="8" rx="2" />
+              <line x1="6" y1="6" x2="6.01" y2="6" strokeWidth="3" />
+              <line x1="6" y1="18" x2="6.01" y2="18" strokeWidth="3" />
             </svg>
           </div>
           <div className="brand-info">
@@ -268,11 +267,11 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
         </div>
       </header>
 
-      {/* 2. Unified Metric Ribbon (Linear infrastructure status strip) */}
+      {/* 2. Unified Metric Ribbon */}
       <section className="metric-ribbon" aria-label="System Metrics">
         <div className="metric-segment">
           <div className="metric-label">
-            <Activity size={12} style={{ color: '#3b82f6' }} />
+            <Activity size={12} style={{ color: 'var(--ink-primary)' }} />
             <span>Gateway Runtime</span>
           </div>
           <div className="metric-value-row">
@@ -285,7 +284,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
 
         <div className="metric-segment">
           <div className="metric-label">
-            <Server size={12} style={{ color: '#10b981' }} />
+            <Server size={12} style={{ color: 'var(--ink-primary)' }} />
             <span>Pooled Accounts</span>
           </div>
           <div className="metric-value-row">
@@ -297,7 +296,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
 
         <div className="metric-segment">
           <div className="metric-label">
-            <Cpu size={12} style={{ color: '#a855f7' }} />
+            <Cpu size={12} style={{ color: 'var(--ink-primary)' }} />
             <span>Catalog Models</span>
           </div>
           <div className="metric-value-row">
@@ -309,7 +308,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
 
         <div className="metric-segment">
           <div className="metric-label">
-            <ShieldCheck size={12} style={{ color: '#f59e0b' }} />
+            <ShieldCheck size={12} style={{ color: 'var(--ink-primary)' }} />
             <span>Rate-Limit Shield</span>
           </div>
           <div className="metric-value-row">
@@ -407,9 +406,9 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
                     );
                   })
                 ) : (
-                  <div className="acc-row-v2" style={{ color: 'var(--text-dim)', fontSize: '13px' }}>
+                  <div className="acc-row-v2" style={{ color: 'var(--ink-muted)', fontSize: 'var(--text-sm)' }}>
                     <span>Chưa liên kết tài khoản nào</span>
-                    <span style={{ color: '#38bdf8', fontWeight: 500 }}>+ Thêm ngay</span>
+                    <span style={{ background: 'var(--highlight-mint)', color: 'var(--ink-primary)', padding: '1px 6px', borderRadius: 'var(--radius-sm)', fontWeight: 600 }}>+ Thêm ngay</span>
                   </div>
                 )}
               </div>

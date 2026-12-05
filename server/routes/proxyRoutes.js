@@ -175,6 +175,16 @@ async function handleChatOrResponse(req, res, isResponses = false) {
         recordAccountSuccess(account.id);
 
         const durationMs = Date.now() - startTime;
+        // Passive Model Sniffing: register verified model into discovered_models catalog
+        setImmediate(() => {
+          try {
+            const { recordDiscoveredModel } = require('../services/modelDiscoveryService');
+            recordDiscoveredModel(currentModel, providerId, 'proxy_sniffer', {
+              isVerified: true,
+              latencyMs: durationMs
+            });
+          } catch (_) {}
+        });
         logUsage({
           provider: providerId,
           account_id: account.id,

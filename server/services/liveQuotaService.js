@@ -62,7 +62,82 @@ const OPENAI_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 // Memory cache to prevent hitting Google/OpenAI rate limits on frequent polls
 // Cache format: { [accountKey]: { timestamp: number, data: object } }
 const quotaCache = new Map();
-const CACHE_TTL_MS = 15000; // 15 seconds cache
+const inFlightFetches = new Map();
+const cacheVersions = new Map();
+let globalCacheEpoch = 0;
+
+const CACHE_TTL_MS = 15000; // 15 seconds fresh cache
+const STALE_TTL_MS = 5 * 60 * 1000; // 5 minutes stale-while-revalidate window
+
+let testOverrides = null;
+function _setTestOverrides(overrides) {
+  testOverrides = overrides || null;
+}
+
+function getNow() {
+  return (testOverrides && typeof testOverrides.now === 'function')
+    ? testOverrides.now()
+    : Date.now();
+}
+
+async function _waitForBackgroundRefreshes() {
+  await Promise.allSettled(Array.from(inFlightFetches.values()));
+}
+
+function runAndCacheFetch(cacheKey, fetcherFn) {
+  if (inFlightFetches.has(cacheKey)) {
+    return inFlightFetches.get(cacheKey);
+  }
+
+  const keyVersion = cacheVersions.get(cacheKey) || 0;
+  const epochAtStart = globalCacheEpoch;
+
+  const promise = (async () => {
+    try {
+      const result = await fetcherFn();
+      const stillValidVersion = (cacheVersions.get(cacheKey) || 0) === keyVersion && globalCacheEpoch === epochAtStart;
+      if (stillValidVersion && result && !result.message && Array.isArray(result.quotas)) {
+        quotaCache.set(cacheKey, { timestamp: getNow(), data: result });
+      }
+      return result;
+    } finally {
+      if (inFlightFetches.get(cacheKey) === promise) {
+        inFlightFetches.delete(cacheKey);
+      }
+    }
+  })();
+
+  inFlightFetches.set(cacheKey, promise);
+  return promise;
+}
+
+async function fetchWithSwr(cacheKey, forceRefresh, fetcherFn) {
+  const now = getNow();
+  const freshTtl = (testOverrides && typeof testOverrides.cacheTtlMs === 'number')
+    ? testOverrides.cacheTtlMs
+    : CACHE_TTL_MS;
+  const staleTtl = (testOverrides && typeof testOverrides.staleTtlMs === 'number')
+    ? testOverrides.staleTtlMs
+    : STALE_TTL_MS;
+
+  if (!forceRefresh && quotaCache.has(cacheKey)) {
+    const cached = quotaCache.get(cacheKey);
+    const age = now - cached.timestamp;
+
+    if (age < freshTtl) {
+      return cached.data;
+    }
+
+    if (age < staleTtl) {
+      runAndCacheFetch(cacheKey, fetcherFn).catch((err) => {
+        console.warn(`[LiveQuota] Background refresh error for ${cacheKey}:`, err?.message || err);
+      });
+      return cached.data;
+    }
+  }
+
+  return runAndCacheFetch(cacheKey, fetcherFn);
+}
 
 function formatRelativeTime(target) {
   if (!target) return 'Sẵn sàng';
@@ -95,8 +170,9 @@ function formatRelativeTime(target) {
 // Refresh Google OAuth Access Token
 async function refreshGoogleAccessToken(refreshToken) {
   if (!refreshToken) return null;
+  const fetchFn = (testOverrides && testOverrides.fetch) || fetch;
   try {
-    const res = await fetch('https://oauth2.googleapis.com/token', {
+    const res = await fetchFn('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -121,8 +197,9 @@ async function refreshGoogleAccessToken(refreshToken) {
 // Refresh OpenAI OAuth Access Token
 async function refreshOpenAIAccessToken(refreshToken) {
   if (!refreshToken) return null;
+  const fetchFn = (testOverrides && testOverrides.fetch) || fetch;
   try {
-    const res = await fetch('https://auth.openai.com/oauth/token', {
+    const res = await fetchFn('https://auth.openai.com/oauth/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -157,16 +234,107 @@ function getAccountCredentials(account, aiDb) {
   return creds;
 }
 
-// Fetch Live Quota for Google Antigravity
-async function fetchAntigravityLiveQuota(account, aiDb, forceRefresh = false) {
-  const cacheKey = `ag:${account.id || account.email}`;
-  if (!forceRefresh && quotaCache.has(cacheKey)) {
-    const cached = quotaCache.get(cacheKey);
-    if (Date.now() - cached.timestamp < CACHE_TTL_MS) {
-      return cached.data;
-    }
+/**
+ * Evaluate Antigravity quota groups, build UI metrics, and synchronize MITM/DB cooldown state.
+ */
+function evaluateAntigravityQuotaGroups(groups, account = {}, aiDb = null) {
+  const safeGroups = Array.isArray(groups) ? groups : [];
+  const geminiGroup = safeGroups.find(g => /gemini/i.test(g.displayName || ''));
+  const p3Group = safeGroups.find(g => /claude|gpt|3p/i.test(g.displayName || ''));
+
+  const geminiBuckets = Array.isArray(geminiGroup?.buckets) ? geminiGroup.buckets : [];
+  const p3Buckets = Array.isArray(p3Group?.buckets) ? p3Group.buckets : [];
+
+  const gemini5h = geminiBuckets.find(b => b.window === '5h' || String(b.bucketId || '').includes('5h'));
+  const geminiWeekly = geminiBuckets.find(b => b.window === 'weekly' || String(b.bucketId || '').includes('weekly'));
+  const p35h = p3Buckets.find(b => b.window === '5h' || String(b.bucketId || '').includes('5h'));
+  const p3Weekly = p3Buckets.find(b => b.window === 'weekly' || String(b.bucketId || '').includes('weekly'));
+
+  const quotas = [];
+
+  // 1. Gemini (5h)
+  const g5Rem = gemini5h ? (gemini5h.disabled ? 0 : Number(gemini5h.remainingFraction ?? 1)) : 1;
+  const g5Used = Math.max(0, 1000 - Math.round(1000 * g5Rem));
+  quotas.push({
+    name: 'Gemini (5h)',
+    used: g5Used,
+    total: 1000,
+    remainingPercentage: Math.round(g5Rem * 100),
+    resetTime: formatRelativeTime(gemini5h?.resetTime)
+  });
+
+  // 2. Claude & GPT (5h)
+  const p35Rem = p35h ? (p35h.disabled ? 0 : Number(p35h.remainingFraction ?? 1)) : 1;
+  const p35Used = Math.max(0, 1000 - Math.round(1000 * p35Rem));
+  quotas.push({
+    name: 'Claude & GPT (5h)',
+    used: p35Used,
+    total: 1000,
+    remainingPercentage: Math.round(p35Rem * 100),
+    resetTime: formatRelativeTime(p35h?.resetTime)
+  });
+
+  // 3. Gemini 3.1 Flash Image
+  quotas.push({
+    name: 'Gemini 3.1 Flash Image',
+    used: g5Used,
+    total: 1000,
+    remainingPercentage: Math.round(g5Rem * 100),
+    resetTime: formatRelativeTime(gemini5h?.resetTime)
+  });
+
+  // 4. Gemini (Weekly)
+  const gwRem = geminiWeekly ? (geminiWeekly.disabled ? 0 : Number(geminiWeekly.remainingFraction ?? 1)) : 1;
+  const gwUsed = Math.max(0, 1000 - Math.round(1000 * gwRem));
+  quotas.push({
+    name: 'Gemini (Weekly)',
+    used: gwUsed,
+    total: 1000,
+    remainingPercentage: Math.round(gwRem * 100),
+    resetTime: formatRelativeTime(geminiWeekly?.resetTime)
+  });
+
+  // 5. Claude & GPT (Weekly)
+  const pwRem = p3Weekly ? (p3Weekly.disabled ? 0 : Number(p3Weekly.remainingFraction ?? 1)) : 1;
+  const pwUsed = Math.max(0, 1000 - Math.round(1000 * pwRem));
+  quotas.push({
+    name: 'Claude & GPT (Weekly)',
+    used: pwUsed,
+    total: 1000,
+    remainingPercentage: Math.round(pwRem * 100),
+    resetTime: formatRelativeTime(p3Weekly?.resetTime)
+  });
+
+  // Sync cooldown strictly across BOTH 5h & Weekly windows
+  const effectiveGeminiRem = Math.min(g5Rem, gwRem);
+  const effectiveP3Rem = Math.min(p35Rem, pwRem);
+
+  if (account && account.email) {
+    try {
+      const { clearAccountExhausted, markAccountExhausted } = require('./antigravityMitmService');
+      if (effectiveGeminiRem <= 0.01) {
+        // Either 5h or Weekly Gemini quota is exhausted -> proactively mark exhausted and demote in DB
+        markAccountExhausted(account.email, false);
+        if (aiDb && account.id) {
+          try {
+            const row = aiDb.prepare('SELECT priority FROM provider_accounts WHERE id = ?').get(account.id);
+            if (row && row.priority < 90) {
+              const { handleQuotaExhausted } = require('./antigravitySyncService');
+              handleQuotaExhausted(account.id, 'live-quota-exhausted');
+            }
+          } catch (_) {}
+        }
+      } else if (effectiveGeminiRem > 0.05 && effectiveP3Rem > 0.05) {
+        // Only clear cooldown when BOTH 5h & Weekly Gemini and Claude/GPT buckets have capacity
+        clearAccountExhausted(account.email);
+      }
+    } catch (_) {}
   }
 
+  return quotas;
+}
+
+async function performAntigravityLiveQuotaFetch(account, aiDb) {
   let creds = getAccountCredentials(account, aiDb);
   let accessToken = creds.accessToken;
 
@@ -202,10 +370,11 @@ async function fetchAntigravityLiveQuota(account, aiDb, forceRefresh = false) {
     'X-Client-Version': '2.24.0'
   };
   const body = creds.projectId ? JSON.stringify({ project: creds.projectId }) : '{}';
+  const directGoogleFn = (testOverrides && testOverrides.requestDirectGoogle) || requestDirectGoogle;
 
   let res = null;
   try {
-    res = await requestDirectGoogle(url, headers, body);
+    res = await directGoogleFn(url, headers, body);
   } catch (err) {
     return {
       message: `Lỗi kết nối tới Antigravity Quota API: ${err.message}`,
@@ -214,7 +383,7 @@ async function fetchAntigravityLiveQuota(account, aiDb, forceRefresh = false) {
   }
 
   // Handle 401 unauthenticated - attempt refresh
-  if (res.status === 401 && creds.refreshToken) {
+  if (res && res.status === 401 && creds.refreshToken) {
     const refreshed = await refreshGoogleAccessToken(creds.refreshToken);
     if (refreshed) {
       accessToken = refreshed.accessToken;
@@ -228,7 +397,7 @@ async function fetchAntigravityLiveQuota(account, aiDb, forceRefresh = false) {
       }
       headers.Authorization = `Bearer ${accessToken}`;
       try {
-        res = await requestDirectGoogle(url, headers, body);
+        res = await directGoogleFn(url, headers, body);
       } catch {}
     }
   }
@@ -241,102 +410,32 @@ async function fetchAntigravityLiveQuota(account, aiDb, forceRefresh = false) {
     };
   }
 
-  const json = await res.json();
-  const groups = Array.isArray(json.groups) ? json.groups : [];
-
-  let geminiGroup = groups.find(g => /gemini/i.test(g.displayName || ''));
-  let p3Group = groups.find(g => /claude|gpt|3p/i.test(g.displayName || ''));
-
-  const geminiBuckets = Array.isArray(geminiGroup?.buckets) ? geminiGroup.buckets : [];
-  const p3Buckets = Array.isArray(p3Group?.buckets) ? p3Group.buckets : [];
-
-  const gemini5h = geminiBuckets.find(b => b.window === '5h' || String(b.bucketId || '').includes('5h'));
-  const geminiWeekly = geminiBuckets.find(b => b.window === 'weekly' || String(b.bucketId || '').includes('weekly'));
-  const p35h = p3Buckets.find(b => b.window === '5h' || String(b.bucketId || '').includes('5h'));
-  const p3Weekly = p3Buckets.find(b => b.window === 'weekly' || String(b.bucketId || '').includes('weekly'));
-
-  const quotas = [];
-
-  // 1. Gemini (5h)
-  const g5Rem = gemini5h ? Number(gemini5h.remainingFraction ?? 1) : 1;
-  const g5Used = Math.max(0, 1000 - Math.round(1000 * g5Rem));
-  quotas.push({
-    name: 'Gemini (5h)',
-    used: g5Used,
-    total: 1000,
-    remainingPercentage: Math.round(g5Rem * 100),
-    resetTime: formatRelativeTime(gemini5h?.resetTime)
-  });
-
-  // 2. Claude & GPT (5h)
-  const p35Rem = p35h ? Number(p35h.remainingFraction ?? 1) : 1;
-  const p35Used = Math.max(0, 1000 - Math.round(1000 * p35Rem));
-  quotas.push({
-    name: 'Claude & GPT (5h)',
-    used: p35Used,
-    total: 1000,
-    remainingPercentage: Math.round(p35Rem * 100),
-    resetTime: formatRelativeTime(p35h?.resetTime)
-  });
-
-  // 3. Gemini 3.1 Flash Image
-  quotas.push({
-    name: 'Gemini 3.1 Flash Image',
-    used: g5Used,
-    total: 1000,
-    remainingPercentage: Math.round(g5Rem * 100),
-    resetTime: formatRelativeTime(gemini5h?.resetTime)
-  });
-
-  // 4. Gemini (Weekly)
-  const gwRem = geminiWeekly ? Number(geminiWeekly.remainingFraction ?? 1) : 1;
-  const gwUsed = Math.max(0, 1000 - Math.round(1000 * gwRem));
-  quotas.push({
-    name: 'Gemini (Weekly)',
-    used: gwUsed,
-    total: 1000,
-    remainingPercentage: Math.round(gwRem * 100),
-    resetTime: formatRelativeTime(geminiWeekly?.resetTime)
-  });
-
-  // 5. Claude & GPT (Weekly)
-  const pwRem = p3Weekly ? Number(p3Weekly.remainingFraction ?? 1) : 1;
-  const pwUsed = Math.max(0, 1000 - Math.round(1000 * pwRem));
-  quotas.push({
-    name: 'Claude & GPT (Weekly)',
-    used: pwUsed,
-    total: 1000,
-    remainingPercentage: Math.round(pwRem * 100),
-    resetTime: formatRelativeTime(p3Weekly?.resetTime)
-  });
-
-  // Auto-clear cooldown if live quota shows remaining capacity
-  if (g5Rem > 0.05 && account.email) {
-    try {
-      const { clearAccountExhausted } = require('./antigravityMitmService');
-      clearAccountExhausted(account.email);
-    } catch (_) {}
+  let json;
+  try {
+    json = await res.json();
+  } catch {
+    return {
+      message: 'Invalid JSON response from Antigravity Quota API',
+      quotas: []
+    };
   }
 
-  const result = {
+  const groups = Array.isArray(json?.groups) ? json.groups : [];
+  const quotas = evaluateAntigravityQuotaGroups(groups, account, aiDb);
+
+  return {
     message: null,
     quotas
   };
-
-  quotaCache.set(cacheKey, { timestamp: Date.now(), data: result });
-  return result;
 }
 
-// Fetch Live Quota for OpenAI Codex
-async function fetchCodexLiveQuota(account, aiDb, forceRefresh = false) {
-  const cacheKey = `codex:${account.id || account.email}`;
-  if (!forceRefresh && quotaCache.has(cacheKey)) {
-    const cached = quotaCache.get(cacheKey);
-    if (Date.now() - cached.timestamp < CACHE_TTL_MS) {
-      return cached.data;
-    }
-  }
+// Fetch Live Quota for Google Antigravity (with SWR + in-flight deduplication)
+async function fetchAntigravityLiveQuota(account, aiDb, forceRefresh = false) {
+  const cacheKey = `ag:${account.id || account.email}`;
+  return fetchWithSwr(cacheKey, forceRefresh, () => performAntigravityLiveQuotaFetch(account, aiDb));
+}
 
+async function performCodexLiveQuotaFetch(account, aiDb) {
   let creds = getAccountCredentials(account, aiDb);
   let accessToken = creds.accessToken;
 
@@ -369,10 +468,11 @@ async function fetchCodexLiveQuota(account, aiDb, forceRefresh = false) {
     'originator': 'codex_cli_rs',
     'User-Agent': 'codex_cli_rs/0.1.0'
   };
+  const fetchFn = (testOverrides && testOverrides.fetch) || fetch;
 
   let res = null;
   try {
-    res = await fetch(url, { headers });
+    res = await fetchFn(url, { headers });
   } catch (err) {
     return {
       message: `Codex connected. Usage API temporarily unavailable (${err.message}).`,
@@ -380,7 +480,7 @@ async function fetchCodexLiveQuota(account, aiDb, forceRefresh = false) {
     };
   }
 
-  if (res.status === 401 && creds.refreshToken) {
+  if (res && res.status === 401 && creds.refreshToken) {
     const refreshed = await refreshOpenAIAccessToken(creds.refreshToken);
     if (refreshed) {
       accessToken = refreshed.accessToken;
@@ -394,7 +494,7 @@ async function fetchCodexLiveQuota(account, aiDb, forceRefresh = false) {
       }
       headers.Authorization = `Bearer ${accessToken}`;
       try {
-        res = await fetch(url, { headers });
+        res = await fetchFn(url, { headers });
       } catch {}
     }
   }
@@ -406,8 +506,17 @@ async function fetchCodexLiveQuota(account, aiDb, forceRefresh = false) {
     };
   }
 
-  const json = await res.json();
-  const primary = json.rate_limit?.primary_window;
+  let json;
+  try {
+    json = await res.json();
+  } catch {
+    return {
+      message: 'Codex connected. Usage API temporarily unavailable (Invalid JSON).',
+      quotas: []
+    };
+  }
+
+  const primary = json?.rate_limit?.primary_window;
   const used = primary ? Number(primary.used_percent ?? 0) : 0;
   const total = 100;
   const remainingPercentage = Math.max(0, 100 - used);
@@ -423,22 +532,44 @@ async function fetchCodexLiveQuota(account, aiDb, forceRefresh = false) {
     }
   ];
 
-  const result = {
+  return {
     message: null,
     quotas
   };
+}
 
-  quotaCache.set(cacheKey, { timestamp: Date.now(), data: result });
-  return result;
+// Fetch Live Quota for OpenAI Codex (with SWR + in-flight deduplication)
+async function fetchCodexLiveQuota(account, aiDb, forceRefresh = false) {
+  const cacheKey = `codex:${account.id || account.email}`;
+  return fetchWithSwr(cacheKey, forceRefresh, () => performCodexLiveQuotaFetch(account, aiDb));
+}
+
+function invalidateAccountQuotaCache(...identifiers) {
+  for (const ident of identifiers) {
+    if (!ident) continue;
+    for (const prefix of ['ag:', 'codex:']) {
+      const cacheKey = `${prefix}${ident}`;
+      cacheVersions.set(cacheKey, (cacheVersions.get(cacheKey) || 0) + 1);
+      quotaCache.delete(cacheKey);
+      inFlightFetches.delete(cacheKey);
+    }
+  }
 }
 
 function clearQuotaCache() {
+  globalCacheEpoch++;
   quotaCache.clear();
+  inFlightFetches.clear();
+  cacheVersions.clear();
 }
 
 module.exports = {
   fetchAntigravityLiveQuota,
+  evaluateAntigravityQuotaGroups,
   fetchCodexLiveQuota,
   formatRelativeTime,
-  clearQuotaCache
+  clearQuotaCache,
+  invalidateAccountQuotaCache,
+  _setTestOverrides,
+  _waitForBackgroundRefreshes
 };
