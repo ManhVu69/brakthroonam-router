@@ -23,7 +23,7 @@
   --status-danger: #c93b2b;
 
   /* Typography */
-  --font-sans: "Plus Jakarta Sans", "DM Sans", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;

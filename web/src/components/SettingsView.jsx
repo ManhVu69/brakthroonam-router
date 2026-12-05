@@ -4,6 +4,7 @@ import {
   HardDrive, Trash2, Database, Wifi, Sliders, CheckCircle2,
   Terminal, Sparkles, AlertCircle, RotateCcw, Globe, ShieldCheck, Power, Radio
 } from 'lucide-react';
+import CustomSelect from './CustomSelect';
 
 export default function SettingsView({ status, onStatusChange }) {
   const [config, setConfig] = useState(null);
@@ -569,15 +570,15 @@ export default function SettingsView({ status, onStatusChange }) {
             <label style={{ fontSize: '11px', fontWeight: '700', color: '#cbd5e1', textTransform: 'uppercase', marginBottom: '8px', display: 'block' }}>
               Phạm Vi Kết Nối (Host Binding)
             </label>
-            <select
-              className="form-input"
+            <CustomSelect
+              ariaLabel="Phạm Vi Kết Nối"
               value={config.host || '0.0.0.0'}
-              onChange={(e) => setConfig({ ...config, host: e.target.value })}
-              style={{ width: '100%', fontSize: '13px' }}
-            >
-              <option value="0.0.0.0">0.0.0.0 — Mở cho toàn mạng LAN (cho điện thoại, máy phụ gọi API)</option>
-              <option value="127.0.0.1">127.0.0.1 — Chỉ giới hạn trên máy tính này (Localhost Only)</option>
-            </select>
+              onChange={(val) => setConfig({ ...config, host: val })}
+              options={[
+                { value: '0.0.0.0', label: '0.0.0.0 — Mở cho toàn mạng LAN (cho điện thoại, máy phụ gọi API)' },
+                { value: '127.0.0.1', label: '127.0.0.1 — Chỉ giới hạn trên máy tính này (Localhost Only)' }
+              ]}
+            />
           </div>
 
           <div style={{ background: 'var(--bg-input)', padding: '14px 18px', borderRadius: '10px', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -641,15 +642,16 @@ export default function SettingsView({ status, onStatusChange }) {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <label style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: '600' }}>Chiến Lược:</label>
-                    <select
-                      className="form-input"
-                      style={{ padding: '6px 12px', fontSize: '12.5px' }}
+                    <CustomSelect
+                      size="sm"
+                      ariaLabel={`Chiến lược cho ${p}`}
                       value={strat}
-                      onChange={(e) => handleStrategyChange(p, 'fallbackStrategy', e.target.value)}
-                    >
-                      <option value="round-robin">Round-Robin (Xoay tua đều)</option>
-                      <option value="fill-first">Fill-First (Dùng cạn từng tài khoản)</option>
-                    </select>
+                      onChange={(val) => handleStrategyChange(p, 'fallbackStrategy', val)}
+                      options={[
+                        { value: 'round-robin', label: 'Round-Robin (Xoay tua đều)' },
+                        { value: 'fill-first', label: 'Fill-First (Dùng cạn từng tài khoản)' }
+                      ]}
+                    />
                   </div>
 
                   {strat === 'round-robin' && (

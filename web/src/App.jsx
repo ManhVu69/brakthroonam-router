@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Sidebar from './components/Sidebar';
 import GatewayProvidersView from './components/GatewayProvidersView';
 import QuotaTrackerView from './components/QuotaTrackerView';
+import SkillsView from './components/SkillsView';
 import CombosView from './components/CombosView';
 import TaskExecutionView from './components/TaskExecutionView';
 import UsageView from './components/UsageView';
@@ -9,7 +10,7 @@ import SettingsView from './components/SettingsView';
 import DonateView from './components/DonateView';
 import ErrorBoundary from './components/ErrorBoundary';
 
-const VALID_TABS = ['provider', 'gateway', 'quotas', 'combos', 'tasks', 'usage', 'settings', 'donate'];
+const VALID_TABS = ['provider', 'gateway', 'quotas', 'skills', 'combos', 'tasks', 'usage', 'settings', 'donate'];
 
 function getTabFromHash() {
   const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase();
@@ -21,6 +22,16 @@ function getTabFromHash() {
 export default function App() {
   const [currentTab, setCurrentTab] = useState(getTabFromHash);
   const [status, setStatus] = useState(null);
+
+  const fetchStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/status');
+      const data = await res.json();
+      setStatus(data);
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
 
   useEffect(() => {
     // Restore user-selected theme on app startup or URL query ?theme=light/dark
@@ -38,21 +49,11 @@ export default function App() {
 
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+  }, [fetchStatus]);
 
   const handleSelectTab = (tabId) => {
     setCurrentTab(tabId);
     window.location.hash = `#${tabId}`;
-  };
-
-  const fetchStatus = async () => {
-    try {
-      const res = await fetch('/api/status');
-      const data = await res.json();
-      setStatus(data);
-    } catch (e) {
-      console.error(e);
-    }
   };
 
   return (
@@ -75,6 +76,10 @@ export default function App() {
 
             {currentTab === 'quotas' && (
               <QuotaTrackerView />
+            )}
+
+            {currentTab === 'skills' && (
+              <SkillsView />
             )}
 
             {currentTab === 'combos' && (

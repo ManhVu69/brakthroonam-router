@@ -1,13 +1,16 @@
 /* ==========================================================================
-   Combos & Agent Routing (#combos) — Style-Lock Synchronization
+   Combos & Agent Routing (#combos) — Style-Lock Synchronization (DESIGN.md)
    ========================================================================== */
 
 .combos-shell {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  width: 100%;
   max-width: 1360px;
+  margin: 0 auto;
   color: var(--ink-primary);
+  font-family: var(--font-sans);
 }
 
 /* 1. Page Header with Right-Aligned Actions */
@@ -17,6 +20,26 @@
   justify-content: space-between;
   gap: var(--space-4);
   flex-wrap: wrap;
+}
+
+.combos-title-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.combos-title-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: var(--border-width) solid var(--border-ink);
+  box-shadow: var(--shadow-ink-sm);
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .combos-page-header .page-title {
@@ -34,6 +57,7 @@
 .combos-page-header .page-subtitle {
   color: var(--ink-secondary);
   font-size: var(--text-sm);
+  font-weight: 500;
   margin-top: 4px;
   line-height: var(--leading-normal);
 }
@@ -52,18 +76,44 @@
   background: var(--highlight-mint);
   border: 1px solid var(--border-ink);
   border-radius: var(--radius-pill);
-  padding: 4px 10px;
+  padding: 4px 12px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+}
+
+.combos-toast-fixed {
+  position: fixed;
+  top: 24px;
+  right: 24px;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: var(--border-width) solid var(--border-ink);
+  padding: 10px 18px;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-mint);
+  z-index: 1100;
+  font-weight: 700;
+  font-size: var(--text-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.combos-toast-fixed.is-error {
+  box-shadow: var(--shadow-peach);
+  border-color: var(--status-danger);
+  color: var(--status-danger);
 }
 
 /* Pill Action Buttons */
 .combos-btn-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
-  padding: var(--space-2) var(--space-4);
+  height: 36px;
+  padding: 0 var(--space-4);
   border-radius: var(--radius-pill);
   border: var(--border-width) solid var(--border-ink);
   font-family: var(--font-sans);
@@ -73,6 +123,13 @@
   text-transform: uppercase;
   cursor: pointer;
   transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+  white-space: nowrap;
+}
+
+.combos-btn-pill.is-sm {
+  height: 30px;
+  padding: 0 var(--space-3);
+  letter-spacing: 0.04em;
 }
 
 .combos-btn-pill.secondary {
@@ -98,10 +155,28 @@
   transform: translate(-1px, -1px);
 }
 
+.combos-btn-pill.danger {
+  background: var(--bg-surface);
+  color: var(--status-danger);
+  border-color: var(--status-danger);
+}
+
+.combos-btn-pill.danger:hover:not(:disabled) {
+  background: var(--highlight-peach);
+  box-shadow: var(--shadow-ink-sm);
+  transform: translate(-1px, -1px);
+}
+
+.combos-btn-pill:focus-visible {
+  outline: 2px solid var(--border-ink);
+  outline-offset: 2px;
+}
+
 .combos-btn-pill:disabled {
   opacity: 0.45;
   cursor: not-allowed;
   box-shadow: none;
+  transform: none;
 }
 
 /* 2. Segmented Tab Bar */
@@ -157,7 +232,7 @@
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 600;
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: var(--radius-pill);
   background: var(--bg-surface);
   color: var(--ink-primary);
@@ -177,7 +252,391 @@
   font-weight: 700;
 }
 
-/* 3. Visual Pipeline Strip */
+/* 3. Muted Explain Banner & Light Workforce Banner */
+.combos-muted-banner {
+  background: var(--bg-surface-muted);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--ink-primary);
+}
+
+.combos-muted-banner-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.combos-muted-banner-desc {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+  line-height: var(--leading-normal);
+}
+
+.combos-inline-code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+}
+
+.workforce-banner-light {
+  background: var(--bg-surface);
+  border: var(--border-width) solid var(--border-ink);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-ink-sm);
+  padding: var(--space-4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.workforce-banner-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: 1;
+  min-width: 260px;
+}
+
+.workforce-banner-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-nav-active);
+  border: var(--border-width) solid var(--border-ink);
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.workforce-banner-title {
+  font-size: var(--text-base);
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.workforce-banner-sub {
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  margin-top: 2px;
+  line-height: var(--leading-normal);
+}
+
+/* 4. Panels & Combo Cards */
+.combos-panel {
+  background: var(--bg-surface);
+  border: var(--border-width) solid var(--border-ink);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-mint);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.combos-panel.is-peach {
+  box-shadow: var(--shadow-peach);
+}
+
+.combos-panel.is-sky {
+  box-shadow: var(--shadow-sky);
+}
+
+.combos-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: var(--space-3);
+}
+
+.combos-panel-head-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.combos-panel-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-nav-active);
+  border: var(--border-width) solid var(--border-ink);
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.combos-panel-title {
+  font-size: var(--text-base);
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.combos-panel-sub {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-secondary);
+  margin-top: 2px;
+}
+
+.combos-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--highlight-mint);
+  border: 1px solid var(--border-ink);
+  color: var(--ink-primary);
+}
+
+.combos-status-badge.is-muted {
+  background: var(--bg-surface-muted);
+  border-color: var(--border-subtle);
+  color: var(--ink-secondary);
+}
+
+.combos-status-badge.is-peach {
+  background: var(--highlight-peach);
+}
+
+.combos-list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.combo-card-lock {
+  background: var(--bg-surface);
+  border: var(--border-width) solid var(--border-ink);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-mint);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  transition: transform 0.15s ease;
+}
+
+.combo-card-lock:hover {
+  transform: translate(-2px, -2px);
+}
+
+.combo-card-lock.is-inactive {
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow-gray);
+}
+
+.combo-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.combo-card-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.combo-card-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: var(--border-width) solid var(--border-ink);
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.combo-card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.combo-card-name {
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.combo-card-meta {
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  margin-top: 2px;
+}
+
+.combo-card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.combo-chain-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.combo-chain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-ink);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-primary);
+}
+
+.combo-chain-rank {
+  font-weight: 700;
+  background: var(--highlight-mint);
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+}
+
+/* Preset Grid */
+.combos-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: var(--space-3);
+}
+
+@media (max-width: 640px) {
+  .combos-presets-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.preset-card-lock {
+  background: var(--bg-canvas);
+  border: var(--border-width) solid var(--border-ink);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.preset-model-tag {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+}
+
+.preset-model-tag.is-connected {
+  background: var(--highlight-mint);
+  border-color: var(--border-ink);
+  color: var(--ink-primary);
+}
+
+/* Model Catalog Tiers */
+.tier-block-lock {
+  background: var(--bg-canvas);
+  border: var(--border-width) solid var(--border-ink);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.tier-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tier-models-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tier-model-pill {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-ink);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  font-size: var(--text-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-primary);
+}
+
+.tier-model-pill.is-offline {
+  background: var(--bg-surface-muted);
+  border-color: var(--border-subtle);
+  color: var(--ink-secondary);
+}
+
+.tier-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--border-width) solid var(--border-ink);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tier-filter-pill.is-active {
+  background: var(--bg-nav-active);
+}
+
+/* 5. Visual Pipeline Strip & Settings Bar */
 .combos-pipeline-strip {
   background: var(--bg-surface-muted);
   border: none;
@@ -236,171 +695,6 @@
   margin-top: 2px;
 }
 
-/* 4. Panels & 4 Global Skills Grid */
-.combos-panel {
-  background: var(--bg-surface);
-  border: var(--border-width) solid var(--border-ink);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-mint);
-  padding: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.combos-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
-  padding-bottom: var(--space-3);
-}
-
-.combos-panel-head-left {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.combos-panel-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-nav-active);
-  border: var(--border-width) solid var(--border-ink);
-  color: var(--ink-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.combos-panel-title {
-  font-size: var(--text-base);
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.combos-panel-sub {
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-  margin-top: 2px;
-}
-
-.combos-status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
-  background: var(--highlight-mint);
-  border: 1px solid var(--border-ink);
-  color: var(--ink-primary);
-}
-
-.global-skills-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: var(--space-4);
-}
-
-.skill-card-lock {
-  background: var(--bg-canvas);
-  border: var(--border-width) solid var(--border-ink);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-ink-sm);
-  padding: var(--space-3);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  transition: transform 0.15s ease;
-}
-
-.skill-card-lock:hover {
-  transform: translate(-2px, -2px);
-}
-
-.skill-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.skill-cmd-pill {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-nav-active);
-  border: 1px solid var(--border-ink);
-  color: var(--ink-primary);
-}
-
-.skill-cmd-pill.is-peach {
-  background: var(--highlight-peach);
-}
-
-.skill-active-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.skill-card-title {
-  font-size: var(--text-sm);
-  font-weight: 700;
-  color: var(--ink-primary);
-}
-
-.skill-card-desc {
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-  line-height: var(--leading-normal);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.skill-models-list {
-  margin-top: auto;
-  border-top: 1px solid var(--border-subtle);
-  padding-top: var(--space-2);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: var(--text-xs);
-  color: var(--ink-secondary);
-}
-
-.skill-models-list strong {
-  color: var(--ink-primary);
-}
-
-.skill-model-mono {
-  font-family: var(--font-mono);
-  color: var(--ink-primary);
-  font-weight: 600;
-}
-
-.skill-select-label {
-  display: block;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--ink-secondary);
-  margin-bottom: 4px;
-}
-
-/* 5. Compact Pipeline Settings Bar */
 .pipeline-settings-bar {
   background: var(--bg-surface);
   border: var(--border-width) solid var(--border-ink);
@@ -459,8 +753,8 @@
 }
 
 .pipeline-number-input {
-  width: 52px;
-  height: 32px;
+  width: 56px;
+  height: 36px;
   padding: 0 6px;
   background: var(--bg-surface);
   border: var(--border-width) solid var(--border-ink);
@@ -476,6 +770,8 @@
 .role-group-heading {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-2);
   font-size: var(--text-xs);
   font-weight: 700;
@@ -483,6 +779,18 @@
   text-transform: uppercase;
   letter-spacing: var(--tracking-caps);
   margin-bottom: var(--space-2);
+}
+
+.role-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: var(--space-4);
+}
+
+@media (max-width: 640px) {
+  .role-cards-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .role-card-lock {
@@ -504,14 +812,58 @@
   box-shadow: var(--shadow-sky);
 }
 
+.role-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.role-card-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.role-card-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: var(--border-width) solid var(--border-ink);
+  color: var(--ink-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.role-kicker-pill {
+  display: inline-block;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--highlight-mint);
+  border: 1px solid var(--border-ink);
+  color: var(--ink-primary);
+}
+
+.role-kicker-pill.is-peach {
+  background: var(--highlight-peach);
+}
+
 .role-card-title {
   font-size: var(--text-base);
   font-weight: 700;
   color: var(--ink-primary);
+  margin-top: 3px;
 }
 
 .role-card-desc {
   font-size: var(--text-xs);
+  font-weight: 500;
   color: var(--ink-secondary);
   line-height: var(--leading-normal);
 }
@@ -521,6 +873,24 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.role-model-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.role-model-label {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--ink-primary);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
 }
 
 .role-fallback-tray {
@@ -531,7 +901,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   padding: var(--space-2);
-  min-height: 40px;
+  min-height: 42px;
 }
 
 .role-fallback-chip {
@@ -547,35 +917,204 @@
   color: var(--ink-primary);
 }
 
-/* Full-width CustomSelect inside Combos & Role Cards */
-.combos-shell .custom-select {
-  width: 100%;
+.role-chip-remove {
+  background: none;
+  border: none;
+  color: var(--status-danger);
+  cursor: pointer;
+  padding: 0 2px;
+  display: inline-flex;
+  align-items: center;
 }
 
-/* Override legacy dark-mode .account-card-v2 & inner boxes inside #combos */
-.combos-shell .account-card-v2 {
-  background: var(--bg-surface) !important;
-  border: var(--border-width) solid var(--border-ink) !important;
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-mint);
+.role-note-box {
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-surface-muted);
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 7. Integration Guide & Modals */
+.combos-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--space-3);
+}
+
+.combos-guide-cell {
+  background: var(--bg-surface-muted);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  line-height: var(--leading-normal);
+}
+
+.combos-guide-cell-title {
+  font-size: var(--text-sm);
+  font-weight: 700;
   color: var(--ink-primary);
+  margin-bottom: 6px;
+}
+
+.combos-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(18, 60, 50, 0.35);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: var(--space-4);
 }
 
-.combos-shell .account-card-v2 div[style*="color: '#fff'"],
-.combos-shell .account-card-v2 div[style*="color: rgb(255, 255, 255)"] {
-  color: var(--ink-primary) !important;
+.combos-modal-card {
+  width: 100%;
+  max-width: 640px;
+  max-height: 90vh;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: var(--border-width) solid var(--border-ink);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-mint);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.combos-shell .account-card-v2 [style*="var(--bg-input)"] {
-  background: var(--bg-surface-muted) !important;
-  border: 1px solid var(--border-subtle) !important;
+.combos-modal-card.is-compact {
+  max-width: 460px;
+  box-shadow: var(--shadow-peach);
 }
 
-.combos-shell .account-card-v2 [style*="#13141a"] {
-  background: var(--bg-surface) !important;
-  border: 1px solid var(--border-ink) !important;
-  color: var(--ink-primary) !important;
+.combos-modal-head {
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.combos-modal-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.combos-modal-body {
+  padding: var(--space-4);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.combos-modal-foot {
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.combos-field-label {
+  display: block;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--ink-primary);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  margin-bottom: 6px;
+}
+
+.combos-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 var(--space-3);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  border: var(--border-width) solid var(--border-ink);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.combos-input:focus {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-ink-sm);
+}
+
+.combos-modal-chain-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: var(--space-3);
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  min-height: 72px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.combos-modal-chain-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-ink);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+
+.combos-catalog-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.combos-catalog-chip {
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-ink);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.combos-catalog-chip:hover:not(:disabled) {
+  background: var(--bg-nav-active);
+}
+
+.combos-catalog-chip:disabled {
+  background: var(--bg-surface-muted);
+  color: var(--ink-muted);
+  border-color: var(--border-subtle);
+  cursor: default;
+}
+
+/* Full-width CustomSelect inside Combos & Role Cards */
+.combos-shell .custom-select {
+  width: 100%;
 }
 
 .combos-shell .badge.badge-primary {

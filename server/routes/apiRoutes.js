@@ -22,7 +22,8 @@ const {
   listCombos,
   createCombo,
   updateCombo,
-  deleteCombo
+  deleteCombo,
+  toggleCombo
 } = require('../services/comboService');
 const {
   getUsageSummary,
@@ -488,15 +489,46 @@ router.get('/combos', (req, res) => {
 });
 
 router.post('/combos', (req, res) => {
-  const { name, strategy = 'fallback', models = [] } = req.body;
-  if (!name) return res.status(400).json({ error: 'Combo name is required' });
-  const combo = createCombo({ name, strategy, models });
-  res.json(combo);
+  try {
+    const { name, strategy = 'fallback', models = [], is_active = 1 } = req.body || {};
+    const trimmedName = String(name || '').trim();
+    if (!trimmedName) return res.status(400).json({ error: 'Combo name is required' });
+    if (!Array.isArray(models) || models.length === 0) {
+      return res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 model cho Combo' });
+    }
+    const combo = createCombo({ name: trimmedName, strategy, models, is_active });
+    res.json(combo);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 router.patch('/combos/:id', (req, res) => {
-  const updated = updateCombo(req.params.id, req.body);
-  res.json(updated);
+  try {
+    const payload = { ...(req.body || {}) };
+    if (payload.name !== undefined) {
+      payload.name = String(payload.name).trim();
+      if (!payload.name) return res.status(400).json({ error: 'Combo name is required' });
+    }
+    const updated = updateCombo(req.params.id, payload);
+    if (!updated) return res.status(404).json({ error: 'Combo not found' });
+    res.json(updated);
+  } catch (err) {
+    if (String(err.message).includes('UNIQUE constraint')) {
+      return res.status(409).json({ error: 'Tên Combo đã tồn tại, vui lòng chọn tên khác' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.patch('/combos/:id/toggle', (req, res) => {
+  try {
+    const updated = toggleCombo(req.params.id, req.body?.is_active);
+    if (!updated) return res.status(404).json({ error: 'Combo not found' });
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 router.delete('/combos/:id', (req, res) => {
@@ -507,10 +539,20 @@ router.delete('/combos/:id', (req, res) => {
 // --- 6.5. AGENT ROLES & TASK ROUTING (PLAN, CODE, TEST, REVIEW) ---
 const {
   AGENT_ROLES_PATH,
+  getAgentRolesPath,
   loadRoles,
   syncSkills,
   syncAllGlobalSkills,
-  getGlobalSkillsStatus
+  getGlobalSkillsStatus,
+  listAllGlobalSkills,
+  getSkillDetail,
+  createGlobalSkill,
+  updateOrUpgradeGlobalSkill,
+  upgradeCoreOrSyncSkill,
+  toggleGlobalSkill,
+  syncSingleSkill,
+  syncAllSkillsToTarget,
+  deleteGlobalSkill
 } = require('../services/skillSyncService');
 
 router.get('/agent-roles', (req, res) => {
@@ -525,8 +567,9 @@ router.get('/agent-roles', (req, res) => {
 router.put('/agent-roles', (req, res) => {
   try {
     const roles = req.body;
-    fs.mkdirSync(path.dirname(AGENT_ROLES_PATH), { recursive: true });
-    fs.writeFileSync(AGENT_ROLES_PATH, JSON.stringify(roles, null, 2), 'utf8');
+    const rolesFile = typeof getAgentRolesPath === 'function' ? getAgentRolesPath() : AGENT_ROLES_PATH;
+    fs.mkdirSync(path.dirname(rolesFile), { recursive: true });
+    fs.writeFileSync(rolesFile, JSON.stringify(roles, null, 2), 'utf8');
 
     // Đồng bộ trực tiếp vào bảng combos: Giữ các combo chuẩn (plan, code, test, review, ask)
     if (roles.planner) {
@@ -577,6 +620,7 @@ router.put('/agent-roles', (req, res) => {
   }
 });
 
+// --- 6.6. GLOBAL SKILLS MANAGEMENT ---
 router.get('/skills/status', (req, res) => {
   try {
     const status = getGlobalSkillsStatus();
@@ -588,7 +632,12 @@ router.get('/skills/status', (req, res) => {
 
 router.post('/skills/sync', (req, res) => {
   try {
-    const target = req.body?.target || 'antigravity';
+    const { target = 'antigravity', skillId, action = 'install' } = req.body || {};
+    if (skillId) {
+      const result = syncSingleSkill(skillId, target, action);
+      return res.json(result);
+    }
+
     const result = syncSkills(target);
     let targetName = 'Google Antigravity';
     if (target === 'codex') targetName = 'OpenAI Codex / ChatGPT';
@@ -597,12 +646,102 @@ router.post('/skills/sync', (req, res) => {
 
     res.json({
       success: true,
-      message: `Đã đồng bộ 4 Skills cho ${targetName} thành công!`,
+      message: `Đã đồng bộ 4 Core Skills cho ${targetName} thành công!`,
       target,
       result
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/skills/sync-all', (req, res) => {
+  try {
+    const { target = 'antigravity', skillIds = null } = req.body || {};
+    const result = syncAllSkillsToTarget(target, skillIds);
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.get('/skills', (req, res) => {
+  try {
+    const catalog = listAllGlobalSkills();
+    res.json(catalog);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.get('/skills/:id', (req, res) => {
+  try {
+    const detail = getSkillDetail(req.params.id);
+    res.json(detail);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/skills', (req, res) => {
+  try {
+    const created = createGlobalSkill(req.body || {});
+    res.status(201).json({
+      success: true,
+      message: `Đã tạo Global Skill "${created.id}" thành công!`,
+      skill: created
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.put('/skills/:id', (req, res) => {
+  try {
+    const result = updateOrUpgradeGlobalSkill(req.params.id, req.body || {});
+    res.json({
+      ...result,
+      message: `Đã cập nhật / nâng cấp skill "${req.params.id}" thành công!`
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/skills/:id/upgrade', (req, res) => {
+  try {
+    const result = upgradeCoreOrSyncSkill(req.params.id);
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/skills/:id/toggle', (req, res) => {
+  try {
+    const result = toggleGlobalSkill(req.params.id, req.body?.enabled);
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/skills/:id/sync', (req, res) => {
+  try {
+    const { target = 'antigravity', action = 'install' } = req.body || {};
+    const result = syncSingleSkill(req.params.id, target, action);
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.delete('/skills/:id', (req, res) => {
+  try {
+    const result = deleteGlobalSkill(req.params.id);
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 

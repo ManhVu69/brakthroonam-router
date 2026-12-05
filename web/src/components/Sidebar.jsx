@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo, Radio, AlertTriangle, ArrowRight } from 'lucide-react';
+import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo, Radio, AlertTriangle, Sparkles } from 'lucide-react';
 
 export default function Sidebar({ currentTab, setCurrentTab, status }) {
   const [copied, setCopied] = useState(false);
@@ -44,7 +44,8 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
   const navItems = [
     { id: 'provider', label: 'Provider', icon: Network },
     { id: 'quotas', label: 'Quota Tracker', icon: Gauge },
-    { id: 'combos', label: 'Combos & Roles', icon: Cpu },
+    { id: 'skills', label: 'Skills', icon: Sparkles },
+    { id: 'combos', label: 'Combos', icon: Cpu },
     { id: 'tasks', label: 'Task Execution', icon: ListTodo },
     { id: 'usage', label: 'Usage & Analytics', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
@@ -69,9 +70,9 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
           <span className="sidebar-title" style={{ fontSize: '13.5px', fontWeight: 500, color: 'var(--text-main)', letterSpacing: '-0.025em', whiteSpace: 'nowrap' }}>
             Brakthroonam Router
           </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-            <span className="sidebar-version">Local Gateway Engine</span>
-            <span className="badge-tag" style={{ fontSize: '9px', padding: '1px 5px', borderRadius: '4px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '3px', whiteSpace: 'nowrap' }}>
+            <span className="sidebar-version" style={{ fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>Gateway</span>
+            <span className="badge-tag" style={{ fontSize: 'var(--text-xs)', padding: '1px 6px', borderRadius: 'var(--radius-sm)', whiteSpace: 'nowrap' }}>
               v{status?.version || '1.0.0'}
             </span>
           </div>
@@ -107,10 +108,10 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
           const shortMail = (em) => (em ? String(em).split('@')[0] : '');
           const tier = (act?.actualTier || mitmStatus?.priorityAccount?.tier || 'free').toLowerCase();
           const tierColors = tier === 'ultra'
-            ? { bg: 'rgba(168, 85, 247, 0.2)', fg: '#d8b4fe' }
+            ? { bg: 'var(--highlight-peach)', fg: 'var(--ink-primary)' }
             : tier === 'pro'
-              ? { bg: 'rgba(6, 182, 212, 0.18)', fg: '#67e8f9' }
-              : { bg: 'rgba(148, 163, 184, 0.16)', fg: '#cbd5e1' };
+              ? { bg: 'var(--highlight-mint)', fg: 'var(--ink-primary)' }
+              : { bg: 'var(--bg-surface)', fg: 'var(--ink-secondary)' };
           const isStreaming = act?.status === 'streaming';
           const isError = act?.status === 'error';
           const isSwapped = act?.ideEmail && act?.actualEmail && act.ideEmail.toLowerCase() !== act.actualEmail.toLowerCase();
@@ -120,39 +121,39 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
               onClick={() => setCurrentTab('usage')}
               title="Nhấp để xem chi tiết MITM Live Execution Trace"
               style={{
-                background: act?.isDowngraded ? 'rgba(245, 158, 11, 0.08)' : 'rgba(16, 185, 129, 0.06)',
-                border: act?.isDowngraded ? '1px solid rgba(245, 158, 11, 0.45)' : '1px solid rgba(16, 185, 129, 0.28)',
-                borderRadius: '10px',
+                background: act?.isDowngraded ? 'var(--highlight-peach)' : 'var(--bg-surface-muted)',
+                border: 'var(--border-width) solid var(--border-ink)',
+                borderRadius: 'var(--radius-sm)',
                 padding: '9px 11px',
                 cursor: 'pointer',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '4px',
-                fontSize: '11px'
+                fontSize: 'var(--text-xs)'
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: isError ? '#f87171' : '#34d399' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: isError ? 'var(--status-danger)' : 'var(--ink-primary)' }}>
                   <Radio size={12} className={isStreaming ? 'animate-pulse' : ''} />
                   <span>MITM Live</span>
                 </span>
-                <span className="mono-text" style={{ fontSize: '9.5px', fontWeight: 700, padding: '1px 5px', borderRadius: '4px', background: tierColors.bg, color: tierColors.fg }}>
+                <span className="mono-text" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, padding: '1px 6px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-ink)', background: tierColors.bg, color: tierColors.fg }}>
                   {tier.toUpperCase()}
                 </span>
               </div>
 
               {act ? (
                 <>
-                  <div className="mono-text" style={{ color: 'var(--text-main)', fontSize: '10.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  <div className="mono-text" style={{ color: 'var(--ink-primary)', fontSize: 'var(--text-xs)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {isSwapped ? `${shortMail(act.ideEmail)} → ${shortMail(act.actualEmail)}` : shortMail(act.actualEmail)}
                   </div>
-                  <div className="mono-text" style={{ color: '#38bdf8', fontSize: '10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                  <div className="mono-text" style={{ color: 'var(--ink-secondary)', fontSize: 'var(--text-xs)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{act.actualModel}</span>
-                    <span style={{ color: 'var(--text-dim)', flexShrink: 0 }}>T{act.modelTier || 2}</span>
+                    <span style={{ color: 'var(--ink-muted)', flexShrink: 0 }}>T{act.modelTier || 2}</span>
                   </div>
                   {act.isDowngraded && (
-                    <div className="mono-text" style={{ color: '#fbbf24', fontSize: '9.5px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px', marginTop: '1px' }}>
-                      <AlertTriangle size={10} style={{ flexShrink: 0 }} />
+                    <div className="mono-text" style={{ color: 'var(--status-danger)', fontSize: 'var(--text-xs)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px', marginTop: '1px' }}>
+                      <AlertTriangle size={12} style={{ flexShrink: 0 }} />
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         Hạ: {act.requestedModel} → {act.actualModel}
                       </span>
@@ -160,7 +161,7 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
                   )}
                 </>
               ) : (
-                <div className="mono-text" style={{ color: 'var(--text-muted)', fontSize: '10.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <div className="mono-text" style={{ color: 'var(--ink-secondary)', fontSize: 'var(--text-xs)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   #1: {shortMail(mitmStatus?.priorityAccount?.email || mitmStatus?.currentAccount || 'None')}
                 </div>
               )}
@@ -174,12 +175,12 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
               <span className="pulse-dot"></span>
               <span className="pulse-ping"></span>
             </div>
-            <span className="server-status-text">Gateway Online</span>
+            <span className="server-status-text" style={{ fontSize: 'var(--text-xs)' }}>Gateway Online</span>
             <span className="server-status-copy-hint">
-              {copied ? <Check size={13} style={{ color: '#10b981' }} /> : <Copy size={13} />}
+              {copied ? <Check size={13} style={{ color: 'var(--ink-primary)' }} /> : <Copy size={13} />}
             </span>
           </div>
-          <div className="server-status-port">
+          <div className="server-status-port" style={{ fontSize: 'var(--text-xs)' }}>
             Port {status?.port || 20129} • /v1
           </div>
         </div>

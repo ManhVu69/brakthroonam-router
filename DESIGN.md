@@ -4,7 +4,7 @@
 ## 1. Vibe & Density
 - **Style:** Neo-retro editorial brutalism — warm cream canvas, deep moss-green ink & 1.5px hard borders, zero-blur offset shadows (mint/peach), marker-style text highlights.
 - **Density:** Compact (technical dashboard) — Base unit: 4px (`--space-1`).
-- **Typography:** Heading `--font-sans` 600–700 `--tracking-tight` | Body `--font-sans` `--text-sm` `--leading-normal` | Caps labels `--text-xs` 600 `--tracking-caps` | Metrics `--font-mono` `tabular-nums`.
+- **Typography:** Heading `Be Vietnam Pro` (`--font-sans`) 600–700 `--tracking-tight` | Body `--font-sans` `--text-sm` `--leading-normal` (secondary labels `500`) | Caps labels `--text-xs` 600 `--tracking-caps` | Technical specs only (model IDs, URLs, ports, emails) `JetBrains Mono` (`--font-mono`) | Numbers/quotas `font-feature-settings: "tnum"`.
 
 ## 2. Layout Skeleton
 - **Shell:** Compact left sidebar (`220px`, bordered panel, no illustrations) + sticky topbar (`52px`) + fluid main workspace.

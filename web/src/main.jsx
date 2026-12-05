@@ -5,6 +5,7 @@ import './styles/tokens.css'
 import './styles/style-lock-provider.css'
 import './styles/style-lock-quotas.css'
 import './styles/style-lock-combos.css'
+import './styles/style-lock-skills.css'
 import App from './App.jsx'
 
 try {

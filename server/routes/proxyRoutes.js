@@ -57,8 +57,8 @@ router.get('/models', checkApiKey, (req, res) => {
     });
   }
 
-  // Add combos
-  const combos = listCombos();
+  // Add active combos
+  const combos = listCombos().filter(c => c.is_active !== 0);
   for (const c of combos) {
     models.push({
       id: c.name,
@@ -104,6 +104,14 @@ async function handleChatOrResponse(req, res, isResponses = false) {
 
   // 1. Resolve Combos or build universal dynamic candidate chain
   const combo = getComboByName(requestedModel);
+  if (combo && combo.is_active === 0) {
+    return res.status(400).json({
+      error: {
+        message: `Combo '${requestedModel}' is currently disabled.`,
+        type: 'invalid_request_error'
+      }
+    });
+  }
   let candidateChain = [];
   if (combo && combo.models.length > 0) {
     candidateChain = combo.models.map(m => ({

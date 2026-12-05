@@ -267,6 +267,8 @@ async function resolveGoogleIp(domain) {
 
 const exhaustedAccounts = new Map();
 const DB_COOLDOWN_RECOVERY_MS = 15 * 60 * 1000;
+const runtimeUnsupportedModels = new Map();
+const RUNTIME_UNSUPPORTED_TTL_MS = 30 * 60 * 1000;
 
 let testOverrides = null;
 function _setTestOverrides(overrides) {
@@ -275,6 +277,25 @@ function _setTestOverrides(overrides) {
 
 function _resetExhaustedState() {
   exhaustedAccounts.clear();
+  runtimeUnsupportedModels.clear();
+}
+
+function markModelUnsupported(email, modelId, ttlMs = RUNTIME_UNSUPPORTED_TTL_MS) {
+  if (!email || !modelId) return;
+  const key = `${email.toLowerCase().trim()}::${String(modelId).toLowerCase().trim()}`;
+  runtimeUnsupportedModels.set(key, Date.now() + ttlMs);
+}
+
+function isModelRuntimeUnsupported(email, modelId) {
+  if (!email || !modelId) return false;
+  const key = `${email.toLowerCase().trim()}::${String(modelId).toLowerCase().trim()}`;
+  const exp = runtimeUnsupportedModels.get(key);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    runtimeUnsupportedModels.delete(key);
+    return false;
+  }
+  return true;
 }
 
 function markAccountExhausted(email, isBurst = false) {
@@ -441,9 +462,20 @@ function getAccountEnabledModels(accRow) {
 
 function accountSupportsModel(accRow, modelId) {
   if (!modelId || !accRow) return true;
+  if (accRow.email && isModelRuntimeUnsupported(accRow.email, modelId)) {
+    return false;
+  }
+
   const { enabled, disabled, hasScan } = getAccountEnabledModels(accRow);
   const m = String(modelId).toLowerCase();
-  const isUltraFamily = /(neon|carbon|claude-opus-5-5|claude-sonnet-5-5|claude-opus-4|claude-sonnet-4)/.test(m);
+  const isUltraFamily = /(neon|carbon|orchestrator|worker|claude-opus-5-5|claude-sonnet-5-5|claude-opus-4|claude-sonnet-4)/.test(m);
+  const tier = String(accRow.account_tier || '').toLowerCase();
+
+  // Ultra accounts have full entitlement unless explicitly disabled by scan or cached as runtime 404/403
+  if (tier === 'ultra') {
+    if (disabled.has(modelId)) return false;
+    return true;
+  }
 
   if (hasScan) {
     if (enabled.has(modelId)) return true;
@@ -456,8 +488,6 @@ function accountSupportsModel(accRow, modelId) {
     return enabled.size > 0 ? !disabled.has(modelId) : true;
   }
 
-  const tier = accRow.account_tier || 'free';
-  if (tier === 'ultra') return true;
   if (isUltraFamily) return false;
   return true;
 }
@@ -1158,6 +1188,9 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
         if (retryCount < maxRetries) {
           // Case A: Entitlement error (404 / non-quota 403) -> DO NOT cooldown healthy Pro/Free account!
           if (isEntitlementError && traceCtx) {
+            if (traceCtx.actualEmail && traceCtx.actualModel) {
+              markModelUnsupported(traceCtx.actualEmail, traceCtx.actualModel);
+            }
             // Try another capable account first (strict capability)
             let nextCandidate = await getActiveStandbyAccount(Array.from(triedEmails), traceCtx.requestedModel, 'strict');
             if (!nextCandidate && traceCtx.failoverPolicy === 'smart_downgrade' && !traceCtx.isDowngraded) {
@@ -1515,6 +1548,8 @@ module.exports = {
   isAccountUnavailable,
   markAccountExhausted,
   clearAccountExhausted,
+  markModelUnsupported,
+  isModelRuntimeUnsupported,
   restoreAccountPriorityIfDemoted,
   getActiveStandbyAccount,
   getRecentMitmLogs,

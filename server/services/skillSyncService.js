@@ -1,52 +1,86 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 
-// Standard Directories per Agent Platform
-const TARGET_PATHS = {
-  antigravity: path.join(os.homedir(), '.gemini', 'config', 'skills'),
-  codex: path.join(os.homedir(), '.codex', 'skills'),
-  claude: path.join(os.homedir(), '.claude', 'skills')
-};
+const CORE_SKILL_IDS = ['todo', 'fix', 'planning', 'ask'];
+const RESERVED_SKILL_IDS = new Set(['.system', '_shared', 'common', '.disabled', '.git', 'node_modules']);
 
+function getHomeDir() {
+  return process.env.AI_ROUTER_HOME_DIR || os.homedir();
+}
+
+function getTargetPaths() {
+  const home = getHomeDir();
+  return {
+    antigravity: path.join(home, '.gemini', 'config', 'skills'),
+    codex: path.join(home, '.codex', 'skills'),
+    claude: path.join(home, '.claude', 'skills')
+  };
+}
+
+function getAgentRolesPath() {
+  return path.join(getHomeDir(), '.gemini', 'antigravity', 'combos.json');
+}
+
+function getDisabledSkillsDir() {
+  return path.join(getHomeDir(), '.gemini', 'ai-router', 'disabled-skills');
+}
+
+function getRegistryPath() {
+  return path.join(getHomeDir(), '.gemini', 'ai-router', 'skills-registry.json');
+}
+
+function getAgentTargetsMeta() {
+  const home = getHomeDir();
+  const paths = getTargetPaths();
+  return {
+    antigravity: {
+      id: 'antigravity',
+      name: 'Google Antigravity / Gemini',
+      shortName: 'Antigravity',
+      description: 'Đồng bộ Global Skills vào thư mục cấu hình chuẩn ~/.gemini/config/skills/',
+      path: paths.antigravity,
+      displayPath: '~/.gemini/config/skills/',
+      icon: 'antigravity',
+      checkDirs: [
+        path.join(home, '.gemini'),
+        path.join(home, '.antigravity')
+      ]
+    },
+    codex: {
+      id: 'codex',
+      name: 'OpenAI Codex / ChatGPT',
+      shortName: 'ChatGPT / Codex',
+      description: 'Đồng bộ Global Skills vào ~/.codex/skills/ và cập nhật ~/.codex/AGENTS_RULES.md',
+      path: paths.codex,
+      displayPath: '~/.codex/skills/',
+      icon: 'codex',
+      checkDirs: [
+        path.join(home, '.codex'),
+        path.join(home, '.openai')
+      ]
+    },
+    claude: {
+      id: 'claude',
+      name: 'Anthropic Claude Code',
+      shortName: 'Claude Code',
+      description: 'Đồng bộ Global Skills vào ~/.claude/skills/',
+      path: paths.claude,
+      displayPath: '~/.claude/skills/',
+      icon: 'claude',
+      checkDirs: [
+        path.join(home, '.claude')
+      ]
+    }
+  };
+}
+
+// Backward-compatible static constants
+const TARGET_PATHS = getTargetPaths();
 const GLOBAL_SKILLS_DIR = TARGET_PATHS.antigravity;
-const AGENT_ROLES_PATH = path.join(os.homedir(), '.gemini', 'antigravity', 'combos.json');
-
-// Metadata & App Detection
-const AGENT_TARGETS_META = {
-  antigravity: {
-    id: 'antigravity',
-    name: 'Google Antigravity / Gemini',
-    description: 'Đồng bộ 4 Slash Commands (/todo, /fix, /planning, /ask) vào thư mục cấu hình chuẩn ~/.gemini/config/skills/',
-    path: TARGET_PATHS.antigravity,
-    icon: 'antigravity',
-    checkDirs: [
-      path.join(os.homedir(), '.gemini'),
-      path.join(os.homedir(), '.antigravity')
-    ]
-  },
-  codex: {
-    id: 'codex',
-    name: 'OpenAI Codex / ChatGPT',
-    description: 'Đồng bộ 4 Slash Commands vào ~/.codex/skills/ và xuất file quy tắc ~/.codex/AGENTS_RULES.md',
-    path: TARGET_PATHS.codex,
-    icon: 'codex',
-    checkDirs: [
-      path.join(os.homedir(), '.codex'),
-      path.join(os.homedir(), '.openai')
-    ]
-  },
-  claude: {
-    id: 'claude',
-    name: 'Anthropic Claude Code',
-    description: 'Đồng bộ 4 Slash Commands vào ~/.claude/skills/',
-    path: TARGET_PATHS.claude,
-    icon: 'claude',
-    checkDirs: [
-      path.join(os.homedir(), '.claude')
-    ]
-  }
-};
+const AGENT_ROLES_PATH = getAgentRolesPath();
+const AGENT_TARGETS_META = getAgentTargetsMeta();
 
 function getDefaultRolesAndPolicy() {
   return {
@@ -116,8 +150,9 @@ function getDefaultRolesAndPolicy() {
 
 function loadRoles() {
   try {
-    if (fs.existsSync(AGENT_ROLES_PATH)) {
-      const data = JSON.parse(fs.readFileSync(AGENT_ROLES_PATH, 'utf8'));
+    const rolesPath = getAgentRolesPath();
+    if (fs.existsSync(rolesPath)) {
+      const data = JSON.parse(fs.readFileSync(rolesPath, 'utf8'));
       const defaults = getDefaultRolesAndPolicy();
       return {
         ...defaults,
@@ -304,6 +339,254 @@ Mọi phản hồi từ \`/ask\` phải ngắn gọn, sắc bén, thẳng thắn
   };
 }
 
+function createSkillError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function assertValidSkillId(skillId) {
+  const clean = String(skillId || '').trim();
+  if (!clean || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(clean) || RESERVED_SKILL_IDS.has(clean)) {
+    throw createSkillError(400, `Tên/ID skill không hợp lệ: "${skillId}"`);
+  }
+  return clean;
+}
+
+function resolveSkillDir(baseDir, skillId) {
+  const cleanId = assertValidSkillId(skillId);
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, cleanId);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    throw createSkillError(400, 'Đường dẫn skill không hợp lệ');
+  }
+  return resolvedTarget;
+}
+
+function hashContent(content) {
+  return crypto
+    .createHash('sha256')
+    .update(String(content || '').replace(/\r\n/g, '\n').trim())
+    .digest('hex');
+}
+
+function stripYamlQuotes(val) {
+  const s = String(val || '').trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s.slice(1, -1).replace(/\\"/g, '"');
+    }
+  }
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
+function parseSkillMarkdown(rawContent, fallbackId = '') {
+  const normalized = String(rawContent || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  let frontmatterBlock = '';
+  let body = normalized;
+
+  if (normalized.startsWith('---\n')) {
+    const endIdx = normalized.indexOf('\n---', 4);
+    if (endIdx !== -1) {
+      frontmatterBlock = normalized.slice(4, endIdx);
+      const afterClose = normalized.slice(endIdx + 4);
+      body = afterClose.replace(/^\n+/, '');
+    }
+  }
+
+  let name = '';
+  let description = '';
+  let version = '';
+
+  if (frontmatterBlock) {
+    const lines = frontmatterBlock.split('\n');
+    let inMetadata = false;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+
+      if (/^metadata:\s*$/.test(line)) {
+        inMetadata = true;
+        continue;
+      }
+      if (/^[a-zA-Z0-9_-]+:/.test(line)) {
+        inMetadata = false;
+      }
+
+      if (inMetadata) {
+        const verMatch = line.match(/^\s{2,}version:\s*(.+)$/);
+        if (verMatch && !version) {
+          version = stripYamlQuotes(verMatch[1]);
+        }
+        continue;
+      }
+
+      const keyMatch = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+      if (!keyMatch) continue;
+      const key = keyMatch[1];
+      const rawVal = keyMatch[2].trim();
+
+      if (key === 'name' && rawVal) {
+        name = stripYamlQuotes(rawVal);
+      } else if (key === 'version' && rawVal) {
+        version = stripYamlQuotes(rawVal);
+      } else if (key === 'description') {
+        if (rawVal === '>-' || rawVal === '>' || rawVal === '|-' || rawVal === '|') {
+          const collected = [];
+          let j = i + 1;
+          while (j < lines.length && (/^\s+/.test(lines[j]) || lines[j].trim() === '')) {
+            collected.push(lines[j].trim());
+            j++;
+          }
+          description = collected.filter(Boolean).join(rawVal.startsWith('>') ? ' ' : '\n').trim();
+          i = j - 1;
+        } else {
+          description = stripYamlQuotes(rawVal);
+        }
+      }
+    }
+  }
+
+  if (!description) {
+    const bodyLines = body.split('\n').map(l => l.trim());
+    const firstPara = bodyLines.find(l => l && !l.startsWith('#') && !l.startsWith('---') && !l.startsWith('```'));
+    if (firstPara) {
+      description = firstPara.replace(/\*\*/g, '').slice(0, 240);
+    }
+  }
+
+  return {
+    name: name || fallbackId,
+    description: description || '',
+    version: version || '',
+    frontmatter: frontmatterBlock,
+    body,
+    raw: normalized
+  };
+}
+
+function buildSkillMarkdown({ id, name, description, version, body, rawContent }) {
+  const cleanId = assertValidSkillId(id);
+  const cleanName = String(name || cleanId).trim() || cleanId;
+  const cleanDesc = String(description || '').trim();
+  const cleanVer = String(version || '').trim();
+
+  if (typeof rawContent === 'string' && rawContent.trim()) {
+    const normalized = rawContent.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (normalized.startsWith('---\n')) {
+      const endIdx = normalized.indexOf('\n---', 4);
+      if (endIdx !== -1) {
+        let fm = normalized.slice(4, endIdx);
+        const restBody = normalized.slice(endIdx + 4).replace(/^\n*/, '');
+
+        if (/^name:\s*.*$/m.test(fm)) {
+          fm = fm.replace(/^name:\s*.*$/m, `name: ${cleanName}`);
+        } else {
+          fm = `name: ${cleanName}\n` + fm;
+        }
+
+        if (cleanDesc) {
+          const descLine = `description: ${JSON.stringify(cleanDesc)}`;
+          if (/^description:\s*(?:>-|>|\|-|\|)\s*\n(?:[ \t]+.*\n?|\s*\n?)*/m.test(fm)) {
+            fm = fm.replace(/^description:\s*(?:>-|>|\|-|\|)\s*\n(?:[ \t]+.*\n?|\s*\n?)*/m, `${descLine}\n`);
+          } else if (/^description:\s*.*$/m.test(fm)) {
+            fm = fm.replace(/^description:\s*.*$/m, descLine);
+          } else {
+            fm = fm + `\n${descLine}`;
+          }
+        }
+
+        if (cleanVer) {
+          if (/^metadata:\s*\n(?:[ \t]+.*\n?)*/m.test(fm)) {
+            if (/^[ \t]+version:\s*.*$/m.test(fm)) {
+              fm = fm.replace(/^[ \t]+version:\s*.*$/m, `  version: ${JSON.stringify(cleanVer)}`);
+            } else {
+              fm = fm.replace(/^metadata:\s*$/m, `metadata:\n  version: ${JSON.stringify(cleanVer)}`);
+            }
+          } else if (/^version:\s*.*$/m.test(fm)) {
+            fm = fm.replace(/^version:\s*.*$/m, `version: ${JSON.stringify(cleanVer)}`);
+          } else {
+            fm = fm + `\nmetadata:\n  version: ${JSON.stringify(cleanVer)}`;
+          }
+        }
+
+        const effectiveBody = typeof body === 'string' ? body.replace(/\r\n/g, '\n').trimStart() : restBody;
+        return `---\n${fm.trim()}\n---\n\n${effectiveBody}`;
+      }
+    }
+    return `---\nname: ${cleanName}\ndescription: ${JSON.stringify(cleanDesc)}\nuser-invocable: true\n${cleanVer ? `metadata:\n  version: ${JSON.stringify(cleanVer)}\n` : ''}---\n\n${normalized.trimStart()}`;
+  }
+
+  const cleanBody = String(body || `# ${cleanName}\n\n${cleanDesc || 'Custom global skill.'}\n`).replace(/\r\n/g, '\n').trimStart();
+  const verBlock = cleanVer ? `metadata:\n  version: ${JSON.stringify(cleanVer)}\n` : '';
+  return `---\nname: ${cleanName}\ndescription: ${JSON.stringify(cleanDesc)}\nuser-invocable: true\n${verBlock}---\n\n${cleanBody}`;
+}
+
+function loadRegistry() {
+  const regPath = getRegistryPath();
+  try {
+    if (fs.existsSync(regPath)) {
+      const data = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+      return {
+        disabled: data && typeof data.disabled === 'object' ? data.disabled : {}
+      };
+    }
+  } catch {}
+  return { disabled: {} };
+}
+
+function saveRegistry(registry) {
+  const regPath = getRegistryPath();
+  fs.mkdirSync(path.dirname(regPath), { recursive: true });
+  fs.writeFileSync(regPath, JSON.stringify({ disabled: registry.disabled || {} }, null, 2), 'utf8');
+}
+
+function isSkillDirectory(dirPath, entry) {
+  try {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) return fs.existsSync(path.join(full, 'SKILL.md'));
+    if (entry.isSymbolicLink()) {
+      return fs.statSync(full).isDirectory() && fs.existsSync(path.join(full, 'SKILL.md'));
+    }
+  } catch {}
+  return false;
+}
+
+function syncCodexAgentsRules() {
+  const paths = getTargetPaths();
+  const codexRulesPath = path.join(getHomeDir(), '.codex', 'AGENTS_RULES.md');
+  const codexSkillsDir = paths.codex;
+  if (!fs.existsSync(codexSkillsDir)) return;
+
+  const sections = [];
+  const titles = {
+    todo: '## 1. /todo (Feature Pipeline)',
+    fix: '## 2. /fix (Bug Fixing Loop)',
+    planning: '## 3. /planning (Deep Architecture)',
+    ask: '## 4. /ask (Multi-Perspective Technical Consultation)'
+  };
+
+  for (const id of CORE_SKILL_IDS) {
+    const skillFile = path.join(codexSkillsDir, id, 'SKILL.md');
+    if (fs.existsSync(skillFile)) {
+      sections.push(`${titles[id]}\n${fs.readFileSync(skillFile, 'utf8')}`);
+    }
+  }
+
+  if (sections.length > 0) {
+    fs.mkdirSync(path.dirname(codexRulesPath), { recursive: true });
+    const content = `# BRAKTHROONAM ROUTER AGENT COMMAND RULES (/todo, /fix, /planning, /ask)\n\n${sections.join('\n\n')}\n`;
+    fs.writeFileSync(codexRulesPath, content, 'utf8');
+  } else if (fs.existsSync(codexRulesPath)) {
+    fs.rmSync(codexRulesPath, { force: true });
+  }
+}
+
 function writeSkillsToDirectory(baseDir, templates) {
   fs.mkdirSync(baseDir, { recursive: true });
   for (const [skillName, content] of Object.entries(templates)) {
@@ -313,26 +596,32 @@ function writeSkillsToDirectory(baseDir, templates) {
   }
 }
 
-// Synchronize skills to a specific platform target on-demand
+// Synchronize core router skills to a specific platform target on-demand
 function syncSkills(target = 'antigravity', rolesInput = null) {
   const templates = generateSkillsTemplates(rolesInput);
+  const targetsMeta = getAgentTargetsMeta();
+  const registry = loadRegistry();
+  let registryChanged = false;
   const results = {};
 
   const syncTarget = (key) => {
-    const meta = AGENT_TARGETS_META[key];
+    const meta = targetsMeta[key];
     if (!meta) return null;
     writeSkillsToDirectory(meta.path, templates);
 
-    // If codex, also export consolidated rules file for ChatGPT / Codex system instructions
+    for (const id of CORE_SKILL_IDS) {
+      if (registry.disabled[id]) {
+        delete registry.disabled[id];
+        registryChanged = true;
+      }
+      const backupDir = path.join(getDisabledSkillsDir(), id);
+      if (fs.existsSync(backupDir)) {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      }
+    }
+
     if (key === 'codex') {
-      const codexRulesDir = path.join(os.homedir(), '.codex');
-      fs.mkdirSync(codexRulesDir, { recursive: true });
-      const combinedRules = `# BRAKTHROONAM ROUTER AGENT COMMAND RULES (/todo, /fix, /planning, /ask)\n\n` +
-        `## 1. /todo (Feature Pipeline)\n${templates.todo}\n\n` +
-        `## 2. /fix (Bug Fixing Loop)\n${templates.fix}\n\n` +
-        `## 3. /planning (Deep Architecture)\n${templates.planning}\n\n` +
-        `## 4. /ask (Multi-Perspective Technical Consultation)\n${templates.ask}\n`;
-      fs.writeFileSync(path.join(codexRulesDir, 'AGENTS_RULES.md'), combinedRules, 'utf8');
+      syncCodexAgentsRules();
     }
 
     return {
@@ -345,14 +634,17 @@ function syncSkills(target = 'antigravity', rolesInput = null) {
   };
 
   if (target === 'all') {
-    for (const key of Object.keys(AGENT_TARGETS_META)) {
+    for (const key of Object.keys(targetsMeta)) {
       results[key] = syncTarget(key);
     }
-  } else if (AGENT_TARGETS_META[target]) {
+  } else if (targetsMeta[target]) {
     results[target] = syncTarget(target);
   } else {
-    // Default to antigravity
     results.antigravity = syncTarget('antigravity');
+  }
+
+  if (registryChanged) {
+    saveRegistry(registry);
   }
 
   return {
@@ -368,31 +660,691 @@ function syncAllGlobalSkills(rolesInput = null) {
 
 // Get comprehensive status of all agent targets
 function getGlobalSkillsStatus() {
+  const targetsMeta = getAgentTargetsMeta();
   const targets = {};
-  for (const [key, meta] of Object.entries(AGENT_TARGETS_META)) {
+  for (const [key, meta] of Object.entries(targetsMeta)) {
     const isDetected = meta.checkDirs.some(d => fs.existsSync(d));
+    let installedSkillsCount = 0;
+    if (fs.existsSync(meta.path)) {
+      try {
+        const entries = fs.readdirSync(meta.path, { withFileTypes: true });
+        for (const entry of entries) {
+          if (entry.name.startsWith('.') || entry.name.startsWith('_') || RESERVED_SKILL_IDS.has(entry.name)) continue;
+          if (isSkillDirectory(meta.path, entry)) installedSkillsCount++;
+        }
+      } catch {}
+    }
     const skillSample = path.join(meta.path, 'todo', 'SKILL.md');
-    const isInstalled = fs.existsSync(skillSample);
-    
+    const isCoreInstalled = fs.existsSync(skillSample);
+
     targets[key] = {
       id: key,
       name: meta.name,
+      shortName: meta.shortName,
       description: meta.description,
       path: meta.path,
+      displayPath: meta.displayPath,
       icon: meta.icon,
       detected: isDetected,
-      installed: isInstalled,
-      skills: ['todo', 'fix', 'planning', 'ask'],
-      lastSync: isInstalled ? fs.statSync(skillSample).mtimeMs : null
+      installed: isCoreInstalled,
+      installedCount: installedSkillsCount,
+      skills: CORE_SKILL_IDS,
+      lastSync: isCoreInstalled ? fs.statSync(skillSample).mtimeMs : null
     };
   }
 
   return {
     targets,
     legacy: {
-      globalSkillsDir: GLOBAL_SKILLS_DIR,
+      globalSkillsDir: targetsMeta.antigravity.path,
       isInstalled: targets.antigravity.installed
     }
+  };
+}
+
+function listAllGlobalSkills() {
+  const targetsMeta = getAgentTargetsMeta();
+  const targetKeys = Object.keys(targetsMeta);
+  const disabledDir = getDisabledSkillsDir();
+  const registry = loadRegistry();
+  const coreTemplates = generateSkillsTemplates(loadRoles());
+  const coreHashes = {};
+  for (const coreId of CORE_SKILL_IDS) {
+    coreHashes[coreId] = hashContent(coreTemplates[coreId]);
+  }
+
+  const skillsMap = new Map();
+
+  const ensureRecord = (id) => {
+    if (!skillsMap.has(id)) {
+      skillsMap.set(id, {
+        id,
+        name: id,
+        description: '',
+        version: '',
+        isCore: CORE_SKILL_IDS.includes(id),
+        status: 'active',
+        installedTargets: Object.fromEntries(targetKeys.map(k => [k, false])),
+        targetVersions: {},
+        targetHashes: {},
+        hasUpdate: false,
+        hasDrift: false,
+        updatedAt: 0,
+        _sourcePriority: 99
+      });
+    }
+    return skillsMap.get(id);
+  };
+
+  // Scan active app directories (priority order: antigravity -> claude -> codex)
+  targetKeys.forEach((targetKey, priorityIdx) => {
+    const dirPath = targetsMeta[targetKey].path;
+    if (!fs.existsSync(dirPath)) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name.startsWith('_') || RESERVED_SKILL_IDS.has(entry.name)) continue;
+      if (!isSkillDirectory(dirPath, entry)) continue;
+
+      const id = entry.name;
+      const skillFile = path.join(dirPath, id, 'SKILL.md');
+      try {
+        const raw = fs.readFileSync(skillFile, 'utf8');
+        const stat = fs.statSync(skillFile);
+        const parsed = parseSkillMarkdown(raw, id);
+        const rec = ensureRecord(id);
+
+        rec.installedTargets[targetKey] = true;
+        rec.targetVersions[targetKey] = parsed.version || null;
+        rec.targetHashes[targetKey] = hashContent(raw);
+        if (stat.mtimeMs > rec.updatedAt) rec.updatedAt = stat.mtimeMs;
+
+        if (priorityIdx < rec._sourcePriority) {
+          rec.name = parsed.name || id;
+          rec.description = parsed.description || '';
+          rec.version = parsed.version || '';
+          rec._sourcePriority = priorityIdx;
+        }
+      } catch {}
+    }
+  });
+
+  // Scan disabled archive directory
+  if (fs.existsSync(disabledDir)) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(disabledDir, { withFileTypes: true });
+    } catch {}
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || RESERVED_SKILL_IDS.has(entry.name)) continue;
+      if (!isSkillDirectory(disabledDir, entry)) continue;
+
+      const id = entry.name;
+      const skillFile = path.join(disabledDir, id, 'SKILL.md');
+      try {
+        const raw = fs.readFileSync(skillFile, 'utf8');
+        const stat = fs.statSync(skillFile);
+        const parsed = parseSkillMarkdown(raw, id);
+        const rec = ensureRecord(id);
+        const hasAnyActive = targetKeys.some(k => rec.installedTargets[k]);
+        if (!hasAnyActive) {
+          rec.status = 'disabled';
+          rec.name = parsed.name || id;
+          rec.description = parsed.description || '';
+          rec.version = parsed.version || '';
+          rec.previouslyInstalledTargets = registry.disabled[id]?.previouslyInstalledTargets || ['antigravity'];
+        }
+        if (stat.mtimeMs > rec.updatedAt) rec.updatedAt = stat.mtimeMs;
+      } catch {}
+    }
+  }
+
+  const skills = Array.from(skillsMap.values()).map((rec) => {
+    const activeHashes = targetKeys
+      .filter(k => rec.installedTargets[k])
+      .map(k => rec.targetHashes[k])
+      .filter(Boolean);
+
+    const uniqueActiveHashes = new Set(activeHashes);
+    const hasDrift = uniqueActiveHashes.size > 1;
+    let hasUpdate = false;
+    if (rec.isCore && rec.status === 'active') {
+      hasUpdate = activeHashes.some(h => h !== coreHashes[rec.id]);
+    }
+
+    const installedCount = targetKeys.filter(k => rec.installedTargets[k]).length;
+    return {
+      id: rec.id,
+      name: rec.name,
+      description: rec.description,
+      version: rec.version,
+      isCore: rec.isCore,
+      status: rec.status,
+      installedTargets: rec.installedTargets,
+      installedCount,
+      targetVersions: rec.targetVersions,
+      previouslyInstalledTargets: rec.previouslyInstalledTargets || [],
+      hasUpdate,
+      hasDrift,
+      updatedAt: rec.updatedAt || null
+    };
+  });
+
+  skills.sort((a, b) => {
+    if (a.isCore !== b.isCore) return a.isCore ? -1 : 1;
+    if (a.isCore && b.isCore) {
+      return CORE_SKILL_IDS.indexOf(a.id) - CORE_SKILL_IDS.indexOf(b.id);
+    }
+    return a.id.localeCompare(b.id);
+  });
+
+  const statusPayload = getGlobalSkillsStatus();
+  const summary = {
+    total: skills.length,
+    active: skills.filter(s => s.status === 'active').length,
+    disabled: skills.filter(s => s.status === 'disabled').length,
+    coreCount: skills.filter(s => s.isCore).length,
+    customCount: skills.filter(s => !s.isCore).length,
+    needsUpgradeCount: skills.filter(s => s.hasUpdate || s.hasDrift).length,
+    syncedByTarget: {
+      antigravity: skills.filter(s => s.installedTargets.antigravity).length,
+      codex: skills.filter(s => s.installedTargets.codex).length,
+      claude: skills.filter(s => s.installedTargets.claude).length
+    }
+  };
+
+  return {
+    summary,
+    targets: statusPayload.targets,
+    skills
+  };
+}
+
+function locateSkillSource(skillId) {
+  const cleanId = assertValidSkillId(skillId);
+  const paths = getTargetPaths();
+  const order = ['antigravity', 'claude', 'codex'];
+  for (const key of order) {
+    const dir = resolveSkillDir(paths[key], cleanId);
+    const md = path.join(dir, 'SKILL.md');
+    if (fs.existsSync(md)) {
+      return { sourceType: 'active', target: key, dir, skillFile: md };
+    }
+  }
+  const disabledDir = resolveSkillDir(getDisabledSkillsDir(), cleanId);
+  const disabledMd = path.join(disabledDir, 'SKILL.md');
+  if (fs.existsSync(disabledMd)) {
+    return { sourceType: 'disabled', target: null, dir: disabledDir, skillFile: disabledMd };
+  }
+  return null;
+}
+
+function getSkillDetail(skillId) {
+  const cleanId = assertValidSkillId(skillId);
+  const listResult = listAllGlobalSkills();
+  const item = listResult.skills.find(s => s.id === cleanId);
+  const src = locateSkillSource(cleanId);
+  if (!item || !src) {
+    throw createSkillError(404, `Không tìm thấy skill "${cleanId}"`);
+  }
+
+  const raw = fs.readFileSync(src.skillFile, 'utf8');
+  const parsed = parseSkillMarkdown(raw, cleanId);
+  const coreTemplates = item.isCore ? generateSkillsTemplates(loadRoles()) : null;
+
+  return {
+    ...item,
+    body: parsed.body,
+    content: parsed.raw,
+    sourceLocation: src.skillFile,
+    latestCoreTemplate: coreTemplates ? coreTemplates[cleanId] : null
+  };
+}
+
+function createGlobalSkill({ id, name, description = '', version = '1.0.0', content, body, targets = ['antigravity'] }) {
+  const cleanId = assertValidSkillId(id);
+  const existing = locateSkillSource(cleanId);
+  if (existing) {
+    throw createSkillError(409, `Skill "${cleanId}" đã tồn tại trong hệ thống`);
+  }
+
+  const paths = getTargetPaths();
+  const selectedTargets = Array.isArray(targets) && targets.length > 0
+    ? targets.filter(t => Boolean(paths[t]))
+    : ['antigravity'];
+
+  if (selectedTargets.length === 0) {
+    throw createSkillError(400, 'Phải chọn ít nhất một ứng dụng hợp lệ để cài đặt skill');
+  }
+
+  const markdown = buildSkillMarkdown({
+    id: cleanId,
+    name: name || cleanId,
+    description,
+    version,
+    body,
+    rawContent: content
+  });
+
+  for (const targetKey of selectedTargets) {
+    const destDir = resolveSkillDir(paths[targetKey], cleanId);
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.writeFileSync(path.join(destDir, 'SKILL.md'), markdown, 'utf8');
+  }
+
+  if (selectedTargets.includes('codex') && CORE_SKILL_IDS.includes(cleanId)) {
+    syncCodexAgentsRules();
+  }
+
+  return getSkillDetail(cleanId);
+}
+
+function updateOrUpgradeGlobalSkill(skillId, { name, description, version, content, body, syncToInstalledApps = true }) {
+  const cleanId = assertValidSkillId(skillId);
+  const src = locateSkillSource(cleanId);
+  if (!src) {
+    throw createSkillError(404, `Không tìm thấy skill "${cleanId}"`);
+  }
+
+  const existingRaw = fs.readFileSync(src.skillFile, 'utf8');
+  const existingParsed = parseSkillMarkdown(existingRaw, cleanId);
+
+  const markdown = buildSkillMarkdown({
+    id: cleanId,
+    name: name !== undefined ? name : existingParsed.name,
+    description: description !== undefined ? description : existingParsed.description,
+    version: version !== undefined ? version : existingParsed.version,
+    body,
+    rawContent: content !== undefined ? content : existingRaw
+  });
+
+  const paths = getTargetPaths();
+  let updatedCount = 0;
+
+  if (src.sourceType === 'disabled') {
+    fs.writeFileSync(src.skillFile, markdown, 'utf8');
+    updatedCount = 1;
+  } else {
+    const installedTargets = Object.keys(paths).filter((k) => {
+      const targetFile = path.join(resolveSkillDir(paths[k], cleanId), 'SKILL.md');
+      return fs.existsSync(targetFile);
+    });
+
+    const targetsToWrite = syncToInstalledApps
+      ? installedTargets
+      : [src.target || installedTargets[0] || 'antigravity'];
+
+    for (const key of targetsToWrite) {
+      const destDir = resolveSkillDir(paths[key], cleanId);
+      fs.mkdirSync(destDir, { recursive: true });
+      fs.writeFileSync(path.join(destDir, 'SKILL.md'), markdown, 'utf8');
+      updatedCount++;
+    }
+  }
+
+  if (CORE_SKILL_IDS.includes(cleanId)) {
+    syncCodexAgentsRules();
+  }
+
+  return {
+    success: true,
+    updatedTargets: updatedCount,
+    skill: getSkillDetail(cleanId)
+  };
+}
+
+function upgradeCoreOrSyncSkill(skillId) {
+  const cleanId = assertValidSkillId(skillId);
+  const paths = getTargetPaths();
+  const isCore = CORE_SKILL_IDS.includes(cleanId);
+
+  if (isCore) {
+    const templates = generateSkillsTemplates(loadRoles());
+    const latestContent = templates[cleanId];
+    const installedTargets = Object.keys(paths).filter(k => fs.existsSync(path.join(resolveSkillDir(paths[k], cleanId), 'SKILL.md')));
+
+    if (installedTargets.length > 0) {
+      for (const key of installedTargets) {
+        const destDir = resolveSkillDir(paths[key], cleanId);
+        fs.mkdirSync(destDir, { recursive: true });
+        fs.writeFileSync(path.join(destDir, 'SKILL.md'), latestContent, 'utf8');
+      }
+      if (installedTargets.includes('codex')) syncCodexAgentsRules();
+    } else {
+      const disabledDir = resolveSkillDir(getDisabledSkillsDir(), cleanId);
+      if (fs.existsSync(disabledDir)) {
+        fs.writeFileSync(path.join(disabledDir, 'SKILL.md'), latestContent, 'utf8');
+      } else {
+        const destDir = resolveSkillDir(paths.antigravity, cleanId);
+        fs.mkdirSync(destDir, { recursive: true });
+        fs.writeFileSync(path.join(destDir, 'SKILL.md'), latestContent, 'utf8');
+      }
+    }
+
+    return {
+      success: true,
+      message: `Đã nâng cấp skill lõi "/${cleanId}" theo cấu hình Router mới nhất!`,
+      skill: getSkillDetail(cleanId)
+    };
+  }
+
+  // Non-core skill: pick newest copy among installed targets and sync to all installed targets
+  let newest = null;
+  const installedTargets = [];
+  for (const key of Object.keys(paths)) {
+    const dir = resolveSkillDir(paths[key], cleanId);
+    const md = path.join(dir, 'SKILL.md');
+    if (fs.existsSync(md)) {
+      installedTargets.push(key);
+      const mtimeMs = fs.statSync(md).mtimeMs;
+      if (!newest || mtimeMs > newest.mtimeMs) {
+        newest = { key, dir, mtimeMs };
+      }
+    }
+  }
+
+  if (!newest) {
+    throw createSkillError(400, `Skill "${cleanId}" hiện đang tắt hoặc chưa được cài ở ứng dụng nào.`);
+  }
+
+  for (const key of installedTargets) {
+    if (key === newest.key) continue;
+    const destDir = resolveSkillDir(paths[key], cleanId);
+    fs.cpSync(newest.dir, destDir, { recursive: true, force: true });
+  }
+
+  return {
+    success: true,
+    message: `Đã đồng bộ phiên bản mới nhất của "${cleanId}" từ ${newest.key} sang toàn bộ app đang cài.`,
+    skill: getSkillDetail(cleanId)
+  };
+}
+
+function toggleGlobalSkill(skillId, enabled) {
+  const cleanId = assertValidSkillId(skillId);
+  const paths = getTargetPaths();
+  const disabledRoot = getDisabledSkillsDir();
+  const disabledDir = resolveSkillDir(disabledRoot, cleanId);
+  const registry = loadRegistry();
+
+  const installedTargets = Object.keys(paths).filter(k => fs.existsSync(path.join(resolveSkillDir(paths[k], cleanId), 'SKILL.md')));
+  const currentlyEnabled = installedTargets.length > 0;
+  const nextEnabled = enabled !== undefined ? Boolean(enabled) : !currentlyEnabled;
+
+  if (!nextEnabled) {
+    if (!currentlyEnabled && fs.existsSync(path.join(disabledDir, 'SKILL.md'))) {
+      return { success: true, status: 'disabled', skill: getSkillDetail(cleanId) };
+    }
+    const src = locateSkillSource(cleanId);
+    if (!src) {
+      throw createSkillError(404, `Không tìm thấy skill "${cleanId}"`);
+    }
+    fs.mkdirSync(disabledRoot, { recursive: true });
+    if (src.dir !== disabledDir) {
+      fs.cpSync(src.dir, disabledDir, { recursive: true, force: true });
+    }
+    registry.disabled[cleanId] = {
+      disabledAt: new Date().toISOString(),
+      previouslyInstalledTargets: installedTargets.length > 0 ? installedTargets : ['antigravity']
+    };
+    saveRegistry(registry);
+
+    for (const key of installedTargets) {
+      fs.rmSync(resolveSkillDir(paths[key], cleanId), { recursive: true, force: true });
+    }
+    if (CORE_SKILL_IDS.includes(cleanId) && installedTargets.includes('codex')) {
+      syncCodexAgentsRules();
+    }
+    return {
+      success: true,
+      status: 'disabled',
+      message: `Đã tắt skill "${cleanId}" (bản gốc vẫn được lưu an toàn để bật lại sau).`,
+      skill: getSkillDetail(cleanId)
+    };
+  }
+
+  // Enable / restore
+  if (currentlyEnabled) {
+    if (registry.disabled[cleanId]) {
+      delete registry.disabled[cleanId];
+      saveRegistry(registry);
+    }
+    if (fs.existsSync(disabledDir)) {
+      fs.rmSync(disabledDir, { recursive: true, force: true });
+    }
+    return { success: true, status: 'active', skill: getSkillDetail(cleanId) };
+  }
+
+  if (!fs.existsSync(path.join(disabledDir, 'SKILL.md'))) {
+    throw createSkillError(404, `Không tìm thấy bản lưu của skill "${cleanId}" để bật lại`);
+  }
+
+  const prevTargets = registry.disabled[cleanId]?.previouslyInstalledTargets;
+  const restoreTargets = Array.isArray(prevTargets) && prevTargets.length > 0
+    ? prevTargets.filter(t => Boolean(paths[t]))
+    : ['antigravity'];
+
+  for (const key of restoreTargets) {
+    const destDir = resolveSkillDir(paths[key], cleanId);
+    fs.cpSync(disabledDir, destDir, { recursive: true, force: true });
+  }
+
+  fs.rmSync(disabledDir, { recursive: true, force: true });
+  if (registry.disabled[cleanId]) {
+    delete registry.disabled[cleanId];
+    saveRegistry(registry);
+  }
+
+  if (CORE_SKILL_IDS.includes(cleanId) && restoreTargets.includes('codex')) {
+    syncCodexAgentsRules();
+  }
+
+  return {
+    success: true,
+    status: 'active',
+    message: `Đã bật lại skill "${cleanId}" cho ${restoreTargets.join(', ')}.`,
+    skill: getSkillDetail(cleanId)
+  };
+}
+
+function syncSingleSkill(skillId, target = 'antigravity', action = 'install') {
+  const cleanId = assertValidSkillId(skillId);
+  const paths = getTargetPaths();
+  const targetsMeta = getAgentTargetsMeta();
+  const targetKeys = target === 'all' ? Object.keys(paths) : [target];
+
+  for (const key of targetKeys) {
+    if (!paths[key]) {
+      throw createSkillError(400, `Ứng dụng đích "${key}" chưa có mapping thư mục global`);
+    }
+  }
+
+  if (action === 'uninstall') {
+    const currentlyInstalled = Object.keys(paths).filter(k => fs.existsSync(path.join(resolveSkillDir(paths[k], cleanId), 'SKILL.md')));
+    const remainingAfter = currentlyInstalled.filter(k => !targetKeys.includes(k));
+
+    if (currentlyInstalled.length > 0 && remainingAfter.length === 0) {
+      // Last active app toggled off -> safely archive into disabled-skills instead of losing data
+      return toggleGlobalSkill(cleanId, false);
+    }
+
+    for (const key of targetKeys) {
+      const destDir = resolveSkillDir(paths[key], cleanId);
+      if (fs.existsSync(destDir)) {
+        fs.rmSync(destDir, { recursive: true, force: true });
+      }
+    }
+
+    if (CORE_SKILL_IDS.includes(cleanId) && targetKeys.includes('codex')) {
+      syncCodexAgentsRules();
+    }
+
+    const targetLabel = target === 'all' ? 'tất cả ứng dụng' : (targetsMeta[target]?.shortName || target);
+    return {
+      success: true,
+      action: 'uninstall',
+      message: `Đã gỡ skill "${cleanId}" khỏi ${targetLabel}.`,
+      skill: getSkillDetail(cleanId)
+    };
+  }
+
+  // Install / sync into target app(s)
+  let src = locateSkillSource(cleanId);
+  const isCore = CORE_SKILL_IDS.includes(cleanId);
+
+  if (!src && !isCore) {
+    throw createSkillError(404, `Không tìm thấy mã nguồn skill "${cleanId}" để cài đặt`);
+  }
+
+  const coreContent = isCore ? generateSkillsTemplates(loadRoles())[cleanId] : null;
+  for (const key of targetKeys) {
+    const destDir = resolveSkillDir(paths[key], cleanId);
+    if (src && src.dir !== destDir) {
+      fs.cpSync(src.dir, destDir, { recursive: true, force: true });
+    } else if (!src && coreContent) {
+      fs.mkdirSync(destDir, { recursive: true });
+      fs.writeFileSync(path.join(destDir, 'SKILL.md'), coreContent, 'utf8');
+    }
+  }
+
+  // If it was previously disabled, mark active and clean backup
+  const registry = loadRegistry();
+  if (registry.disabled[cleanId]) {
+    delete registry.disabled[cleanId];
+    saveRegistry(registry);
+  }
+  const disabledDir = resolveSkillDir(getDisabledSkillsDir(), cleanId);
+  if (fs.existsSync(disabledDir)) {
+    fs.rmSync(disabledDir, { recursive: true, force: true });
+  }
+
+  if (isCore && targetKeys.includes('codex')) {
+    syncCodexAgentsRules();
+  }
+
+  const targetLabel = target === 'all' ? 'tất cả ứng dụng' : (targetsMeta[target]?.shortName || target);
+  return {
+    success: true,
+    action: 'install',
+    message: `Đã cài đặt / đồng bộ skill "${cleanId}" sang ${targetLabel}!`,
+    skill: getSkillDetail(cleanId)
+  };
+}
+
+function deleteGlobalSkill(skillId) {
+  const cleanId = assertValidSkillId(skillId);
+  const paths = getTargetPaths();
+  const disabledDir = resolveSkillDir(getDisabledSkillsDir(), cleanId);
+  const registry = loadRegistry();
+
+  let foundAny = false;
+  for (const key of Object.keys(paths)) {
+    const dir = resolveSkillDir(paths[key], cleanId);
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      foundAny = true;
+    }
+  }
+  if (fs.existsSync(disabledDir)) {
+    fs.rmSync(disabledDir, { recursive: true, force: true });
+    foundAny = true;
+  }
+  if (registry.disabled[cleanId]) {
+    delete registry.disabled[cleanId];
+    saveRegistry(registry);
+    foundAny = true;
+  }
+
+  if (!foundAny) {
+    throw createSkillError(404, `Không tìm thấy skill "${cleanId}" để xóa`);
+  }
+
+  if (CORE_SKILL_IDS.includes(cleanId)) {
+    syncCodexAgentsRules();
+  }
+
+  return {
+    success: true,
+    deletedId: cleanId,
+    message: `Đã xóa vĩnh viễn skill "${cleanId}" khỏi hệ thống.`
+  };
+}
+
+function syncAllSkillsToTarget(target = 'antigravity', skillIds = null) {
+  const paths = getTargetPaths();
+  const targetsMeta = getAgentTargetsMeta();
+  const targetKeys = target === 'all' ? Object.keys(paths) : [target];
+
+  for (const key of targetKeys) {
+    if (!paths[key]) {
+      throw createSkillError(400, `Ứng dụng đích "${key}" chưa có mapping thư mục global`);
+    }
+  }
+
+  let idsToSync = [];
+  if (Array.isArray(skillIds) && skillIds.length > 0) {
+    idsToSync = skillIds.map((id) => assertValidSkillId(id));
+  } else {
+    const catalog = listAllGlobalSkills();
+    idsToSync = catalog.skills.filter((s) => s.status === 'active').map((s) => s.id);
+  }
+
+  const coreTemplates = generateSkillsTemplates(loadRoles());
+  const registry = loadRegistry();
+  let registryChanged = false;
+  const syncedIds = [];
+  const skippedIds = [];
+
+  for (const cleanId of idsToSync) {
+    const src = locateSkillSource(cleanId);
+    const isCore = CORE_SKILL_IDS.includes(cleanId);
+
+    if (!src && !isCore) {
+      skippedIds.push(cleanId);
+      continue;
+    }
+
+    for (const key of targetKeys) {
+      const destDir = resolveSkillDir(paths[key], cleanId);
+      if (src && src.dir !== destDir) {
+        fs.cpSync(src.dir, destDir, { recursive: true, force: true });
+      } else if (!src && isCore) {
+        fs.mkdirSync(destDir, { recursive: true });
+        fs.writeFileSync(path.join(destDir, 'SKILL.md'), coreTemplates[cleanId], 'utf8');
+      }
+    }
+
+    if (registry.disabled[cleanId]) {
+      delete registry.disabled[cleanId];
+      registryChanged = true;
+    }
+    const disabledDir = resolveSkillDir(getDisabledSkillsDir(), cleanId);
+    if (fs.existsSync(disabledDir)) {
+      fs.rmSync(disabledDir, { recursive: true, force: true });
+    }
+    syncedIds.push(cleanId);
+  }
+
+  if (registryChanged) {
+    saveRegistry(registry);
+  }
+  if (targetKeys.includes('codex')) {
+    syncCodexAgentsRules();
+  }
+
+  const targetLabel = target === 'all' ? 'tất cả ứng dụng' : (targetsMeta[target]?.shortName || target);
+  return {
+    success: true,
+    target,
+    syncedCount: syncedIds.length,
+    syncedIds,
+    skippedIds,
+    message: `Đã đồng bộ ${syncedIds.length} Global Skills sang ${targetLabel} thành công!`
   };
 }
 
@@ -404,14 +1356,31 @@ function initGlobalSkillsOnStartup() {
 }
 
 module.exports = {
+  CORE_SKILL_IDS,
   GLOBAL_SKILLS_DIR,
   AGENT_ROLES_PATH,
   TARGET_PATHS,
   AGENT_TARGETS_META,
+  getHomeDir,
+  getTargetPaths,
+  getAgentRolesPath,
+  getAgentTargetsMeta,
+  getDisabledSkillsDir,
   getDefaultRolesAndPolicy,
   loadRoles,
+  parseSkillMarkdown,
+  buildSkillMarkdown,
   syncSkills,
   syncAllGlobalSkills,
   getGlobalSkillsStatus,
+  listAllGlobalSkills,
+  getSkillDetail,
+  createGlobalSkill,
+  updateOrUpgradeGlobalSkill,
+  upgradeCoreOrSyncSkill,
+  toggleGlobalSkill,
+  syncSingleSkill,
+  syncAllSkillsToTarget,
+  deleteGlobalSkill,
   initGlobalSkillsOnStartup
 };

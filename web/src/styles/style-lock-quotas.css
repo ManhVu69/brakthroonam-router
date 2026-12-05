@@ -30,6 +30,7 @@
 .quota-title-text p {
   color: var(--ink-secondary);
   font-size: var(--text-sm);
+  font-weight: 500;
   line-height: var(--leading-normal);
 }
 
@@ -79,8 +80,9 @@
 .quota-telemetry-card .kpi-val {
   color: var(--ink-primary);
   font-family: var(--font-mono);
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
 }
 
 .quota-telemetry-card .kpi-val.is-warn {
@@ -90,6 +92,7 @@
 .quota-telemetry-card .kpi-sub {
   color: var(--ink-secondary);
   font-size: var(--text-xs);
+  font-weight: 500;
 }
 
 /* 3. Toolbar & Filters */
@@ -401,7 +404,9 @@
 .quota-fraction-cell {
   color: var(--ink-secondary);
   font-size: var(--text-xs);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
 }
 
 .quota-gauge-cell {
@@ -426,6 +431,7 @@
   font-size: var(--text-xs);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
 }
 
 .quota-percent-cell.green,

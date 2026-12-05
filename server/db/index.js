@@ -64,6 +64,7 @@ function initTables(db) {
       name TEXT NOT NULL UNIQUE,
       strategy TEXT DEFAULT 'fallback',
       models TEXT NOT NULL,
+      is_active INTEGER DEFAULT 1,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
@@ -101,6 +102,11 @@ function initTables(db) {
       raw_metadata TEXT
     );
   `);
+
+  const comboCols = db.prepare("PRAGMA table_info(combos)").all().map(c => c.name);
+  if (!comboCols.includes('is_active')) {
+    try { db.exec("ALTER TABLE combos ADD COLUMN is_active INTEGER DEFAULT 1"); } catch {}
+  }
 
   // Migrate missing columns if upgrading
   const cols = db.prepare("PRAGMA table_info(provider_accounts)").all().map(c => c.name);

@@ -4,6 +4,7 @@ import {
   TestTube, ShieldCheck, Play, Send, X, ChevronDown, ChevronUp,
   Terminal, Copy, Check, RefreshCw, Layers, Cpu
 } from 'lucide-react';
+import CustomSelect from './CustomSelect';
 
 const COMBO_PALETTE = ['#c084fc', '#38bdf8', '#facc15', '#f87171', '#34d399', '#a78bfa', '#fb923c', '#ec4899'];
 
@@ -1141,34 +1142,21 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
           boxShadow: 'inset 0 2px 4px rgba(0, 0, 0, 0.3)'
         }}>
           {/* Custom Combo Selector Pill */}
-          <div style={{ position: 'relative', flexShrink: 0 }}>
-            <select
+          <div style={{ position: 'relative', flexShrink: 0, minWidth: '210px', maxWidth: '250px' }}>
+            <CustomSelect
+              size="sm"
+              ariaLabel="Chọn Combo để test"
               value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value)}
-              disabled={!!testingRole}
-              style={{
-                background: 'rgba(255, 255, 255, 0.06)',
-                border: '1px solid rgba(255, 255, 255, 0.1)',
-                borderRadius: '8px',
-                color: '#f1f5f9',
-                padding: '8px 12px',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                fontFamily: 'var(--font-display)',
-                outline: 'none',
-                maxWidth: '240px'
-              }}
-            >
-              {displayCombos.map((combo, idx) => {
+              disabled={Boolean(testingRole)}
+              onChange={(val) => setSelectedRole(val)}
+              options={displayCombos.map((combo, idx) => {
                 const meta = getComboMeta(combo.name, idx);
-                return (
-                  <option key={combo.name} value={combo.name} style={{ background: '#0f172a', color: '#f1f5f9' }}>
-                    {meta.name} ({combo.name})
-                  </option>
-                );
+                return {
+                  value: combo.name,
+                  label: `${meta.name} (${combo.name})`
+                };
               })}
-            </select>
+            />
           </div>
 
           {/* Prompt Text Input */}

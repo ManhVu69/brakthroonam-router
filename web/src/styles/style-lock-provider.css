@@ -1,9 +1,27 @@
 /* Style-Lock Phase 2: Applied from DESIGN.md & tokens.css */
 
+body,
+p,
+span,
+label,
+input,
+button,
+textarea {
+  font-family: var(--font-sans);
+}
+
+code,
+pre,
+.mono-text {
+  font-family: var(--font-mono);
+}
+
 .app-container {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans);
+  --font-display: var(--font-sans);
+  --font-text: var(--font-sans);
 }
 
 .main-content {
@@ -154,6 +172,7 @@ button.nav-item.active .nav-item-icon,
 .brand-info p {
   color: var(--ink-secondary);
   font-size: var(--text-sm);
+  font-weight: 500;
   line-height: var(--leading-normal);
 }
 
@@ -234,13 +253,15 @@ button.nav-item.active .nav-item-icon,
   color: var(--ink-primary);
   font-family: var(--font-mono);
   font-size: var(--text-lg);
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
 }
 
 .metric-sub {
   color: var(--ink-muted);
   font-size: var(--text-xs);
+  font-weight: 500;
 }
 
 .metric-tag-mini {
@@ -277,6 +298,7 @@ button.nav-item.active .nav-item-icon,
 .bento-section-header p {
   color: var(--ink-secondary);
   font-size: var(--text-sm);
+  font-weight: 500;
 }
 
 /* 3 Provider Cards (White surface, 1.5px moss border, hard offset shadow per brand) */
@@ -352,6 +374,7 @@ button.nav-item.active .nav-item-icon,
 .card-titles span {
   color: var(--ink-secondary);
   font-size: var(--text-xs);
+  font-weight: 500;
 }
 
 .card-status-pill {
@@ -380,6 +403,7 @@ button.nav-item.active .nav-item-icon,
 
 .block-header-label {
   color: var(--ink-secondary);
+  font-family: var(--font-sans);
   font-size: var(--text-xs);
   font-weight: 600;
   text-transform: uppercase;
@@ -400,6 +424,8 @@ button.nav-item.active .nav-item-icon,
 .acc-quota-v2 {
   color: var(--ink-primary);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
 }
 
 .acc-quota-track {
@@ -717,6 +743,7 @@ button.nav-item.active .nav-item-icon,
 
 .fleet-sub-text {
   color: var(--ink-secondary);
+  font-weight: 500;
 }
 
 /* Table Column Header (Soft mint-tinted surface, bold dark moss text) */
