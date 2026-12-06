@@ -22,38 +22,38 @@ export const STRATEGY_LABELS = {
   weighted: 'Weighted'
 };
 
-export const PRESET_TEMPLATES = [
+export const PURPOSE_PROFILES = [
   {
-    id: 'plan',
+    id: 'reasoning',
+    label: 'Tư duy sâu',
     name: 'combo-plan',
-    label: 'plan',
-    models: ['gemini-3.8-flash-high', 'o3-mini', 'gemini-3.8-flash', 'gemini-2.5-pro']
+    description: 'Ưu tiên model suy luận Tier 1 đang LIVE rồi trượt xuống dự phòng ổn định',
+    fallbackModels: ['claude-opus-5-5-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high', 'gemini-3-flash']
   },
   {
-    id: 'code',
+    id: 'coding',
+    label: 'Viết Code',
     name: 'combo-code',
-    label: 'code',
-    models: ['gemini-3.8-flash-high', 'gpt-4o', 'gemini-3.8-flash', 'gemini-3.8-flash-medium']
+    description: 'Cân bằng chất lượng lập trình, tốc độ phản hồi và độ ổn định đa tài khoản',
+    fallbackModels: ['claude-sonnet-5-5-high', 'gemini-4-hydrogen-medium', 'gpt-6.2-sol-wm', 'gemini-4-hydrogen-high']
   },
   {
-    id: 'test',
+    id: 'fast',
+    label: 'Test / Nhanh',
     name: 'combo-test',
-    label: 'test',
-    models: ['gemini-3.8-flash', 'gpt-4o-mini', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low']
+    description: 'Bậc thang tối ưu cho Test & tác vụ nhanh: đủ thông minh ở #1, nhiều tài khoản nhất, không đốt quota Ultra',
+    fallbackModels: ['gemini-4-hydrogen-medium', 'gemini-3-flash', 'gemini-2.5-flash', 'gpt-6-mini', 'gemini-3.5-flash-lite']
   },
   {
-    id: 'review',
-    name: 'combo-review',
-    label: 'review',
-    models: ['gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'o1', 'gemini-3.8-flash']
-  },
-  {
-    id: 'ask',
-    name: 'combo-ask',
-    label: 'ask',
-    models: ['gemini-3.8-flash-high', 'o3-mini', 'gpt-4o', 'gemini-3.8-flash', 'gemini-2.5-pro']
+    id: 'resilient',
+    label: 'Đa hãng',
+    name: 'combo-resilient',
+    description: 'Xen kẽ giữa các provider đang kết nối để 1 hãng lỗi vẫn chạy tiếp ngay',
+    fallbackModels: ['claude-sonnet-5-5-high', 'gpt-6.2-sol-wm', 'gemini-4-hydrogen-high', 'gpt-4o-mini']
   }
 ];
+
+export const PRESET_TEMPLATES = PURPOSE_PROFILES;
 
 export const PROVIDER_SHORT = {
   gemini: 'GM',
@@ -86,6 +86,8 @@ export function inferClientProvider(modelId, catalogModels = []) {
 
   const m = raw.toLowerCase();
   if (
+    m.includes('5-5') ||
+    m.includes('5.5') ||
     m.includes('4.6') ||
     m.includes('argon') ||
     m.includes('hydrogen') ||

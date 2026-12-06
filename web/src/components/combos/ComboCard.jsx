@@ -169,17 +169,21 @@ export default function ComboCard({
               : 'is-offline';
           const provName = PROVIDER_NAMES[prov] || prov;
           const provShort = PROVIDER_SHORT[prov] || prov.slice(0, 2).toUpperCase();
+          const poolTotal = health?.supportedAccounts ?? health?.activeAccounts ?? 0;
           const tooltip = status === 'ready'
-            ? `${provName} • ${health.readyAccounts}/${health.activeAccounts} acc sẵn sàng`
+            ? `${provName} • ${health.readyAccounts}/${poolTotal} acc hỗ trợ sẵn sàng`
             : status === 'cooldown'
-              ? `${provName} • Đang cooldown 429 (${health.cooldownAccounts}/${health.activeAccounts} acc)`
-              : `${provName} • Chưa nối tài khoản`;
-          const isPrimaryChip = idx === 0 && status !== 'offline';
+              ? `${provName} • Đang cooldown 429 (${health.cooldownAccounts}/${poolTotal} acc)`
+              : status === 'unsupported'
+                ? `${provName} • Model không khả dụng trên các tài khoản đã nối (có thể 404)`
+                : `${provName} • Chưa nối tài khoản`;
+          const isUnavailable = status === 'offline' || status === 'unsupported';
+          const isPrimaryChip = idx === 0 && !isUnavailable;
 
           return (
             <React.Fragment key={`${combo.id}-${m}-${idx}`}>
               <div
-                className={`combo-chain-chip ${isPrimaryChip ? 'is-primary' : ''} ${status === 'offline' ? 'is-offline' : ''}`}
+                className={`combo-chain-chip ${isPrimaryChip ? 'is-primary' : ''} ${isUnavailable ? 'is-offline' : ''}`}
                 title={tooltip}
               >
                 <span className="combo-chain-rank tnum">{idx + 1}</span>

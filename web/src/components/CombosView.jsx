@@ -80,7 +80,23 @@ export default function CombosView() {
   }, [fetchCombos, fetchCatalog]);
 
   const handleOpenCreate = () => {
-    const initialModels = ['gemini-3.8-flash-high', 'gpt-4o', 'gemini-2.5-flash'];
+    const liveInitial = catalogModels
+      .filter((m) => {
+        const id = String(m?.id || '');
+        return (
+          m?.isReady &&
+          !/-disabled$/i.test(id) &&
+          !/4[.-]6/i.test(id) &&
+          !/(image|imagen|tts|audio|whisper|embedding|moderation|realtime)/i.test(id) &&
+          !/^(chat_\d+|tab_|auto$|research$|chatgpt_alpha_)/i.test(id) &&
+          !/(worker-agy|sonar|orchestrator-neon|-tiered)/i.test(id)
+        );
+      })
+      .slice(0, 4)
+      .map((m) => m.id);
+    const initialModels = liveInitial.length > 0
+      ? liveInitial
+      : ['gemini-4-hydrogen-high', 'gemini-3-flash', 'gemini-2.5-flash'];
     setEditingId(null);
     setComboName('');
     setSelectedModels(initialModels);
@@ -280,7 +296,7 @@ export default function CombosView() {
               <span className="combo-chip-dot is-cooldown" /> Cooldown
             </span>
             <span className="combos-legend-item">
-              <span className="combo-chip-dot is-offline" /> Chưa nối acc
+              <span className="combo-chip-dot is-offline" /> Không khả dụng / Chưa nối
             </span>
           </div>
         </div>

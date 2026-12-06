@@ -6,7 +6,7 @@ import CustomSelect from '../CustomSelect';
 import {
   STRATEGY_OPTIONS,
   PROVIDER_SHORT,
-  PRESET_TEMPLATES,
+  PURPOSE_PROFILES,
   validateComboNameClient,
   inferClientProvider,
   isCatalogModelConnected,
@@ -45,6 +45,10 @@ export default function ComboEditorModal({
   const [connectedOnly, setConnectedOnly] = useState(false);
   const [dragIdx, setDragIdx] = useState(null);
   const [dragOverIdx, setDragOverIdx] = useState(null);
+  const [activePurpose, setActivePurpose] = useState(null);
+  const [loadingPurpose, setLoadingPurpose] = useState(null);
+  const [recommendNote, setRecommendNote] = useState('');
+  const [recommendMetaMap, setRecommendMetaMap] = useState({});
 
   useEffect(() => {
     if (!isOpen) return;
@@ -135,6 +139,78 @@ export default function ComboEditorModal({
     setWeights((prev) => ({ ...(prev || {}), [modelId]: num }));
   };
 
+  const handleApplyPurpose = async (profile) => {
+    try {
+      setLoadingPurpose(profile.id);
+      setActivePurpose(profile.id);
+      const res = await fetch(`/api/combos/recommend?purpose=${encodeURIComponent(profile.id)}&limit=5`, {
+        cache: 'no-store'
+      });
+      const data = res.ok ? await res.json() : null;
+      const pickedModels = Array.isArray(data?.models) && data.models.length > 0
+        ? data.models
+        : null;
+
+      if (pickedModels) {
+        setSelectedModels(pickedModels);
+        setWeights(pickedModels.reduce((acc, m) => ({ ...acc, [m]: 1 }), {}));
+        const metaMap = {};
+        if (Array.isArray(data?.reasons)) {
+          for (const r of data.reasons) {
+            if (r?.model) metaMap[r.model] = r;
+          }
+        }
+        setRecommendMetaMap(metaMap);
+        if (!editingId) {
+          const isDefaultName =
+            !comboName.trim() ||
+            PURPOSE_PROFILES.some((p) => p.name === comboName.trim());
+          if (isDefaultName) {
+            setComboName(data.suggestedName || profile.name);
+          }
+          if (data.suggestedStrategy) {
+            setStrategy(data.suggestedStrategy);
+          }
+        }
+        const provList = (data.poolStats?.providersAvailable || []).map((p) => PROVIDER_SHORT[p] || p.toUpperCase());
+        const provText = provList.length > 0 ? provList.join(', ') : 'LIVE';
+        const hops = data.poolStats?.totalAccountHops;
+        const hopsText = hops ? ` · tổng ${hops} lượt xoay acc` : '';
+        setRecommendNote(
+          `Đã tự xếp ${pickedModels.length} model tối ưu (${provText}${hopsText}) cho "${profile.label}" — bạn có thể kéo thả chỉnh lại bên dưới.`
+        );
+      } else {
+        setRecommendMetaMap({});
+        setSelectedModels([...profile.fallbackModels]);
+        setWeights(profile.fallbackModels.reduce((acc, m) => ({ ...acc, [m]: 1 }), {}));
+        if (!editingId) {
+          const isDefaultName =
+            !comboName.trim() ||
+            PURPOSE_PROFILES.some((p) => p.name === comboName.trim());
+          if (isDefaultName) {
+            setComboName(profile.name);
+          }
+        }
+        setRecommendNote('Chưa có model LIVE — đang dùng mẫu gợi ý cơ bản.');
+      }
+    } catch {
+      setRecommendMetaMap({});
+      setSelectedModels([...profile.fallbackModels]);
+      setWeights(profile.fallbackModels.reduce((acc, m) => ({ ...acc, [m]: 1 }), {}));
+      if (!editingId) {
+        const isDefaultName =
+          !comboName.trim() ||
+          PURPOSE_PROFILES.some((p) => p.name === comboName.trim());
+        if (isDefaultName) {
+          setComboName(profile.name);
+        }
+      }
+      setRecommendNote('Chưa có model LIVE — đang dùng mẫu gợi ý cơ bản.');
+    } finally {
+      setLoadingPurpose(null);
+    }
+  };
+
   const isSubmitDisabled = savingCombo || !comboName.trim() || Boolean(nameError) || selectedModels.length === 0;
 
   return (
@@ -160,31 +236,31 @@ export default function ComboEditorModal({
         </div>
 
         <div className="combos-modal-body">
-          {!editingId && (
+          <div className="combos-modal-presets-wrap">
             <div className="combos-modal-presets">
               <span className="combos-modal-presets-label">
-                <Sparkles size={12} /> Gợi ý nhanh:
+                <Sparkles size={12} /> Tự xếp theo mục đích:
               </span>
-              {PRESET_TEMPLATES.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className={`combos-preset-chip ${comboName === preset.name ? 'is-active' : ''}`}
-                  onClick={() => {
-                    const isPresetName = !comboName.trim() || PRESET_TEMPLATES.some((p) => p.name === comboName.trim());
-                    if (isPresetName) {
-                      setComboName(preset.name);
-                    }
-                    setSelectedModels([...preset.models]);
-                    setWeights(preset.models.reduce((acc, m) => ({ ...acc, [m]: 1 }), {}));
-                  }}
-                  title={`Điền nhanh chuỗi mẫu ${preset.name} (${preset.models.length} models)`}
-                >
-                  {preset.label}
-                </button>
-              ))}
+              {PURPOSE_PROFILES.map((profile) => {
+                const isBusy = loadingPurpose === profile.id;
+                return (
+                  <button
+                    key={profile.id}
+                    type="button"
+                    disabled={Boolean(loadingPurpose)}
+                    className={`combos-preset-chip ${activePurpose === profile.id ? 'is-active' : ''}`}
+                    onClick={() => handleApplyPurpose(profile)}
+                    title={profile.description}
+                  >
+                    {isBusy ? 'Đang xếp...' : profile.label}
+                  </button>
+                );
+              })}
             </div>
-          )}
+            {recommendNote && (
+              <div className="combos-preset-hint">{recommendNote}</div>
+            )}
+          </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 'var(--space-3)' }}>
             <div>
@@ -264,6 +340,11 @@ export default function ComboEditorModal({
                           {m}
                         </span>
                         <span className="combo-chip-prov">{PROVIDER_SHORT[prov] || prov}</span>
+                        {recommendMetaMap[m]?.tag && (
+                          <span className="combo-recommend-tag tnum" title={`Điểm tối ưu: ${recommendMetaMap[m].score}`}>
+                            {recommendMetaMap[m].tag}
+                          </span>
+                        )}
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
