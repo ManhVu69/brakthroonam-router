@@ -18,10 +18,18 @@ export default function SettingsView({ status, onStatusChange }) {
   });
   const [mitmStatus, setMitmStatus] = useState(null);
   const [mitmLoading, setMitmLoading] = useState(false);
+  const [combos, setCombos] = useState([]);
 
   useEffect(() => {
-    fetchSettings();
-    fetchMitmStatus();
+    const timer = setTimeout(() => {
+      fetchSettings();
+      fetchMitmStatus();
+      fetch('/api/combos')
+        .then((r) => (r.ok ? r.json() : []))
+        .then((d) => setCombos(Array.isArray(d) ? d : []))
+        .catch(() => {});
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const fetchMitmStatus = async () => {
@@ -1047,6 +1055,30 @@ export default function SettingsView({ status, onStatusChange }) {
                 {config?.mitmRespectRouterPriority !== false ? '● Đang bật Priority #1 Override' : '○ Đang tắt (Chỉ xoay khi IDE lỗi 429)'}
               </span>
             </label>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}>
+            <div>
+              <div style={{ fontSize: '12.5px', fontWeight: '700', color: 'var(--text-main)' }}>
+                Combo Fallback cho Antigravity MITM
+              </div>
+              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                Khi Smart Downgrade kích hoạt, ưu tiên trượt qua chuỗi model Gemini trong Combo này trước khi dùng bảng mặc định.
+              </div>
+            </div>
+            <CustomSelect
+              size="sm"
+              className="mono-text"
+              ariaLabel="Combo Fallback cho Antigravity MITM"
+              value={config?.mitmFallbackCombo || ''}
+              onChange={(val) => handleSaveMitmPolicy({ mitmFallbackCombo: val })}
+              options={[
+                { value: '', label: 'Tự động (Smart Downgrade mặc định)' },
+                ...combos
+                  .filter((c) => c.is_active !== 0)
+                  .map((c) => ({ value: c.name, label: `${c.name} (${c.models?.length || 0} models)` }))
+              ]}
+            />
           </div>
         </div>
       </div>

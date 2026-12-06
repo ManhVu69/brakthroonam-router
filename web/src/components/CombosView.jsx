@@ -1,26 +1,28 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  Cpu, Plus, Trash2, Edit2, Copy, Check, ArrowRight, Layers,
-  Sparkles, ShieldCheck, ChevronUp, ChevronDown, Bot, CheckCircle2,
-  Brain, Code2, TestTube, Save, Terminal, CheckCircle, X, Zap,
-  AlertTriangle
+  Cpu, Plus, Trash2, ArrowRight, Layers, Sparkles, ShieldCheck,
+  ChevronLeft, ChevronRight, ChevronUp, Bot, CheckCircle2,
+  Brain, Code2, TestTube, Save, Terminal, X, Zap, AlertTriangle,
+  Search, Radio, HelpCircle
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import ComboCard from './combos/ComboCard';
+import ComboEditorModal from './combos/ComboEditorModal';
+import { inferClientProvider, isCatalogModelConnected } from './combos/comboUtils';
 
-function buildModelOptions(catalogModels, currentValue, includeTier = false) {
-  const opts = catalogModels.map((m) => ({
-    value: m.id,
-    label: includeTier ? `${m.id} (${m.name}) - Tier ${m.tier}` : `${m.id} (${m.name})`,
-  }));
-  if (currentValue && !opts.some((o) => o.value === currentValue)) {
+function buildModelOptions(catalogModels, currentValue, includeTier = false, excludeIds = []) {
+  const excluded = new Set(excludeIds);
+  const opts = catalogModels
+    .filter((m) => !excluded.has(m.id))
+    .map((m) => ({
+      value: m.id,
+      label: includeTier ? `${m.id} (${m.name}) - Tier ${m.tier}` : `${m.id} (${m.name})`
+    }));
+  if (currentValue && !excluded.has(currentValue) && !opts.some((o) => o.value === currentValue)) {
     opts.unshift({ value: currentValue, label: currentValue });
   }
   return opts;
 }
-
-const STRATEGY_OPTIONS = [
-  { value: 'fallback', label: '2-Tier Fallback (Xoay tài khoản + Trượt model dự phòng)' }
-];
 
 const PRESET_COMBOS = [
   {
@@ -58,30 +60,55 @@ function getInitialSubTab() {
   return 'combos';
 }
 
+const GUIDE_COLLAPSE_KEY = 'ai_router_combos_guide_collapsed';
+
 export default function CombosView() {
   const [activeSubTab, setActiveSubTab] = useState(getInitialSubTab);
   const [combos, setCombos] = useState([]);
   const [catalogModels, setCatalogModels] = useState([]);
+  const [providers, setProviders] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  // Search & Filter State (Tab 1)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'active' | 'inactive'
+  const [filterConnectedOnly, setFilterConnectedOnly] = useState(false);
+  const [guideCollapsed, setGuideCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(GUIDE_COLLAPSE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  // MITM Binding State
+  const [mitmStatus, setMitmStatus] = useState(null);
+  const [mitmFallbackCombo, setMitmFallbackCombo] = useState('');
+  const [savingMitmCombo, setSavingMitmCombo] = useState(false);
+
+  // Modal & Editor State
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [comboName, setComboName] = useState('');
   const [strategy, setStrategy] = useState('fallback');
   const [comboIsActive, setComboIsActive] = useState(true);
   const [selectedModels, setSelectedModels] = useState([]);
-  const [customModelInput, setCustomModelInput] = useState('');
+  const [weights, setWeights] = useState({});
   const [savingCombo, setSavingCombo] = useState(false);
+
+  // Actions / Confirmation / Diagnostics State
   const [copiedId, setCopiedId] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [overwriteTarget, setOverwriteTarget] = useState(null);
+  const [testingComboId, setTestingComboId] = useState(null);
+  const [testResults, setTestResults] = useState({});
 
-  // Agent Roles State
+  // Agent Roles State (Tab 2)
   const [agentRoles, setAgentRoles] = useState(null);
+  const [rolesDirty, setRolesDirty] = useState(false);
   const [savingRoles, setSavingRoles] = useState(false);
-  const [rolesSavedToast, setRolesSavedToast] = useState(false);
 
-  // Providers & Toast States
-  const [providers, setProviders] = useState([]);
-  const [filterConnectedOnly, setFilterConnectedOnly] = useState(false);
+  // Unified Toast
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((message, isError = false) => {
@@ -104,17 +131,29 @@ export default function CombosView() {
     }
   }, []);
 
-  const fetchCatalog = useCallback(async () => {
+  const fetchCatalogAndSettings = useCallback(async () => {
     try {
-      const [catRes, provRes] = await Promise.all([
+      const [catRes, provRes, setRes, mitmRes] = await Promise.all([
         fetch('/api/models/catalog'),
-        fetch('/api/providers')
+        fetch('/api/providers'),
+        fetch('/api/settings'),
+        fetch('/api/antigravity/mitm/status')
       ]);
-      const data = await catRes.json();
-      setCatalogModels(Array.isArray(data) ? data : []);
+      if (catRes.ok) {
+        const data = await catRes.json();
+        setCatalogModels(Array.isArray(data) ? data : []);
+      }
       if (provRes.ok) {
         const provData = await provRes.json();
         setProviders(Array.isArray(provData) ? provData : []);
+      }
+      if (setRes.ok) {
+        const cfg = await setRes.json();
+        setMitmFallbackCombo(cfg?.mitmFallbackCombo || '');
+      }
+      if (mitmRes.ok) {
+        const st = await mitmRes.json();
+        setMitmStatus(st);
       }
     } catch (e) {
       console.error(e);
@@ -126,6 +165,7 @@ export default function CombosView() {
       const res = await fetch('/api/agent-roles');
       const data = await res.json();
       setAgentRoles(data);
+      setRolesDirty(false);
     } catch (e) {
       console.error(e);
     }
@@ -134,11 +174,11 @@ export default function CombosView() {
   useEffect(() => {
     const timer = setTimeout(() => {
       fetchCombos();
-      fetchCatalog();
+      fetchCatalogAndSettings();
       fetchAgentRoles();
     }, 0);
     return () => clearTimeout(timer);
-  }, [fetchCombos, fetchCatalog, fetchAgentRoles]);
+  }, [fetchCombos, fetchCatalogAndSettings, fetchAgentRoles]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -148,7 +188,37 @@ export default function CombosView() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const handleApplyPreset1Click = async (preset) => {
+  const toggleGuideCollapsed = () => {
+    const next = !guideCollapsed;
+    setGuideCollapsed(next);
+    try {
+      localStorage.setItem(GUIDE_COLLAPSE_KEY, next ? '1' : '0');
+    } catch {}
+  };
+
+  const handleMitmComboChange = async (nextComboName) => {
+    setMitmFallbackCombo(nextComboName);
+    try {
+      setSavingMitmCombo(true);
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mitmFallbackCombo: nextComboName })
+      });
+      if (!res.ok) throw new Error('Không thể cập nhật cấu hình MITM Fallback Combo');
+      showToast(
+        nextComboName
+          ? `Đã gắn "${nextComboName}" làm chuỗi dự phòng cho Antigravity MITM!`
+          : 'Đã chuyển Antigravity MITM về chế độ Smart Downgrade mặc định.'
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      setSavingMitmCombo(false);
+    }
+  };
+
+  const executeApplyPreset = async (preset, overwrite = false) => {
     try {
       const res = await fetch('/api/combos', {
         method: 'POST',
@@ -157,27 +227,35 @@ export default function CombosView() {
           name: preset.name,
           strategy: 'fallback',
           models: preset.models,
-          is_active: 1
+          is_active: 1,
+          overwrite
         })
       });
-      if (res.ok) {
-        showToast(`Đã tạo / kích hoạt thành công combo "${preset.name}"!`);
-        await fetchCombos();
-      } else {
-        const err = await res.json();
-        showToast(`Lỗi tạo combo: ${err.error || 'Unknown'}`, true);
+      const data = await res.json();
+      if (res.status === 409 && data.code === 'COMBO_EXISTS') {
+        const existing = combos.find((c) => c.name === preset.name);
+        setOverwriteTarget({ preset, existing });
+        return;
       }
+      if (!res.ok) {
+        showToast(`Lỗi tạo combo: ${data.error || 'Unknown'}`, true);
+        return;
+      }
+      showToast(`Đã tạo / kích hoạt thành công combo "${preset.name}"!`);
+      setOverwriteTarget(null);
+      await Promise.all([fetchCombos(), fetchAgentRoles()]);
     } catch (e) {
       showToast(`Lỗi: ${e.message}`, true);
     }
   };
 
-  const isModelConnected = (m) => {
-    if (!m) return false;
-    if (m.isDiscovered || m.isReady) return true;
-    if (!providers || providers.length === 0) return true;
-    const p = providers.find((prov) => prov.id === m.provider);
-    return p ? p.connectedCount > 0 : false;
+  const handleApplyPresetClick = (preset) => {
+    const existing = combos.find((c) => c.name === preset.name);
+    if (existing) {
+      setOverwriteTarget({ preset, existing });
+      return;
+    }
+    executeApplyPreset(preset, false);
   };
 
   const handleSaveAgentRoles = async () => {
@@ -190,9 +268,8 @@ export default function CombosView() {
         body: JSON.stringify(agentRoles)
       });
       if (res.ok) {
-        setRolesSavedToast(true);
-        setTimeout(() => setRolesSavedToast(false), 3500);
-        await fetchCombos();
+        showToast('Đã lưu & đồng bộ cấu hình 5 vai trò sang Combos & Skills!');
+        await Promise.all([fetchCombos(), fetchAgentRoles()]);
       } else {
         const err = await res.json().catch(() => ({}));
         showToast(`Lỗi lưu cấu hình vai trò: ${err.error || 'Unknown'}`, true);
@@ -221,32 +298,46 @@ export default function CombosView() {
         [field]: value
       }
     });
+    setRolesDirty(true);
   };
 
   const updateRolePrimary = (roleKey, modelId) => {
     if (!agentRoles) return;
     if (roleKey === 'review') {
+      const cleanChain = (agentRoles.review_functional?.fallbackChain || []).filter((m) => m !== modelId);
       setAgentRoles({
         ...agentRoles,
-        review_functional: { ...(agentRoles.review_functional || {}), primaryModel: modelId },
-        review_architecture: { ...(agentRoles.review_architecture || {}), primaryModel: modelId },
-        review_security: { ...(agentRoles.review_security || {}), primaryModel: modelId }
+        review_functional: { ...(agentRoles.review_functional || {}), primaryModel: modelId, fallbackChain: cleanChain },
+        review_architecture: { ...(agentRoles.review_architecture || {}), primaryModel: modelId, fallbackChain: cleanChain },
+        review_security: { ...(agentRoles.review_security || {}), primaryModel: modelId, fallbackChain: cleanChain }
       });
+      setRolesDirty(true);
       return;
     }
     if (!agentRoles[roleKey]) return;
-    setAgentRoles({
+    const cleanChain = (agentRoles[roleKey].fallbackChain || []).filter((m) => m !== modelId);
+    const updated = {
       ...agentRoles,
       [roleKey]: {
         ...agentRoles[roleKey],
-        primaryModel: modelId
+        primaryModel: modelId,
+        fallbackChain: cleanChain
       }
-    });
+    };
+    if (roleKey === 'planner') {
+      updated.pipelinePolicy = { ...(updated.pipelinePolicy || {}), planningModel: modelId };
+    } else if (roleKey === 'ask') {
+      updated.pipelinePolicy = { ...(updated.pipelinePolicy || {}), askModel: modelId };
+    }
+    setAgentRoles(updated);
+    setRolesDirty(true);
   };
 
   const addRoleFallback = (roleKey, modelId) => {
     if (!agentRoles || !modelId) return;
     if (roleKey === 'review') {
+      const primary = agentRoles.review_functional?.primaryModel;
+      if (modelId === primary) return;
       const keys = ['review_functional', 'review_architecture', 'review_security'];
       const updated = { ...agentRoles };
       keys.forEach((k) => {
@@ -256,8 +347,11 @@ export default function CombosView() {
         }
       });
       setAgentRoles(updated);
+      setRolesDirty(true);
       return;
     }
+    const primary = agentRoles[roleKey]?.primaryModel;
+    if (modelId === primary) return;
     const currentChain = agentRoles[roleKey]?.fallbackChain || [];
     if (!currentChain.includes(modelId)) {
       setAgentRoles({
@@ -267,6 +361,7 @@ export default function CombosView() {
           fallbackChain: [...currentChain, modelId]
         }
       });
+      setRolesDirty(true);
     }
   };
 
@@ -280,6 +375,7 @@ export default function CombosView() {
         updated[k] = { ...updated[k], fallbackChain: chain.filter((_, idx) => idx !== modelIdx) };
       });
       setAgentRoles(updated);
+      setRolesDirty(true);
       return;
     }
     const currentChain = agentRoles[roleKey]?.fallbackChain || [];
@@ -290,17 +386,63 @@ export default function CombosView() {
         fallbackChain: currentChain.filter((_, idx) => idx !== modelIdx)
       }
     });
+    setRolesDirty(true);
+  };
+
+  const moveRoleFallback = (roleKey, modelIdx, direction) => {
+    if (!agentRoles) return;
+    const targetIdx = modelIdx + direction;
+    if (roleKey === 'review') {
+      const baseChain = agentRoles.review_functional?.fallbackChain || [];
+      if (targetIdx < 0 || targetIdx >= baseChain.length) return;
+      const keys = ['review_functional', 'review_architecture', 'review_security'];
+      const updated = { ...agentRoles };
+      keys.forEach((k) => {
+        const chain = [...(updated[k]?.fallbackChain || [])];
+        if (targetIdx < chain.length) {
+          const [moved] = chain.splice(modelIdx, 1);
+          chain.splice(targetIdx, 0, moved);
+          updated[k] = { ...updated[k], fallbackChain: chain };
+        }
+      });
+      setAgentRoles(updated);
+      setRolesDirty(true);
+      return;
+    }
+    const currentChain = [...(agentRoles[roleKey]?.fallbackChain || [])];
+    if (targetIdx < 0 || targetIdx >= currentChain.length) return;
+    const [moved] = currentChain.splice(modelIdx, 1);
+    currentChain.splice(targetIdx, 0, moved);
+    setAgentRoles({
+      ...agentRoles,
+      [roleKey]: {
+        ...agentRoles[roleKey],
+        fallbackChain: currentChain
+      }
+    });
+    setRolesDirty(true);
   };
 
   const handleOpenCreate = (preset = null) => {
-    setEditingId(null);
-    if (preset) {
-      setComboName(preset.name);
+    const existing = preset ? combos.find((c) => c.name === preset.name) : null;
+    if (existing) {
+      setEditingId(existing.id);
+      setComboName(existing.name);
+      setStrategy(existing.strategy || 'fallback');
+      setComboIsActive(existing.is_active !== 0);
       setSelectedModels([...preset.models]);
-    } else {
-      setComboName('');
-      setSelectedModels(['gemini-3.8-flash-high', 'gpt-4o', 'gemini-2.5-flash']);
+      setWeights(existing.weights || {});
+      setShowModal(true);
+      return;
     }
+
+    setEditingId(null);
+    const initialModels = preset
+      ? [...preset.models]
+      : ['gemini-3.8-flash-high', 'gpt-4o', 'gemini-2.5-flash'];
+    setComboName(preset ? preset.name : '');
+    setSelectedModels(initialModels);
+    setWeights(initialModels.reduce((acc, m) => ({ ...acc, [m]: 1 }), {}));
     setStrategy('fallback');
     setComboIsActive(true);
     setShowModal(true);
@@ -312,28 +454,8 @@ export default function CombosView() {
     setStrategy(combo.strategy || 'fallback');
     setComboIsActive(combo.is_active !== 0);
     setSelectedModels(Array.isArray(combo.models) ? [...combo.models] : []);
+    setWeights(combo.weights && typeof combo.weights === 'object' ? { ...combo.weights } : {});
     setShowModal(true);
-  };
-
-  const handleAddModel = (mId) => {
-    if (!mId) return;
-    if (!selectedModels.includes(mId)) {
-      setSelectedModels([...selectedModels, mId]);
-    }
-    setCustomModelInput('');
-  };
-
-  const handleRemoveModel = (index) => {
-    setSelectedModels(selectedModels.filter((_, i) => i !== index));
-  };
-
-  const handleMoveModel = (index, direction) => {
-    const targetIdx = index + direction;
-    if (targetIdx < 0 || targetIdx >= selectedModels.length) return;
-    const updated = [...selectedModels];
-    const [moved] = updated.splice(index, 1);
-    updated.splice(targetIdx, 0, moved);
-    setSelectedModels(updated);
   };
 
   const handleSaveCombo = async (e) => {
@@ -351,7 +473,9 @@ export default function CombosView() {
           name: comboName.trim(),
           strategy,
           models: selectedModels,
-          is_active: comboIsActive ? 1 : 0
+          weights,
+          is_active: comboIsActive ? 1 : 0,
+          overwrite: false
         })
       });
       const data = await res.json();
@@ -362,7 +486,7 @@ export default function CombosView() {
           ? `Đã cập nhật combo "${data.name}"!`
           : `Đã tạo và ${comboIsActive ? 'kích hoạt' : 'lưu'} combo "${data.name}"!`
       );
-      await fetchCombos();
+      await Promise.all([fetchCombos(), fetchAgentRoles()]);
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -392,6 +516,9 @@ export default function CombosView() {
     try {
       const res = await fetch(`/api/combos/${deleteTarget.id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('Xóa combo thất bại');
+      if (mitmFallbackCombo === deleteTarget.name) {
+        await handleMitmComboChange('');
+      }
       showToast(`Đã xóa combo "${deleteTarget.name}"`);
       setDeleteTarget(null);
       await fetchCombos();
@@ -400,20 +527,82 @@ export default function CombosView() {
     }
   };
 
-  const copyComboName = (name, id) => {
-    navigator.clipboard.writeText(name);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+  const handleRunComboTest = async (combo, mode = 'live') => {
+    try {
+      setTestingComboId(combo.id);
+      const res = await fetch(`/api/combos/${combo.id}/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Kiểm tra combo thất bại');
+      setTestResults((prev) => ({ ...prev, [combo.id]: data }));
+      if (!data.ok) {
+        showToast(`Test "${combo.name}" thất bại: ${data.error || 'Kiểm tra chi tiết bên dưới'}`, true);
+      } else {
+        showToast(`Test "${combo.name}" thành công (${data.selectedModel})!`);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      setTestingComboId(null);
+    }
   };
 
+  const copyText = (text, key, label = null) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(key);
+    if (label) showToast(`Đã copy "${label}"!`);
+    setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 2000);
+  };
+
+  const providerConnectedMap = useMemo(() => {
+    const map = {};
+    for (const p of providers) {
+      map[p.id] = p.connectedCount > 0;
+    }
+    return map;
+  }, [providers]);
+
+  const filteredCombos = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return combos.filter((c) => {
+      const isActive = c.is_active !== 0;
+      if (statusFilter === 'active' && !isActive) return false;
+      if (statusFilter === 'inactive' && isActive) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        (c.models || []).some((m) => m.toLowerCase().includes(q))
+      );
+    });
+  }, [combos, searchQuery, statusFilter]);
+
+  const mitmComboOptions = useMemo(() => {
+    const opts = [{ value: '', label: 'Tự động (Smart Downgrade mặc định)' }];
+    for (const c of combos) {
+      if (c.is_active !== 0) {
+        opts.push({
+          value: c.name,
+          label: `${c.name} (${c.models?.length || 0} models)`
+        });
+      }
+    }
+    if (mitmFallbackCombo && !opts.some((o) => o.value === mitmFallbackCombo)) {
+      opts.push({ value: mitmFallbackCombo, label: `${mitmFallbackCombo} (Không hoạt động)` });
+    }
+    return opts;
+  }, [combos, mitmFallbackCombo]);
+
   const displayedCatalogModels = filterConnectedOnly
-    ? catalogModels.filter(isModelConnected)
+    ? catalogModels.filter((m) => isCatalogModelConnected(m, providers))
     : catalogModels;
 
   const tier1Models = displayedCatalogModels.filter((m) => m.tier === 1);
   const tier2Models = displayedCatalogModels.filter((m) => m.tier === 2);
   const tier3Models = displayedCatalogModels.filter((m) => m.tier === 3);
-  const connectedCount = catalogModels.filter(isModelConnected).length;
+  const connectedCount = catalogModels.filter((m) => isCatalogModelConnected(m, providers)).length;
   const activeCombosCount = combos.filter((c) => c.is_active !== 0).length;
 
   return (
@@ -431,7 +620,7 @@ export default function CombosView() {
             <Cpu size={20} />
           </div>
           <div>
-            <h1 className="page-title">Combos & Virtual Models</h1>
+            <h1 className="page-title">Combos &amp; Virtual Models</h1>
             <p className="page-subtitle">
               Quản lý các Virtual Model Combos để gom chuỗi model dự phòng, tự động xoay tua tài khoản và fallback khi chạm giới hạn quota.
             </p>
@@ -439,9 +628,9 @@ export default function CombosView() {
         </div>
 
         <div className="combos-header-actions">
-          {rolesSavedToast && (
-            <span className="combos-toast-inline">
-              <CheckCircle size={14} /> Đã lưu & kích hoạt cấu hình vai trò!
+          {activeSubTab === 'roles' && rolesDirty && (
+            <span className="combos-status-badge is-peach">
+              <AlertTriangle size={12} /> Có thay đổi chưa lưu
             </span>
           )}
 
@@ -468,7 +657,7 @@ export default function CombosView() {
         </div>
       </div>
 
-      {/* SEGMENTED TAB NAVIGATION BAR */}
+      {/* SEGMENTED TAB NAVIGATION BAR + INLINE SEARCH/FILTER */}
       <div className="combos-tabs-bar">
         <div className="combos-tab-group">
           <button
@@ -480,8 +669,8 @@ export default function CombosView() {
             }}
           >
             <Layers size={15} />
-            <span>Combos & Virtual Models</span>
-            <span className="combos-tab-badge">
+            <span>Combos &amp; Virtual Models</span>
+            <span className="combos-tab-badge tnum">
               {activeCombosCount}/{combos.length}
             </span>
           </button>
@@ -495,19 +684,47 @@ export default function CombosView() {
             }}
           >
             <Bot size={15} />
-            <span>5 Vai Trò & Pipeline</span>
+            <span>5 Vai Trò &amp; Pipeline</span>
             <span className="combos-tab-badge">Workflow</span>
           </button>
         </div>
 
-        <div className="combos-mode-guide">
-          <span>Chế độ xem:</span>
-          <strong>
-            {activeSubTab === 'combos'
-              ? 'Danh Sách Combos & Chuỗi Fallback'
-              : 'Phân Công 5 Vai Trò Pipeline (/todo, /fix, /planning, /ask)'}
-          </strong>
-        </div>
+        {activeSubTab === 'combos' ? (
+          <div className="combos-filter-bar">
+            <div className="combos-search-wrap">
+              <Search size={13} className="combos-search-icon" />
+              <input
+                type="text"
+                className="combos-input combos-search-input mono-text"
+                placeholder="Tìm combo hoặc model..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+
+            <div className="combos-filter-pills">
+              {[
+                { id: 'all', label: 'Tất cả' },
+                { id: 'active', label: 'Đang bật' },
+                { id: 'inactive', label: 'Đã tắt' }
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`combos-filter-pill ${statusFilter === opt.id ? 'is-active' : ''}`}
+                  onClick={() => setStatusFilter(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="combos-mode-guide">
+            <span>Đồng bộ 2 chiều:</span>
+            <strong>SQLite Combos ↔ combos.json ↔ Global Skills</strong>
+          </div>
+        )}
       </div>
 
       {/* ========================================================================= */}
@@ -515,47 +732,92 @@ export default function CombosView() {
       {/* ========================================================================= */}
       {activeSubTab === 'combos' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-          {/* Explanation Banner */}
-          <div className="combos-muted-banner">
-            <div className="combos-muted-banner-title">
-              <Zap size={16} />
-              <span>Cơ chế Virtual Model Combo (Xoay Tua Tài Khoản & Fallback 2 Tầng)</span>
+          {/* Collapsible Explanation Banner */}
+          {guideCollapsed ? (
+            <div className="combos-guide-collapsed-row">
+              <button
+                type="button"
+                className="combos-guide-collapsed-pill"
+                onClick={toggleGuideCollapsed}
+              >
+                <HelpCircle size={14} />
+                <span>Cơ chế Virtual Model Combo (Xoay tua tài khoản &amp; Fallback 2 tầng)</span>
+                <span className="combos-status-badge is-muted" style={{ padding: '1px 8px' }}>Mở rộng</span>
+              </button>
             </div>
-            <div className="combos-muted-banner-desc">
-              Mỗi <strong>Combo</strong> là một tên model ảo (ví dụ <code className="combos-inline-code">combo-code</code>) chứa chuỗi các model thật theo thứ tự ưu tiên. Khi có request gọi tới tên combo, Router sẽ xoay tua tất cả tài khoản khả dụng ở <strong>Model #1</strong>; nếu cạn quota/429 mới trượt an toàn xuống <strong>Model #2</strong>, <strong>#3</strong>.
+          ) : (
+            <div className="combos-muted-banner">
+              <div className="combos-muted-banner-head">
+                <div className="combos-muted-banner-title">
+                  <Zap size={16} />
+                  <span>Cơ chế Virtual Model Combo (Xoay Tua Tài Khoản &amp; Fallback 2 Tầng)</span>
+                </div>
+                <button
+                  type="button"
+                  className="combos-btn-pill secondary is-sm"
+                  onClick={toggleGuideCollapsed}
+                >
+                  <ChevronUp size={13} />
+                  <span>Thu gọn</span>
+                </button>
+              </div>
+              <div className="combos-muted-banner-desc">
+                Mỗi <strong>Combo</strong> là một tên model ảo (ví dụ <code className="combos-inline-code">combo-code</code>) chứa chuỗi các model thật theo thứ tự ưu tiên. Khi có request gọi tới tên combo, Router sẽ xoay tua tất cả tài khoản khả dụng ở <strong>Model #1</strong>; nếu cạn quota/429 mới trượt an toàn xuống <strong>Model #2</strong>, <strong>#3</strong>.
+              </div>
+            </div>
+          )}
+
+          {/* MITM ANTIGRAVITY FALLBACK COMBO BINDING */}
+          <div className="combos-mitm-bar">
+            <div className="combos-mitm-info">
+              <div className="combos-mitm-title-row">
+                <Radio size={15} />
+                <span style={{ fontWeight: 700, fontSize: 'var(--text-sm)' }}>
+                  Chuỗi Dự Phòng cho Antigravity MITM
+                </span>
+                <span className={`combos-status-badge ${mitmStatus?.isRunning ? '' : 'is-muted'}`}>
+                  {mitmStatus?.isRunning ? 'MITM Live' : 'MITM Đang tắt'}
+                </span>
+              </div>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
+                Khi tài khoản chính trong Antigravity IDE không đủ quyền hoặc cạn quota, MITM sẽ ưu tiên chọn model Gemini tiếp theo từ Combo đã gắn thay vì downgrade mặc định.
+              </div>
+            </div>
+
+            <div className="combos-mitm-control">
+              <CustomSelect
+                size="sm"
+                className="mono-text"
+                ariaLabel="Chọn Combo Fallback cho Antigravity MITM"
+                value={mitmFallbackCombo}
+                disabled={savingMitmCombo}
+                onChange={handleMitmComboChange}
+                options={mitmComboOptions}
+              />
             </div>
           </div>
 
-          {/* ACTIVE / ALL COMBOS LIST PANEL */}
-          <div className="combos-panel">
-            <div className="combos-panel-head">
+          {/* ACTIVE / ALL COMBOS LIST SECTION (FLAT — NO DOUBLE SHADOW) */}
+          <div className="combos-list-section">
+            <div className="combos-list-section-head">
               <div className="combos-panel-head-left">
                 <div className="combos-panel-icon">
                   <Layers size={18} />
                 </div>
                 <div>
                   <div className="combos-panel-title">
-                    Danh Sách Combo Đã Tạo ({combos.length})
+                    Danh Sách Combo Đã Tạo ({filteredCombos.length}
+                    {filteredCombos.length !== combos.length ? ` / ${combos.length}` : ''})
                   </div>
                   <div className="combos-panel-sub">
-                    Hiển thị toàn bộ combo hiện có trong hệ thống — bật/tắt, chỉnh sửa thứ tự fallback hoặc xóa bất kỳ lúc nào.
+                    Hiển thị trạng thái sẵn sàng của từng model, lưu lượng 24h và kiểm thử thực tế ngay trên mỗi combo.
                   </div>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                <span className="combos-status-badge">
-                  <CheckCircle2 size={13} /> {activeCombosCount} Đang bật
-                </span>
-                <button
-                  type="button"
-                  className="combos-btn-pill primary is-sm"
-                  onClick={() => handleOpenCreate()}
-                >
-                  <Plus size={13} />
-                  <span>Tạo Combo Mới</span>
-                </button>
-              </div>
+              <span className="combos-status-badge tnum">
+                <CheckCircle2 size={13} /> {activeCombosCount} Đang bật
+              </span>
             </div>
 
             {loading ? (
@@ -563,15 +825,7 @@ export default function CombosView() {
                 Đang tải danh sách combo...
               </div>
             ) : combos.length === 0 ? (
-              <div
-                style={{
-                  textAlign: 'center',
-                  padding: 'var(--space-6)',
-                  background: 'var(--bg-canvas)',
-                  borderRadius: 'var(--radius-md)',
-                  border: 'var(--border-width) solid var(--border-ink)'
-                }}
-              >
+              <div className="combos-empty-box">
                 <Cpu size={32} style={{ marginBottom: 'var(--space-2)' }} />
                 <div style={{ fontSize: 'var(--text-base)', fontWeight: 700, marginBottom: '4px' }}>
                   Chưa có combo nào được tạo
@@ -584,101 +838,50 @@ export default function CombosView() {
                   <span>Tạo Combo Ngay</span>
                 </button>
               </div>
+            ) : filteredCombos.length === 0 ? (
+              <div className="combos-empty-box">
+                <Search size={28} style={{ marginBottom: 'var(--space-2)' }} />
+                <div style={{ fontSize: 'var(--text-base)', fontWeight: 700, marginBottom: '4px' }}>
+                  Không tìm thấy combo khớp bộ lọc
+                </div>
+                <p style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', marginBottom: 'var(--space-3)' }}>
+                  Thử xóa từ khóa tìm kiếm hoặc chuyển trạng thái về &ldquo;Tất cả&rdquo;.
+                </p>
+                <button
+                  type="button"
+                  className="combos-btn-pill secondary"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setStatusFilter('all');
+                  }}
+                >
+                  Xóa bộ lọc
+                </button>
+              </div>
             ) : (
               <div className="combos-list-stack">
-                {combos.map((combo) => {
-                  const isCopied = copiedId === combo.id;
-                  const isActive = combo.is_active !== 0;
-
-                  return (
-                    <div
-                      key={combo.id}
-                      className={`combo-card-lock ${isActive ? '' : 'is-inactive'}`}
-                    >
-                      <div className="combo-card-head">
-                        <div className="combo-card-identity">
-                          <div className="combo-card-icon">
-                            <Cpu size={18} />
-                          </div>
-                          <div>
-                            <div className="combo-card-name-row">
-                              <span className="combo-card-name">{combo.name}</span>
-                              <span className={`combos-status-badge ${isActive ? '' : 'is-muted'}`}>
-                                {isActive ? 'Đang bật' : 'Đã tắt'}
-                              </span>
-                              <span className="combos-status-badge is-peach">
-                                {combo.strategy === 'fallback' ? '2-Tier Fallback' : combo.strategy || 'Fallback'}
-                              </span>
-                            </div>
-                            <div className="combo-card-meta">
-                              {combo.models.length} model trong chuỗi fallback · Gọi API bằng{' '}
-                              <code className="combos-inline-code">model: &quot;{combo.name}&quot;</code>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="combo-card-actions">
-                          <label
-                            className="fleet-switch"
-                            title={isActive ? 'Tắt combo này (ngưng nhận request)' : 'Bật kích hoạt combo này'}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isActive}
-                              onChange={() => handleToggleCombo(combo)}
-                            />
-                            <span className="fleet-slider"></span>
-                          </label>
-
-                          <button
-                            type="button"
-                            className="combos-btn-pill secondary is-sm"
-                            onClick={() => copyComboName(combo.name, combo.id)}
-                            title="Sao chép tên combo"
-                          >
-                            {isCopied ? <Check size={13} /> : <Copy size={13} />}
-                            <span>{isCopied ? 'Đã copy' : 'Copy ID'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            className="combos-btn-pill secondary is-sm"
-                            onClick={() => handleOpenEdit(combo)}
-                            title="Chỉnh sửa combo & sắp xếp model"
-                          >
-                            <Edit2 size={13} />
-                            <span>Sửa</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            className="combos-btn-pill danger is-sm"
-                            onClick={() => setDeleteTarget(combo)}
-                            title="Xóa combo"
-                          >
-                            <Trash2 size={13} />
-                            <span>Xóa</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Ordered Fallback Chain Chips */}
-                      <div className="combo-chain-strip">
-                        {combo.models.map((m, idx) => (
-                          <React.Fragment key={`${combo.id}-${m}-${idx}`}>
-                            <div className="combo-chain-chip">
-                              <span className="combo-chain-rank">#{idx + 1}</span>
-                              <span>{m}</span>
-                            </div>
-                            {idx < combo.models.length - 1 && (
-                              <ArrowRight size={14} style={{ color: 'var(--ink-secondary)', flexShrink: 0 }} />
-                            )}
-                          </React.Fragment>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
+                {filteredCombos.map((combo) => (
+                  <ComboCard
+                    key={combo.id}
+                    combo={combo}
+                    catalogModels={catalogModels}
+                    isCopied={copiedId === combo.id}
+                    testingComboId={testingComboId}
+                    testResult={testResults[combo.id]}
+                    onToggle={handleToggleCombo}
+                    onCopy={(name, id) => copyText(name, id)}
+                    onEdit={handleOpenEdit}
+                    onDelete={setDeleteTarget}
+                    onRunTest={handleRunComboTest}
+                    onDismissTest={(id) =>
+                      setTestResults((prev) => {
+                        const next = { ...prev };
+                        delete next[id];
+                        return next;
+                      })
+                    }
+                  />
+                ))}
               </div>
             )}
           </div>
@@ -695,7 +898,7 @@ export default function CombosView() {
                     Thư Viện Preset Combo Mẫu (Multi-Agent Fast Presets)
                   </div>
                   <div className="combos-panel-sub">
-                    Các tổ hợp model gợi ý cho từng tác vụ. Bấm &ldquo;Áp Dụng Nhanh&rdquo; để lưu và kích hoạt ngay, hoặc &ldquo;Tùy Biến&rdquo; trước khi lưu.
+                    Các tổ hợp model gợi ý cho từng tác vụ. Bấm &ldquo;Áp Dụng Nhanh&rdquo; (sẽ hỏi xác nhận nếu trùng tên) hoặc &ldquo;Tùy Biến&rdquo; trước khi lưu.
                   </div>
                 </div>
               </div>
@@ -703,60 +906,63 @@ export default function CombosView() {
             </div>
 
             <div className="combos-presets-grid">
-              {PRESET_COMBOS.map((preset) => (
-                <div key={preset.name} className="preset-card-lock">
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span className="combo-card-name" style={{ fontSize: 'var(--text-sm)' }}>
-                        {preset.name}
-                      </span>
-                      <span className="combos-status-badge is-muted">
-                        {preset.models.length} models
-                      </span>
+              {PRESET_COMBOS.map((preset) => {
+                const exists = combos.some((c) => c.name === preset.name);
+                return (
+                  <div key={preset.name} className="preset-card-lock">
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span className="combo-card-name" style={{ fontSize: 'var(--text-sm)' }}>
+                          {preset.name}
+                        </span>
+                        <span className="combos-status-badge is-muted">
+                          {preset.models.length} models
+                        </span>
+                        {exists && (
+                          <span className="combos-status-badge">Đã có</span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)', marginTop: '4px', lineHeight: 'var(--leading-normal)' }}>
+                        {preset.description}
+                      </div>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
+                        {preset.models.map((m) => {
+                          const prov = inferClientProvider(m, catalogModels);
+                          const connected = providerConnectedMap[prov] ?? false;
+                          return (
+                            <span
+                              key={m}
+                              className={`preset-model-tag ${connected ? 'is-connected' : ''}`}
+                              title={`${prov.toUpperCase()} • ${connected ? 'Đã nối tài khoản' : 'Chưa nối tài khoản'}`}
+                            >
+                              {connected ? '● ' : '○ '}
+                              {m}
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)', marginTop: '4px', lineHeight: 'var(--leading-normal)' }}>
-                      {preset.description}
-                    </div>
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
-                      {preset.models.map((m) => {
-                        const prov = m.startsWith('claude')
-                          ? 'claude'
-                          : (m.startsWith('gpt') || m.startsWith('o1') || m.startsWith('o3'))
-                            ? 'codex'
-                            : 'gemini';
-                        const connected = isModelConnected({ provider: prov });
-                        return (
-                          <span
-                            key={m}
-                            className={`preset-model-tag ${connected ? 'is-connected' : ''}`}
-                          >
-                            {connected ? '● ' : '○ '}
-                            {m}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="combos-btn-pill primary is-sm"
-                      onClick={() => handleApplyPreset1Click(preset)}
-                    >
-                      <Zap size={12} />
-                      <span>Áp Dụng Nhanh</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="combos-btn-pill secondary is-sm"
-                      onClick={() => handleOpenCreate(preset)}
-                    >
-                      <span>Tùy Biến</span>
-                    </button>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="combos-btn-pill primary is-sm"
+                        onClick={() => handleApplyPresetClick(preset)}
+                      >
+                        <Zap size={12} />
+                        <span>Áp Dụng Nhanh</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="combos-btn-pill secondary is-sm"
+                        onClick={() => handleOpenCreate(preset)}
+                      >
+                        <span>Tùy Biến</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -769,10 +975,10 @@ export default function CombosView() {
                 </div>
                 <div>
                   <div className="combos-panel-title">
-                    Bảng Phân Hạng Năng Lực Model & Trạng Thái Kết Nối
+                    Bảng Phân Hạng Năng Lực Model &amp; Trạng Thái Kết Nối
                   </div>
                   <div className="combos-panel-sub">
-                    Tra cứu nhanh các model theo Tier (Tier 1 Flagship → Tier 2 Coding → Tier 3 Tốc độ cao) để ghép vào Combo.
+                    Tra cứu nhanh các model theo Tier (bấm vào bất kỳ model nào để copy ID vào clipboard).
                   </div>
                 </div>
               </div>
@@ -801,26 +1007,28 @@ export default function CombosView() {
                         {tierGroup.desc}
                       </span>
                     </div>
-                    <span className="mono-text" style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>
+                    <span className="mono-text tnum" style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>
                       {tierGroup.list.length} models
                     </span>
                   </div>
 
                   <div className="tier-models-wrap">
                     {tierGroup.list.map((m) => {
-                      const connected = isModelConnected(m);
+                      const connected = isCatalogModelConnected(m, providers);
                       return (
-                        <div
+                        <button
+                          type="button"
                           key={m.id}
+                          onClick={() => copyText(m.id, `cat_${m.id}`, m.id)}
                           className={`tier-model-pill ${connected ? '' : 'is-offline'}`}
-                          title={connected ? `Khả dụng từ ${m.providerName}` : `Chưa kết nối tài khoản ${m.providerName}`}
+                          title={`${connected ? `Khả dụng từ ${m.providerName}` : `Chưa kết nối tài khoản ${m.providerName}`} — Click để copy ID "${m.id}"`}
                         >
                           <span style={{ fontWeight: 700 }}>{m.name}</span>
                           <span className="mono-text" style={{ color: 'var(--ink-secondary)' }}>{m.ctx}</span>
                           <span className={`combos-status-badge ${connected ? '' : 'is-muted'}`}>
-                            {connected ? 'Sẵn sàng' : 'Chưa nối acc'}
+                            {copiedId === `cat_${m.id}` ? 'Đã copy' : (connected ? 'Sẵn sàng' : 'Chưa nối acc')}
                           </span>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -899,7 +1107,7 @@ export default function CombosView() {
               <div className="pipeline-settings-header">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <Zap size={16} />
-                  <span className="combos-panel-title">Cấu Hình Chu Trình Pipeline (/todo) & Ngắt Mạch</span>
+                  <span className="combos-panel-title">Cấu Hình Chu Trình Pipeline (/todo) &amp; Ngắt Mạch</span>
                 </div>
                 <span className="combos-status-badge">
                   <Sparkles size={12} /> Áp dụng toàn cục
@@ -941,7 +1149,7 @@ export default function CombosView() {
                       type="number"
                       min="1"
                       max="5"
-                      className="pipeline-number-input"
+                      className="pipeline-number-input tnum"
                       value={agentRoles.pipelinePolicy?.maxLoopRetries || 3}
                       onChange={(e) => updatePipelinePolicy('maxLoopRetries', parseInt(e.target.value, 10) || 3)}
                     />
@@ -952,8 +1160,8 @@ export default function CombosView() {
                 <div className="pipeline-setting-cell is-breaker">
                   <div>
                     <div className="pipeline-cell-label">Pha 4 · Circuit Breaker</div>
-                    <div className="pipeline-cell-value">
-                      Ngắt mạch & RCA ở lần {(agentRoles.pipelinePolicy?.maxLoopRetries || 3) + 1}
+                    <div className="pipeline-cell-value tnum">
+                      Ngắt mạch &amp; RCA ở lần {(agentRoles.pipelinePolicy?.maxLoopRetries || 3) + 1}
                     </div>
                   </div>
                 </div>
@@ -964,7 +1172,6 @@ export default function CombosView() {
           {/* 5 AGENT ROLES & WORKFORCE CONFIGURATION */}
           {agentRoles && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-              {/* LIGHT SURFACE BANNER (1.5px border, DESIGN.md) */}
               <div className="workforce-banner-light">
                 <div className="workforce-banner-left">
                   <div className="workforce-banner-icon">
@@ -972,10 +1179,10 @@ export default function CombosView() {
                   </div>
                   <div>
                     <div className="workforce-banner-title">
-                      Bảng Phân Công 5 Vai Trò Nhân Sự AI & Cơ Chế Chịu Lỗi (AI Workforce)
+                      Bảng Phân Công 5 Vai Trò Nhân Sự AI &amp; Cơ Chế Chịu Lỗi (AI Workforce)
                     </div>
                     <div className="workforce-banner-sub">
-                      Mỗi vị trí là một <strong>nhân sự AI chuyên trách</strong> gắn liền với 1 combo chuẩn (combo-plan, combo-code, combo-test, combo-review, combo-ask). Khi Model chính cạn Quota, Router tự chuyển tiếp sang danh sách dự phòng.
+                      Mỗi vị trí gắn liền với 1 combo chuẩn (combo-plan, combo-code, combo-test, combo-review, combo-ask). Sửa ở đây hoặc ở Tab 1 đều đồng bộ 2 chiều và bảo toàn trạng thái bật/tắt &amp; chiến lược định tuyến.
                     </div>
                   </div>
                 </div>
@@ -1041,7 +1248,7 @@ export default function CombosView() {
                     const RoleIcon = roleCfg.icon;
                     const roleState = roleCfg.key === 'review' ? agentRoles.review_functional : agentRoles[roleCfg.key];
                     const primaryVal = roleState?.primaryModel || 'gemini-3.8-flash-high';
-                    const chain = roleState?.fallbackChain || [];
+                    const chain = (roleState?.fallbackChain || []).filter((m) => m !== primaryVal);
 
                     return (
                       <div key={roleCfg.key} className={`role-card-lock ${roleCfg.cardVariant}`}>
@@ -1064,7 +1271,7 @@ export default function CombosView() {
                               type="button"
                               className="badge badge-primary mono-text"
                               style={{ cursor: 'pointer' }}
-                              onClick={() => copyComboName(roleCfg.comboId, `role_${roleCfg.key}`)}
+                              onClick={() => copyText(roleCfg.comboId, `role_${roleCfg.key}`)}
                               title="Click để copy ID combo ảo"
                             >
                               {copiedId === `role_${roleCfg.key}` ? 'Đã copy' : roleCfg.comboId}
@@ -1106,6 +1313,24 @@ export default function CombosView() {
                                 <span>{m}</span>
                                 <button
                                   type="button"
+                                  className="role-chip-move"
+                                  onClick={() => moveRoleFallback(roleCfg.key, idx, -1)}
+                                  disabled={idx === 0}
+                                  title="Đưa lên ưu tiên trước"
+                                >
+                                  <ChevronLeft size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="role-chip-move"
+                                  onClick={() => moveRoleFallback(roleCfg.key, idx, 1)}
+                                  disabled={idx === chain.length - 1}
+                                  title="Đưa xuống ưu tiên sau"
+                                >
+                                  <ChevronRight size={12} />
+                                </button>
+                                <button
+                                  type="button"
                                   className="role-chip-remove"
                                   onClick={() => removeRoleFallback(roleCfg.key, idx)}
                                   title="Xóa model khỏi chuỗi"
@@ -1125,7 +1350,7 @@ export default function CombosView() {
                             onChange={(val) => {
                               if (val) addRoleFallback(roleCfg.key, val);
                             }}
-                            options={buildModelOptions(catalogModels)}
+                            options={buildModelOptions(catalogModels, '', false, [primaryVal, ...chain])}
                           />
                         </div>
 
@@ -1150,91 +1375,115 @@ export default function CombosView() {
                   </span>
                 </div>
 
-                <div className="role-card-lock is-peach">
-                  <div className="role-card-head">
-                    <div className="role-card-left">
-                      <div className="role-card-icon">
-                        <Sparkles size={20} />
+                {(() => {
+                  const askPrimary = agentRoles.ask?.primaryModel || 'gemini-3.8-flash-high';
+                  const askChain = (agentRoles.ask?.fallbackChain || []).filter((m) => m !== askPrimary);
+                  return (
+                    <div className="role-card-lock is-peach">
+                      <div className="role-card-head">
+                        <div className="role-card-left">
+                          <div className="role-card-icon">
+                            <Sparkles size={20} />
+                          </div>
+                          <div>
+                            <span className="role-kicker-pill is-peach">Ban Cố Vấn Chiến Lược • Read-Only</span>
+                            <div className="role-card-title">Principal Advisor (Cố Vấn Kỹ Thuật Trưởng)</div>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <span className="combos-inline-code">/ask</span>
+                          <button
+                            type="button"
+                            className="badge badge-primary mono-text"
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => copyText('combo-ask', 'role_ask')}
+                            title="Click để copy ID combo ảo"
+                          >
+                            {copiedId === 'role_ask' ? 'Đã copy' : 'combo-ask'}
+                          </button>
+                        </div>
                       </div>
-                      <div>
-                        <span className="role-kicker-pill is-peach">Ban Cố Vấn Chiến Lược • Read-Only</span>
-                        <div className="role-card-title">Principal Advisor (Cố Vấn Kỹ Thuật Trưởng)</div>
+
+                      <div className="role-card-desc">
+                        <strong>Nhiệm vụ:</strong> Tư vấn kiến trúc chuyên sâu, đánh giá trade-off giải pháp qua 4 góc nhìn chuyên gia (Systems Designer, Tech Strategist, Scalability Consultant, Risk Analyst), tuyệt đối không sửa code.
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 'var(--space-3)' }}>
+                        <div className="role-model-box">
+                          <div className="role-model-label-row">
+                            <label className="role-model-label">Model Đảm Nhiệm Chính (Primary)</label>
+                            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Ưu tiên #1</span>
+                          </div>
+                          <CustomSelect
+                            size="sm"
+                            className="mono-text"
+                            ariaLabel="Primary Model Advisor"
+                            value={askPrimary}
+                            onChange={(val) => updateRolePrimary('ask', val)}
+                            options={buildModelOptions(catalogModels, askPrimary, true)}
+                          />
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          <div className="role-model-label-row">
+                            <label className="role-model-label">Bảo Hiểm Quota (Chuỗi Dự Phòng)</label>
+                            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-secondary)' }}>
+                              {askChain.length} models dự phòng
+                            </span>
+                          </div>
+
+                          <div className="role-fallback-tray">
+                            {askChain.map((m, idx) => (
+                              <span key={`ask-${m}-${idx}`} className="role-fallback-chip">
+                                <strong>#{idx + 1}</strong>
+                                <span>{m}</span>
+                                <button
+                                  type="button"
+                                  className="role-chip-move"
+                                  onClick={() => moveRoleFallback('ask', idx, -1)}
+                                  disabled={idx === 0}
+                                  title="Đưa lên ưu tiên trước"
+                                >
+                                  <ChevronLeft size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="role-chip-move"
+                                  onClick={() => moveRoleFallback('ask', idx, 1)}
+                                  disabled={idx === askChain.length - 1}
+                                  title="Đưa xuống ưu tiên sau"
+                                >
+                                  <ChevronRight size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="role-chip-remove"
+                                  onClick={() => removeRoleFallback('ask', idx)}
+                                  title="Xóa model khỏi chuỗi"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+
+                          <CustomSelect
+                            size="sm"
+                            className="mono-text"
+                            ariaLabel="Thêm model bảo hiểm Quota Advisor"
+                            value=""
+                            placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
+                            onChange={(val) => {
+                              if (val) addRoleFallback('ask', val);
+                            }}
+                            options={buildModelOptions(catalogModels, '', false, [askPrimary, ...askChain])}
+                          />
+                        </div>
                       </div>
                     </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span className="combos-inline-code">/ask</span>
-                      <button
-                        type="button"
-                        className="badge badge-primary mono-text"
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => copyComboName('combo-ask', 'role_ask')}
-                        title="Click để copy ID combo ảo"
-                      >
-                        {copiedId === 'role_ask' ? 'Đã copy' : 'combo-ask'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="role-card-desc">
-                    <strong>Nhiệm vụ:</strong> Tư vấn kiến trúc chuyên sâu, đánh giá trade-off giải pháp qua 4 góc nhìn chuyên gia (Systems Designer, Tech Strategist, Scalability Consultant, Risk Analyst), tuyệt đối không sửa code.
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 'var(--space-3)' }}>
-                    <div className="role-model-box">
-                      <div className="role-model-label-row">
-                        <label className="role-model-label">Model Đảm Nhiệm Chính (Primary)</label>
-                        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Ưu tiên #1</span>
-                      </div>
-                      <CustomSelect
-                        size="sm"
-                        className="mono-text"
-                        ariaLabel="Primary Model Advisor"
-                        value={agentRoles.ask?.primaryModel || 'gemini-3.8-flash-high'}
-                        onChange={(val) => updateRolePrimary('ask', val)}
-                        options={buildModelOptions(catalogModels, agentRoles.ask?.primaryModel || 'gemini-3.8-flash-high', true)}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div className="role-model-label-row">
-                        <label className="role-model-label">Bảo Hiểm Quota (Chuỗi Dự Phòng)</label>
-                        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-secondary)' }}>
-                          {(agentRoles.ask?.fallbackChain || []).length} models dự phòng
-                        </span>
-                      </div>
-
-                      <div className="role-fallback-tray">
-                        {(agentRoles.ask?.fallbackChain || []).map((m, idx) => (
-                          <span key={`ask-${m}-${idx}`} className="role-fallback-chip">
-                            <strong>#{idx + 1}</strong>
-                            <span>{m}</span>
-                            <button
-                              type="button"
-                              className="role-chip-remove"
-                              onClick={() => removeRoleFallback('ask', idx)}
-                              title="Xóa model khỏi chuỗi"
-                            >
-                              <X size={12} />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-
-                      <CustomSelect
-                        size="sm"
-                        className="mono-text"
-                        ariaLabel="Thêm model bảo hiểm Quota Advisor"
-                        value=""
-                        placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
-                        onChange={(val) => {
-                          if (val) addRoleFallback('ask', val);
-                        }}
-                        options={buildModelOptions(catalogModels)}
-                      />
-                    </div>
-                  </div>
-                </div>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -1251,7 +1500,7 @@ export default function CombosView() {
                     Hướng Dẫn Tích Hợp Vào AI Client / Agent (Cursor, Cline, Claude Code, Antigravity)
                   </div>
                   <div className="combos-panel-sub">
-                    Kết nối qua chuẩn OpenAI endpoint để gọi trực tiếp các Virtual Combos đã cấu hình.
+                    Hỗ trợ song song cả chuẩn OpenAI (<code className="combos-inline-code">/v1/chat/completions</code>, <code className="combos-inline-code">/v1/responses</code>) và Anthropic Claude Code (<code className="combos-inline-code">/v1/messages</code>).
                   </div>
                 </div>
               </div>
@@ -1259,27 +1508,30 @@ export default function CombosView() {
 
             <div className="combos-guide-grid">
               <div className="combos-guide-cell">
-                <div className="combos-guide-cell-title">1. Cấu hình Endpoint OpenAI</div>
+                <div className="combos-guide-cell-title">1. OpenAI &amp; Codex Endpoint</div>
                 <div>
-                  URL: <code className="combos-inline-code">http://localhost:20129/v1</code>
+                  Base URL: <code className="combos-inline-code">http://localhost:20129/v1</code>
                 </div>
                 <div style={{ marginTop: '6px' }}>
-                  API Key: Để trống hoặc bất kỳ (<code className="combos-inline-code">sk-ai-router</code>)
+                  Header: <code className="combos-inline-code">Authorization: Bearer sk-airouter</code>
                 </div>
               </div>
 
               <div className="combos-guide-cell">
-                <div className="combos-guide-cell-title">2. Gọi Theo Tên Virtual Combo</div>
-                <div>• Lên Plan: <code className="combos-inline-code">combo-plan</code></div>
-                <div>• Viết Code: <code className="combos-inline-code">combo-code</code></div>
-                <div>• Chạy Test: <code className="combos-inline-code">combo-test</code></div>
-                <div>• Review: <code className="combos-inline-code">combo-review</code></div>
+                <div className="combos-guide-cell-title">2. Anthropic Claude Code Endpoint</div>
+                <div>
+                  <code className="combos-inline-code">ANTHROPIC_BASE_URL=http://localhost:20129</code>
+                </div>
+                <div style={{ marginTop: '6px' }}>
+                  Route: <code className="combos-inline-code">POST /v1/messages</code> (nhận <code className="combos-inline-code">x-api-key</code>)
+                </div>
               </div>
 
               <div className="combos-guide-cell">
-                <div className="combos-guide-cell-title">3. Antigravity Orchestrator</div>
-                <div>
-                  Tự động đồng bộ với tệp <code className="combos-inline-code">combos.json</code>. Bấm &ldquo;Lưu &amp; Kích Hoạt Ngay&rdquo; để cập nhật đồng thời cả combos và các Global Skills đã cài.
+                <div className="combos-guide-cell-title">3. Gọi Theo Tên Virtual Combo</div>
+                <div>• Plan: <code className="combos-inline-code">combo-plan</code> · Code: <code className="combos-inline-code">combo-code</code></div>
+                <div style={{ marginTop: '4px' }}>
+                  • Test: <code className="combos-inline-code">combo-test</code> · Review: <code className="combos-inline-code">combo-review</code> · Ask: <code className="combos-inline-code">combo-ask</code>
                 </div>
               </div>
             </div>
@@ -1289,191 +1541,84 @@ export default function CombosView() {
 
       {/* CREATE / EDIT COMBO MODAL */}
       {showModal && (
-        <div className="combos-modal-overlay">
-          <form className="combos-modal-card" onSubmit={handleSaveCombo}>
+        <ComboEditorModal
+          isOpen={showModal}
+          editingId={editingId}
+          comboName={comboName}
+          setComboName={setComboName}
+          strategy={strategy}
+          setStrategy={setStrategy}
+          comboIsActive={comboIsActive}
+          setComboIsActive={setComboIsActive}
+          selectedModels={selectedModels}
+          setSelectedModels={setSelectedModels}
+          weights={weights}
+          setWeights={setWeights}
+          catalogModels={catalogModels}
+          providers={providers}
+          savingCombo={savingCombo}
+          onClose={() => setShowModal(false)}
+          onSave={handleSaveCombo}
+        />
+      )}
+
+      {/* PRESET OVERWRITE CONFIRMATION MODAL */}
+      {overwriteTarget && (
+        <div
+          className="combos-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setOverwriteTarget(null);
+          }}
+        >
+          <div className="combos-modal-card is-compact">
             <div className="combos-modal-head">
-              <h3 className="combos-modal-title">
-                {editingId ? 'Chỉnh Sửa Combo' : 'Tạo Combo Mới'}
-              </h3>
+              <h3 className="combos-modal-title">Xác Nhận Ghi Đè Combo</h3>
               <button
                 type="button"
                 className="combos-btn-pill secondary is-sm"
-                onClick={() => setShowModal(false)}
-                aria-label="Đóng"
+                onClick={() => setOverwriteTarget(null)}
               >
                 <X size={14} />
               </button>
             </div>
 
             <div className="combos-modal-body">
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 'var(--space-3)' }}>
-                <div>
-                  <label className="combos-field-label">Tên Combo (Virtual Model ID) *</label>
-                  <input
-                    type="text"
-                    className="combos-input mono-text"
-                    placeholder="ví dụ: combo-code, my-fast-combo"
-                    value={comboName}
-                    onChange={(e) => setComboName(e.target.value)}
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="combos-field-label">Chiến Lược Định Tuyến</label>
-                  <CustomSelect
-                    size="md"
-                    ariaLabel="Chiến lược điều phối combo"
-                    value={strategy}
-                    onChange={(val) => setStrategy(val)}
-                    options={STRATEGY_OPTIONS}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className={`tier-filter-pill ${comboIsActive ? 'is-active' : ''}`}>
-                  <input
-                    type="checkbox"
-                    checked={comboIsActive}
-                    onChange={(e) => setComboIsActive(e.target.checked)}
-                  />
-                  <span>Kích hoạt combo ngay sau khi lưu (Bật nhận request tại /v1)</span>
-                </label>
-              </div>
-
-              <div>
-                <label className="combos-field-label">
-                  Thứ Tự Fallback Model ({selectedModels.length} models — Dùng mũi tên để sắp xếp)
-                </label>
-                <div className="combos-modal-chain-box">
-                  {selectedModels.length === 0 ? (
-                    <div style={{ color: 'var(--ink-secondary)', fontSize: 'var(--text-xs)', textAlign: 'center', padding: 'var(--space-3)' }}>
-                      Chưa chọn model nào. Hãy chọn từ Catalog hoặc nhập ID model bên dưới.
-                    </div>
-                  ) : (
-                    selectedModels.map((m, idx) => (
-                      <div key={`${m}-${idx}`} className="combos-modal-chain-item">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                          <span className="combo-chain-rank mono-text">#{idx + 1}</span>
-                          <span className="mono-text" style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>
-                            {m}
-                          </span>
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                          <button
-                            type="button"
-                            className="combos-btn-pill secondary is-sm"
-                            onClick={() => handleMoveModel(idx, -1)}
-                            disabled={idx === 0}
-                            title="Đưa lên ưu tiên cao hơn"
-                          >
-                            <ChevronUp size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="combos-btn-pill secondary is-sm"
-                            onClick={() => handleMoveModel(idx, 1)}
-                            disabled={idx === selectedModels.length - 1}
-                            title="Hạ xuống ưu tiên thấp hơn"
-                          >
-                            <ChevronDown size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="combos-btn-pill danger is-sm"
-                            onClick={() => handleRemoveModel(idx)}
-                            title="Xóa khỏi combo"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="combos-field-label">Chọn Thêm Nhanh Từ Catalog</label>
-                <div className="combos-catalog-chips">
-                  {catalogModels.map((m) => {
-                    const isSelected = selectedModels.includes(m.id);
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        disabled={isSelected}
-                        onClick={() => handleAddModel(m.id)}
-                        className="combos-catalog-chip"
-                        title={m.isDiscovered ? `Model động từ ${m.sourceAccount || 'Node'}` : m.name}
-                      >
-                        <span>+ {m.id}</span>
-                        {m.isDiscovered && (
-                          <span className="combos-status-badge" style={{ padding: '0 5px' }}>
-                            LIVE
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <label className="combos-field-label">Hoặc Nhập ID Model Tùy Chỉnh</label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input
-                    type="text"
-                    className="combos-input mono-text"
-                    placeholder="Nhập ID model bất kỳ..."
-                    value={customModelInput}
-                    onChange={(e) => setCustomModelInput(e.target.value)}
-                    style={{ flex: 1 }}
-                  />
-                  <button
-                    type="button"
-                    className="combos-btn-pill secondary"
-                    onClick={() => handleAddModel(customModelInput.trim())}
-                  >
-                    <Plus size={14} />
-                    <span>Thêm</span>
-                  </button>
-                </div>
-              </div>
+              <p style={{ fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-normal)' }}>
+                Combo <code className="combos-inline-code">{overwriteTarget.preset.name}</code> đã tồn tại với{' '}
+                <strong>{overwriteTarget.existing?.models?.length || 0} models</strong>. Bạn có muốn ghi đè bằng mẫu Preset (
+                <strong>{overwriteTarget.preset.models.length} models</strong>) không?
+              </p>
             </div>
 
             <div className="combos-modal-foot">
               <button
                 type="button"
                 className="combos-btn-pill secondary"
-                onClick={() => setShowModal(false)}
+                onClick={() => setOverwriteTarget(null)}
               >
                 Hủy
               </button>
               <button
-                type="submit"
+                type="button"
                 className="combos-btn-pill primary"
-                disabled={savingCombo || !comboName.trim() || selectedModels.length === 0}
+                onClick={() => executeApplyPreset(overwriteTarget.preset, true)}
               >
-                <Save size={14} />
-                <span>
-                  {savingCombo
-                    ? 'Đang lưu...'
-                    : comboIsActive
-                      ? 'Lưu & Kích Hoạt Ngay'
-                      : 'Lưu Combo'}
-                </span>
+                <Zap size={14} />
+                <span>Ghi Đè &amp; Áp Dụng</span>
               </button>
             </div>
-          </form>
+          </div>
         </div>
       )}
 
       {/* DELETE COMBO CONFIRMATION MODAL */}
       {deleteTarget && (
-        <div className="combos-modal-overlay">
+        <div
+          className="combos-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteTarget(null);
+          }}
+        >
           <div className="combos-modal-card is-compact">
             <div className="combos-modal-head">
               <h3 className="combos-modal-title">Xác Nhận Xóa Combo</h3>

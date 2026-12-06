@@ -20,10 +20,15 @@ const {
 const { probeAccountModels } = require('../services/connectionVerifier');
 const {
   listCombos,
+  getComboById,
+  getComboByName,
   createCombo,
   updateCombo,
   deleteCombo,
-  toggleCombo
+  toggleCombo,
+  syncComboToAgentRoles,
+  reconcileAgentRolesWithCombos,
+  getCombosWithTelemetry
 } = require('../services/comboService');
 const {
   getUsageSummary,
@@ -484,40 +489,50 @@ router.post('/models/deep-scan', async (req, res) => {
 
 // --- 6. COMBOS ---
 router.get('/combos', (req, res) => {
-  const combos = listCombos();
-  res.json(combos);
+  res.json(getCombosWithTelemetry());
 });
 
 router.post('/combos', (req, res) => {
   try {
-    const { name, strategy = 'fallback', models = [], is_active = 1 } = req.body || {};
-    const trimmedName = String(name || '').trim();
-    if (!trimmedName) return res.status(400).json({ error: 'Combo name is required' });
-    if (!Array.isArray(models) || models.length === 0) {
-      return res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 model cho Combo' });
-    }
-    const combo = createCombo({ name: trimmedName, strategy, models, is_active });
+    const {
+      name,
+      strategy = 'fallback',
+      models = [],
+      weights = {},
+      is_active = 1,
+      overwrite = false
+    } = req.body || {};
+    const combo = createCombo({
+      name,
+      strategy,
+      models,
+      weights,
+      is_active,
+      overwrite: Boolean(overwrite)
+    });
+    syncComboToAgentRoles(combo);
     res.json(combo);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    const status = err.statusCode || 500;
+    const payload = { error: err.message };
+    if (err.code) payload.code = err.code;
+    if (err.existingId) payload.existingId = err.existingId;
+    res.status(status).json(payload);
   }
 });
 
 router.patch('/combos/:id', (req, res) => {
   try {
     const payload = { ...(req.body || {}) };
-    if (payload.name !== undefined) {
-      payload.name = String(payload.name).trim();
-      if (!payload.name) return res.status(400).json({ error: 'Combo name is required' });
-    }
     const updated = updateCombo(req.params.id, payload);
     if (!updated) return res.status(404).json({ error: 'Combo not found' });
+    syncComboToAgentRoles(updated);
     res.json(updated);
   } catch (err) {
     if (String(err.message).includes('UNIQUE constraint')) {
       return res.status(409).json({ error: 'Tên Combo đã tồn tại, vui lòng chọn tên khác' });
     }
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -526,6 +541,22 @@ router.patch('/combos/:id/toggle', (req, res) => {
     const updated = toggleCombo(req.params.id, req.body?.is_active);
     if (!updated) return res.status(404).json({ error: 'Combo not found' });
     res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/combos/:id/test', async (req, res) => {
+  try {
+    const combo = getComboById(req.params.id) || getComboByName(req.params.id);
+    if (!combo) return res.status(404).json({ error: 'Combo not found' });
+    const { runComboDiagnostics } = require('./proxyRoutes');
+    const result = await runComboDiagnostics(combo, {
+      mode: req.body?.mode || 'live',
+      prompt: req.body?.prompt,
+      timeoutMs: req.body?.timeoutMs || 15000
+    });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -541,6 +572,7 @@ const {
   AGENT_ROLES_PATH,
   getAgentRolesPath,
   loadRoles,
+  saveRolesAndSyncSkills,
   syncSkills,
   syncAllGlobalSkills,
   getGlobalSkillsStatus,
@@ -557,7 +589,7 @@ const {
 
 router.get('/agent-roles', (req, res) => {
   try {
-    const roles = loadRoles();
+    const roles = reconcileAgentRolesWithCombos(loadRoles());
     res.json(roles);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -566,36 +598,44 @@ router.get('/agent-roles', (req, res) => {
 
 router.put('/agent-roles', (req, res) => {
   try {
-    const roles = req.body;
-    const rolesFile = typeof getAgentRolesPath === 'function' ? getAgentRolesPath() : AGENT_ROLES_PATH;
-    fs.mkdirSync(path.dirname(rolesFile), { recursive: true });
-    fs.writeFileSync(rolesFile, JSON.stringify(roles, null, 2), 'utf8');
+    const savedRoles = saveRolesAndSyncSkills(req.body || {});
 
-    // Đồng bộ trực tiếp vào bảng combos: Giữ các combo chuẩn (plan, code, test, review, ask)
-    if (roles.planner) {
-      const chain = [roles.planner.primaryModel, ...(roles.planner.fallbackChain || [])].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
-      createCombo({ name: 'combo-plan', strategy: 'fallback', models: chain });
+    const upsertRoleCombo = (name, rawModels) => {
+      const chain = rawModels.filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
+      if (chain.length === 0) return;
+      const existing = getComboByName(name);
+      if (existing) {
+        updateCombo(existing.id, {
+          models: chain,
+          strategy: existing.strategy,
+          weights: existing.weights,
+          is_active: existing.is_active
+        });
+      } else {
+        createCombo({ name, strategy: 'fallback', models: chain, is_active: 1 });
+      }
+    };
+
+    // Đồng bộ trực tiếp vào bảng combos: Giữ nguyên is_active, strategy, weights đã cấu hình ở Tab 1
+    if (savedRoles.planner) {
+      upsertRoleCombo('combo-plan', [savedRoles.planner.primaryModel, ...(savedRoles.planner.fallbackChain || [])]);
     }
-    if (roles.coder) {
-      const chain = [roles.coder.primaryModel, ...(roles.coder.fallbackChain || [])].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
-      createCombo({ name: 'combo-code', strategy: 'fallback', models: chain });
+    if (savedRoles.coder) {
+      upsertRoleCombo('combo-code', [savedRoles.coder.primaryModel, ...(savedRoles.coder.fallbackChain || [])]);
     }
-    if (roles.tester) {
-      const chain = [roles.tester.primaryModel, ...(roles.tester.fallbackChain || [])].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
-      createCombo({ name: 'combo-test', strategy: 'fallback', models: chain });
+    if (savedRoles.tester) {
+      upsertRoleCombo('combo-test', [savedRoles.tester.primaryModel, ...(savedRoles.tester.fallbackChain || [])]);
     }
-    if (roles.review_security || roles.review_architecture || roles.review_functional) {
-      const reviewModels = [
-        roles.review_security?.primaryModel,
-        roles.review_architecture?.primaryModel,
-        roles.review_functional?.primaryModel,
-        ...(roles.review_security?.fallbackChain || [])
-      ].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
-      createCombo({ name: 'combo-review', strategy: 'fallback', models: reviewModels });
+    if (savedRoles.review_security || savedRoles.review_architecture || savedRoles.review_functional) {
+      upsertRoleCombo('combo-review', [
+        savedRoles.review_security?.primaryModel,
+        savedRoles.review_architecture?.primaryModel,
+        savedRoles.review_functional?.primaryModel,
+        ...(savedRoles.review_security?.fallbackChain || [])
+      ]);
     }
-    if (roles.ask) {
-      const chain = [roles.ask.primaryModel, ...(roles.ask.fallbackChain || [])].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
-      createCombo({ name: 'combo-ask', strategy: 'fallback', models: chain });
+    if (savedRoles.ask) {
+      upsertRoleCombo('combo-ask', [savedRoles.ask.primaryModel, ...(savedRoles.ask.fallbackChain || [])]);
     }
 
     // Xóa các combo alias cũ không dùng
@@ -604,17 +644,7 @@ router.put('/agent-roles', (req, res) => {
       db.prepare("DELETE FROM combos WHERE name IN ('combo-planner', 'combo-coder', 'combo-tester')").run();
     } catch (_) {}
 
-    // Chỉ cập nhật lại các targets mà người dùng đã kích hoạt/đồng bộ từ trước
-    const currentStatus = getGlobalSkillsStatus();
-    if (currentStatus && currentStatus.targets) {
-      for (const [key, target] of Object.entries(currentStatus.targets)) {
-        if (target.installed) {
-          syncSkills(key, roles);
-        }
-      }
-    }
-
-    res.json({ success: true, message: 'Đã lưu cấu hình Agent Roles thành công!', roles });
+    res.json({ success: true, message: 'Đã lưu cấu hình Agent Roles thành công!', roles: savedRoles });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

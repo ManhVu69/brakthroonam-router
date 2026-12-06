@@ -1,50 +1,145 @@
 const express = require('express');
 const router = express.Router();
 const { getDb } = require('../db');
-const { getComboByName, listCombos } = require('../services/comboService');
+const { getComboByName, listCombos, orderComboModels } = require('../services/comboService');
 const { detectProviderForModel, getAllCatalogModels, buildCandidateRouteChain } = require('../services/providerService');
 const { getActiveAccountsForProvider, recordAccountSuccess, recordAccountError } = require('../services/accountService');
 const { handleQuotaExhausted } = require('../services/antigravitySyncService');
 const { callGemini, callOpenAiCompatible, callClaude } = require('../services/upstreamAdapter');
 const { logUsage, addActiveRequest, removeActiveRequest } = require('../services/usageService');
 
-// Auth middleware for /v1 routes
+function sendProxyError(res, statusCode, message, type = 'invalid_request_error', outputFormat = 'openai') {
+  if (outputFormat === 'anthropic') {
+    return res.status(statusCode).json({
+      type: 'error',
+      error: { type, message }
+    });
+  }
+  return res.status(statusCode).json({
+    error: { message, type }
+  });
+}
+
+// Auth middleware for /v1 routes (supports Bearer and Anthropic x-api-key)
 function checkApiKey(req, res, next) {
   const db = getDb();
   const settingsRow = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
   const config = settingsRow ? JSON.parse(settingsRow.value) : { requireApiKey: false };
+  const outputFormat = req.path === '/messages' ? 'anthropic' : 'openai';
 
   if (!config.requireApiKey) {
     return next();
   }
 
   const authHeader = req.headers.authorization || '';
-  const apiKey = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const bearerKey = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const xApiKey = String(req.headers['x-api-key'] || '').trim();
+  const apiKey = bearerKey || xApiKey;
 
   if (!apiKey) {
-    return res.status(401).json({
-      error: { message: 'Missing API Key in Authorization header', type: 'authentication_error' }
-    });
+    return sendProxyError(
+      res,
+      401,
+      'Missing API Key in Authorization or x-api-key header',
+      'authentication_error',
+      outputFormat
+    );
   }
 
   const validKey = db.prepare("SELECT * FROM api_keys WHERE key = ? AND is_active = 1").get(apiKey);
   if (!validKey) {
-    return res.status(401).json({
-      error: { message: 'Invalid API Key', type: 'authentication_error' }
-    });
+    return sendProxyError(res, 401, 'Invalid API Key', 'authentication_error', outputFormat);
   }
 
   next();
 }
 
+function classifyUpstreamError(err) {
+  const msg = String(err?.message || '');
+  const status = Number(err?.status || err?.statusCode || 0);
+  const isTimeout = err?.code === 'ETIMEDOUT' || status === 504 || /timed?\s*out/i.test(msg);
+  const isQuota = status === 429 || /429|RESOURCE_EXHAUSTED|rate[_ ]?limit|quota/i.test(msg);
+  const isContextLength = status === 400 && /context.*length|maximum context|too many tokens|token limit/i.test(msg);
+  const isModelUnsupported = status === 404 || (status === 400 && /model.*not.*found|not supported|unknown model|invalid model|does not exist|entitlement|thinking/i.test(msg));
+  const isNonRetriableClientError = (status === 400 || status === 422) && !isModelUnsupported && !isContextLength;
+
+  return {
+    status,
+    isTimeout,
+    isQuota,
+    isContextLength,
+    isModelUnsupported,
+    isNonRetriableClientError
+  };
+}
+
+function inferAgentRole(requestedModel = '') {
+  const lower = String(requestedModel || '').toLowerCase();
+  if (lower.includes('plan')) return 'planner';
+  if (lower.includes('code')) return 'coder';
+  if (lower.includes('test')) return 'tester';
+  if (lower.includes('review')) return 'reviewer';
+  if (lower.includes('ask')) return 'advisor';
+  return 'general';
+}
+
+function normalizeRequestBody(rawBody, outputFormat) {
+  const body = { ...(rawBody || {}) };
+
+  if (outputFormat === 'responses' && body.input && !body.messages) {
+    if (Array.isArray(body.input)) {
+      body.messages = body.input.map((item) => ({
+        role: item.role || 'user',
+        content: typeof item.content === 'string' ? item.content : JSON.stringify(item.content)
+      }));
+    } else if (typeof body.input === 'string') {
+      body.messages = [{ role: 'user', content: body.input }];
+    }
+  }
+
+  if (outputFormat === 'anthropic') {
+    const normalizedMessages = [];
+    if (body.system) {
+      const sysText = Array.isArray(body.system)
+        ? body.system.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).filter(Boolean).join('\n')
+        : String(body.system);
+      if (sysText) {
+        normalizedMessages.push({ role: 'system', content: sysText });
+      }
+      delete body.system;
+    }
+    for (const msg of (Array.isArray(body.messages) ? body.messages : [])) {
+      const text = Array.isArray(msg.content)
+        ? msg.content.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).filter(Boolean).join('\n')
+        : (typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content || ''));
+      normalizedMessages.push({
+        role: msg.role || 'user',
+        content: text
+      });
+    }
+    body.messages = normalizedMessages;
+  }
+
+  return body;
+}
+
+async function dispatchToProvider(providerId, account, model, body, clientRes, options) {
+  if (providerId === 'gemini') {
+    return callGemini(account, model, body, clientRes, options);
+  }
+  if (providerId === 'claude') {
+    return callClaude(account, model, body, clientRes, options);
+  }
+  return callOpenAiCompatible(account, model, body, clientRes, options);
+}
+
 /**
- * GET /v1/models: List available models including all combos and catalog models
+ * GET /v1/models: List available models including all active combos and catalog models
  */
 router.get('/models', checkApiKey, (req, res) => {
   const models = [];
   const catalogModels = getAllCatalogModels();
 
-  // Add catalog models sorted by Tier
   for (const m of catalogModels) {
     models.push({
       id: m.id,
@@ -57,15 +152,15 @@ router.get('/models', checkApiKey, (req, res) => {
     });
   }
 
-  // Add active combos
-  const combos = listCombos().filter(c => c.is_active !== 0);
+  const combos = listCombos().filter((c) => c.is_active !== 0);
   for (const c of combos) {
     models.push({
       id: c.name,
       object: 'model',
       created: 1700000000,
       owned_by: 'ai-router-combo',
-      description: `Virtual Combo with ${c.models.length} fallback models: ${c.models.join(' → ')}`,
+      strategy: c.strategy,
+      description: `Virtual Combo (${c.strategy}) with ${c.models.length} models: ${c.models.join(' → ')}`,
       models: c.models
     });
   }
@@ -74,47 +169,35 @@ router.get('/models', checkApiKey, (req, res) => {
 });
 
 /**
- * POST /v1/chat/completions: OpenAI compatible chat completion with 2-Tier Fallback Loop
- * 
- * 2-Tier Fallback Algorithm:
- * - Outer Loop: Iterate through Combo models in priority order (Model 1 -> Model 2 -> Model 3...).
- * - Inner Loop: For each model, attempt with Account 1. If Account 1 hits rate-limit (429) or fails,
- *   rotate to Account 2 on the SAME model.
- * - Only when all accounts for Model 1 are exhausted does it cascade down to Model 2.
+ * Unified Inference Handler for OpenAI (/v1/chat/completions, /v1/responses) and Anthropic (/v1/messages)
  */
-/**
- * Unified Chat Completion and OpenAI Responses Handler with 2-Tier Fallback Loop
- */
-async function handleChatOrResponse(req, res, isResponses = false) {
+async function handleInferenceRequest(req, res, outputFormat = 'openai') {
   const startTime = Date.now();
   const requestId = 'req_' + Math.random().toString(36).substring(2, 10);
-  const requestedModel = req.body.model || (isResponses ? 'gpt-5.6-sol' : 'gemini-3.8-flash-high');
+  const body = normalizeRequestBody(req.body, outputFormat);
+  const defaultModel = outputFormat === 'responses'
+    ? 'gpt-5.6-sol'
+    : (outputFormat === 'anthropic' ? 'claude-3-7-sonnet' : 'gemini-3.8-flash-high');
+  const requestedModel = body.model || defaultModel;
 
-  // Normalize Responses API input to standard messages if needed
-  if (isResponses && req.body.input && !req.body.messages) {
-    if (Array.isArray(req.body.input)) {
-      req.body.messages = req.body.input.map(item => ({
-        role: item.role || 'user',
-        content: typeof item.content === 'string' ? item.content : JSON.stringify(item.content)
-      }));
-    } else if (typeof req.body.input === 'string') {
-      req.body.messages = [{ role: 'user', content: req.body.input }];
-    }
-  }
-
-  // 1. Resolve Combos or build universal dynamic candidate chain
+  // 1. Resolve Combo or dynamic candidate chain
   const combo = getComboByName(requestedModel);
   if (combo && combo.is_active === 0) {
-    return res.status(400).json({
-      error: {
-        message: `Combo '${requestedModel}' is currently disabled.`,
-        type: 'invalid_request_error'
-      }
-    });
+    return sendProxyError(
+      res,
+      400,
+      `Combo '${requestedModel}' is currently disabled.`,
+      'invalid_request_error',
+      outputFormat
+    );
   }
+
   let candidateChain = [];
+  let comboStrategy = 'direct';
   if (combo && combo.models.length > 0) {
-    candidateChain = combo.models.map(m => ({
+    comboStrategy = combo.strategy || 'fallback';
+    const orderedModels = orderComboModels(combo);
+    candidateChain = orderedModels.map((m) => ({
       providerId: detectProviderForModel(m),
       model: m
     }));
@@ -124,8 +207,9 @@ async function handleChatOrResponse(req, res, isResponses = false) {
 
   let lastError = null;
   let requestHandled = false;
+  const agentRole = inferAgentRole(requestedModel);
 
-  // Outer Loop: Cross-Provider Candidate Fallback Chain
+  // Outer Loop: Cross-Provider Candidate Chain
   for (let cIdx = 0; cIdx < candidateChain.length; cIdx++) {
     const candidate = candidateChain[cIdx];
     const currentModel = candidate.model;
@@ -133,7 +217,7 @@ async function handleChatOrResponse(req, res, isResponses = false) {
     const activeAccounts = getActiveAccountsForProvider(providerId, currentModel);
 
     if (!activeAccounts || activeAccounts.length === 0) {
-      lastError = new Error(`No active accounts configured for provider '${providerId}' (model: ${currentModel})`);
+      lastError = new Error(`No healthy active accounts configured for provider '${providerId}' (model: ${currentModel})`);
       continue;
     }
 
@@ -141,13 +225,7 @@ async function handleChatOrResponse(req, res, isResponses = false) {
     for (let aIdx = 0; aIdx < activeAccounts.length; aIdx++) {
       const account = activeAccounts[aIdx];
       const accountIdentifier = account.email || account.name;
-      const agentRole = requestedModel.includes('plan') ? 'planner'
-        : requestedModel.includes('code') ? 'coder'
-        : requestedModel.includes('test') ? 'tester'
-        : requestedModel.includes('review') ? 'reviewer'
-        : 'general';
 
-      // Track active request for Glowing Topology Graph
       addActiveRequest(requestId, {
         provider: providerId,
         accountName: accountIdentifier,
@@ -156,34 +234,32 @@ async function handleChatOrResponse(req, res, isResponses = false) {
         agentRole
       });
 
-      // Set routing diagnostic headers for UI inspector
       try {
         res.setHeader('X-AI-Router-Account', accountIdentifier);
         res.setHeader('X-AI-Router-Model', currentModel);
         res.setHeader('X-AI-Router-Provider', providerId);
         res.setHeader('X-AI-Router-Role', agentRole);
-        res.setHeader('Access-Control-Expose-Headers', 'X-AI-Router-Account, X-AI-Router-Model, X-AI-Router-Provider, X-AI-Router-Role');
+        res.setHeader('X-AI-Router-Strategy', comboStrategy);
+        res.setHeader(
+          'Access-Control-Expose-Headers',
+          'X-AI-Router-Account, X-AI-Router-Model, X-AI-Router-Provider, X-AI-Router-Role, X-AI-Router-Strategy'
+        );
       } catch (_) {}
 
       try {
-        let tokenStats = { promptTokens: 0, completionTokens: 0 };
+        const tokenStats = await dispatchToProvider(
+          providerId,
+          account,
+          currentModel,
+          body,
+          res,
+          { outputFormat }
+        );
 
-        // Dispatch to provider adapter
-        if (providerId === 'gemini') {
-          tokenStats = await callGemini(account, currentModel, req.body, res, isResponses);
-        } else if (providerId === 'claude') {
-          tokenStats = await callClaude(account, currentModel, req.body, res);
-        } else {
-          // codex or custom
-          tokenStats = await callOpenAiCompatible(account, currentModel, req.body, res, isResponses);
-        }
-
-        // Request succeeded! Record usage and success
         removeActiveRequest(requestId);
         recordAccountSuccess(account.id);
 
         const durationMs = Date.now() - startTime;
-        // Passive Model Sniffing: register verified model into discovered_models catalog
         setImmediate(() => {
           try {
             const { recordDiscoveredModel } = require('../services/modelDiscoveryService');
@@ -193,6 +269,7 @@ async function handleChatOrResponse(req, res, isResponses = false) {
             });
           } catch (_) {}
         });
+
         logUsage({
           provider: providerId,
           account_id: account.id,
@@ -207,61 +284,217 @@ async function handleChatOrResponse(req, res, isResponses = false) {
         });
 
         requestHandled = true;
-        return; // Complete!
+        return;
       } catch (err) {
         removeActiveRequest(requestId);
         console.warn(`[Universal Router] Candidate '${providerId}/${currentModel}' failed on account '${accountIdentifier}': ${err.message}`);
         recordAccountError(account.id, err.message);
 
-        const isQuotaErr = err.status === 429 || 
-          String(err.message).includes('429') || 
-          String(err.message).includes('RESOURCE_EXHAUSTED') || 
-          String(err.message).toLowerCase().includes('quota');
+        const classified = classifyUpstreamError(err);
 
-        if (isQuotaErr) {
+        if (classified.isQuota) {
           console.warn(`[Universal Router] Quota limit triggered on ${accountIdentifier}. Executing automated failover...`);
           handleQuotaExhausted(account.id, currentModel);
+          if (providerId === 'gemini' && account.email) {
+            try {
+              const { markAccountExhausted } = require('../services/antigravityMitmService');
+              markAccountExhausted(account.email, 15 * 60 * 1000, 'proxy_429');
+            } catch (_) {}
+          }
         }
 
         lastError = err;
 
-        // If streaming headers were already sent to client, cannot fallback mid-stream
         if (res.headersSent) {
           return;
         }
 
-        // Rotate to next account in inner loop!
+        if (classified.isNonRetriableClientError) {
+          return sendProxyError(
+            res,
+            classified.status || 400,
+            err.message,
+            'invalid_request_error',
+            outputFormat
+          );
+        }
+
+        if (classified.isContextLength) {
+          // Break inner account loop to cascade immediately to next model in chain
+          break;
+        }
+
         continue;
       }
     }
 
-    // All accounts exhausted for current candidate, outer loop cascades to next provider in candidate chain
-    console.warn(`[Universal Router] All accounts failed for '${providerId}' (${currentModel}), auto-bridging to next provider in fallback chain...`);
+    console.warn(`[Universal Router] All accounts failed for '${providerId}' (${currentModel}), cascading to next candidate in chain...`);
   }
 
-  // If all models and accounts in the combo failed
   if (!res.headersSent && !requestHandled) {
-    res.status(502).json({
-      error: {
-        message: `All models and accounts in combo failed. Last error: ${lastError ? lastError.message : 'No accounts available'}`,
-        type: 'router_exhaustion_error'
-      }
-    });
+    return sendProxyError(
+      res,
+      502,
+      `All models and accounts in combo failed. Last error: ${lastError ? lastError.message : 'No accounts available'}`,
+      'router_exhaustion_error',
+      outputFormat
+    );
   }
 }
 
 /**
- * POST /v1/chat/completions: OpenAI compatible chat completion with 2-Tier Fallback Loop
+ * Dry-run or live diagnostic test for a Combo without impacting production round-robin cursor
+ */
+async function runComboDiagnostics(combo, { mode = 'live', prompt, timeoutMs = 15000 } = {}) {
+  const orderedModels = orderComboModels(combo, { advanceCursor: false });
+  const chainAudit = orderedModels.map((modelId) => {
+    const provider = detectProviderForModel(modelId);
+    const accounts = getActiveAccountsForProvider(provider, modelId);
+    return {
+      model: modelId,
+      provider,
+      readyAccounts: accounts.length,
+      sampleAccount: accounts[0] ? (accounts[0].email || accounts[0].name) : null,
+      status: accounts.length > 0 ? 'ready' : 'unavailable'
+    };
+  });
+
+  const firstReady = chainAudit.find((a) => a.readyAccounts > 0) || null;
+  if (mode === 'dry-run' || !firstReady) {
+    return {
+      ok: Boolean(firstReady),
+      mode: 'dry-run',
+      comboName: combo.name,
+      strategy: combo.strategy || 'fallback',
+      selectedModel: firstReady ? firstReady.model : null,
+      selectedProvider: firstReady ? firstReady.provider : null,
+      selectedAccount: firstReady ? firstReady.sampleAccount : null,
+      latencyMs: 0,
+      replyPreview: '',
+      attempts: [],
+      chainAudit,
+      error: firstReady ? null : 'Không có tài khoản khả dụng nào cho chuỗi model trong combo'
+    };
+  }
+
+  const testBody = {
+    messages: [{ role: 'user', content: prompt || 'Reply with OK only.' }],
+    max_tokens: 16,
+    temperature: 0,
+    stream: false
+  };
+
+  const attempts = [];
+  let lastError = null;
+
+  for (const currentModel of orderedModels) {
+    const providerId = detectProviderForModel(currentModel);
+    const accounts = getActiveAccountsForProvider(providerId, currentModel);
+
+    if (!accounts || accounts.length === 0) {
+      attempts.push({
+        model: currentModel,
+        provider: providerId,
+        account: null,
+        ok: false,
+        status: 0,
+        latencyMs: 0,
+        error: `Không có tài khoản sẵn sàng cho ${providerId}`
+      });
+      continue;
+    }
+
+    for (const account of accounts) {
+      const accountIdentifier = account.email || account.name;
+      const t0 = Date.now();
+      try {
+        const result = await dispatchToProvider(
+          providerId,
+          account,
+          currentModel,
+          testBody,
+          null,
+          { outputFormat: 'openai', timeoutMs, captureOnly: true }
+        );
+        const latencyMs = Date.now() - t0;
+        attempts.push({
+          model: currentModel,
+          provider: providerId,
+          account: accountIdentifier,
+          ok: true,
+          status: 200,
+          latencyMs
+        });
+        return {
+          ok: true,
+          mode: 'live',
+          comboName: combo.name,
+          strategy: combo.strategy || 'fallback',
+          selectedModel: currentModel,
+          selectedProvider: providerId,
+          selectedAccount: accountIdentifier,
+          latencyMs,
+          replyPreview: String(result?.replyText || 'OK').slice(0, 200),
+          attempts,
+          chainAudit
+        };
+      } catch (err) {
+        const latencyMs = Date.now() - t0;
+        const classified = classifyUpstreamError(err);
+        lastError = err;
+        attempts.push({
+          model: currentModel,
+          provider: providerId,
+          account: accountIdentifier,
+          ok: false,
+          status: classified.status || 500,
+          latencyMs,
+          error: err.message
+        });
+        if (classified.isNonRetriableClientError) {
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    mode: 'live',
+    comboName: combo.name,
+    strategy: combo.strategy || 'fallback',
+    selectedModel: null,
+    selectedProvider: null,
+    selectedAccount: null,
+    latencyMs: 0,
+    replyPreview: '',
+    attempts,
+    chainAudit,
+    error: lastError ? lastError.message : 'Tất cả model và tài khoản trong combo đều thất bại'
+  };
+}
+
+/**
+ * POST /v1/chat/completions: OpenAI compatible chat completion
  */
 router.post('/chat/completions', checkApiKey, (req, res) => {
-  return handleChatOrResponse(req, res, false);
+  return handleInferenceRequest(req, res, 'openai');
 });
 
 /**
  * POST /v1/responses: OpenAI Responses API (native protocol for OpenAI Codex CLI/Desktop)
  */
 router.post('/responses', checkApiKey, (req, res) => {
-  return handleChatOrResponse(req, res, true);
+  return handleInferenceRequest(req, res, 'responses');
 });
+
+/**
+ * POST /v1/messages: Anthropic Messages API (native protocol for Claude Code / Anthropic SDK)
+ */
+router.post('/messages', checkApiKey, (req, res) => {
+  return handleInferenceRequest(req, res, 'anthropic');
+});
+
+router.runComboDiagnostics = runComboDiagnostics;
 
 module.exports = router;

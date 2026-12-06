@@ -88,49 +88,49 @@ function getDefaultRolesAndPolicy() {
       id: 'planner',
       name: 'Architect Planner (Lên Kế Hoạch & Phân Tích)',
       primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash-high', 'gemini-3.8-flash', 'gemini-3.8-flash-medium'],
+      fallbackChain: ['gemini-3.8-flash', 'gemini-3.8-flash-medium'],
       description: 'Phân tích yêu cầu, bóc tách luồng dữ liệu, lập task list kiến trúc và phân tích Tư Duy Ngược'
     },
     coder: {
       id: 'coder',
       name: 'Lead Coder (Sinh Mã Nguồn)',
       primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash-high', 'gemini-3.8-flash', 'gemini-3.8-flash-medium'],
+      fallbackChain: ['gemini-3.8-flash', 'gemini-3.8-flash-medium'],
       description: 'Sinh mã nguồn tuân thủ Feature-Sliced / 5-Layer và design system'
     },
     tester: {
       id: 'tester',
       name: 'Automated Tester (Kiểm Thử)',
       primaryModel: 'gemini-3.8-flash',
-      fallbackChain: ['gemini-3.8-flash-high', 'gemini-3.8-flash', 'gemini-3.8-flash-medium'],
+      fallbackChain: ['gemini-3.8-flash-high', 'gemini-3.8-flash-medium'],
       description: 'Chạy kiểm thử tự động, linter và sửa lỗi biên dịch phát sinh'
     },
     review_functional: {
       id: 'review_functional',
       name: 'Reviewer 1 — Chức Năng & Nghiệp Vụ',
       primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash-high', 'gemini-3.8-flash'],
+      fallbackChain: ['gemini-3.8-flash'],
       description: 'Đối chiếu mã nguồn với yêu cầu bài toán: chức năng đã đạt mục tiêu chưa'
     },
     review_architecture: {
       id: 'review_architecture',
       name: 'Reviewer 2 — Kiến Trúc & Clean Code',
       primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash-high', 'gemini-3.8-flash'],
+      fallbackChain: ['gemini-3.8-flash'],
       description: 'Kiểm tra phân lập tầng kiến trúc, Cognitive Complexity <= 30'
     },
     review_security: {
       id: 'review_security',
       name: 'Reviewer 3 — Bảo Mật OWASP & SonarLint',
       primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash-high', 'gemini-3.8-flash-medium'],
+      fallbackChain: ['gemini-3.8-flash-medium'],
       description: 'Thẩm định lỗ hổng bảo mật: SQL Injection, IDOR, rò rỉ token, sanitize input'
     },
     ask: {
       id: 'ask',
       name: 'Principal Advisor (Cố Vấn Kỹ Thuật Trưởng & Multi-Persona)',
       primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash-high', 'o3-mini', 'gpt-4o', 'gemini-3.8-flash', 'gemini-2.5-pro'],
+      fallbackChain: ['o3-mini', 'gpt-4o', 'gemini-3.8-flash', 'gemini-2.5-pro'],
       description: 'Tư vấn kỹ thuật chuyên sâu, tranh luận 4 góc nhìn chuyên gia (Systems, Strategy, Scalability, Risk), Read-only'
     },
     pipelinePolicy: {
@@ -148,20 +148,53 @@ function getDefaultRolesAndPolicy() {
   };
 }
 
+function normalizeRolesConfig(rolesInput = {}) {
+  const defaults = getDefaultRolesAndPolicy();
+  const input = rolesInput && typeof rolesInput === 'object' ? rolesInput : {};
+  const roleKeys = ['planner', 'coder', 'tester', 'review_functional', 'review_architecture', 'review_security', 'ask'];
+  const normalized = {
+    ...defaults,
+    ...input
+  };
+
+  for (const key of roleKeys) {
+    const mergedRole = {
+      ...defaults[key],
+      ...(input[key] || {})
+    };
+    const primary = mergedRole.primaryModel || defaults[key].primaryModel;
+    const rawChain = Array.isArray(mergedRole.fallbackChain) ? mergedRole.fallbackChain : [];
+    const seen = new Set([primary]);
+    const dedupedChain = [];
+    for (const m of rawChain) {
+      if (m && !seen.has(m)) {
+        seen.add(m);
+        dedupedChain.push(m);
+      }
+    }
+    normalized[key] = {
+      ...mergedRole,
+      primaryModel: primary,
+      fallbackChain: dedupedChain
+    };
+  }
+
+  normalized.pipelinePolicy = {
+    ...defaults.pipelinePolicy,
+    ...(input.pipelinePolicy || {}),
+    planningModel: normalized.planner.primaryModel,
+    askModel: normalized.ask.primaryModel
+  };
+
+  return normalized;
+}
+
 function loadRoles() {
   try {
     const rolesPath = getAgentRolesPath();
     if (fs.existsSync(rolesPath)) {
       const data = JSON.parse(fs.readFileSync(rolesPath, 'utf8'));
-      const defaults = getDefaultRolesAndPolicy();
-      return {
-        ...defaults,
-        ...data,
-        pipelinePolicy: {
-          ...defaults.pipelinePolicy,
-          ...(data.pipelinePolicy || {})
-        }
-      };
+      return normalizeRolesConfig(data);
     }
   } catch (err) {}
   return getDefaultRolesAndPolicy();
@@ -174,8 +207,8 @@ function generateSkillsTemplates(rolesInput = null) {
   const plannerModel = roles.planner?.primaryModel || 'gemini-3.8-flash-high';
   const coderModel = roles.coder?.primaryModel || 'gemini-3.8-flash-high';
   const testerModel = roles.tester?.primaryModel || 'gemini-3.8-flash';
-  const planningModel = policy.planningModel || plannerModel;
-  const askModel = policy.askModel || roles.ask?.primaryModel || plannerModel;
+  const planningModel = roles.planner?.primaryModel || policy.planningModel || plannerModel;
+  const askModel = roles.ask?.primaryModel || policy.askModel || plannerModel;
 
   const todoContent = `---
 name: todo
@@ -1348,6 +1381,24 @@ function syncAllSkillsToTarget(target = 'antigravity', skillIds = null) {
   };
 }
 
+// Persist roles config to combos.json and re-sync only already-installed skill targets
+function saveRolesAndSyncSkills(rolesInput) {
+  const normalizedRoles = normalizeRolesConfig(rolesInput);
+  const rolesFile = getAgentRolesPath();
+  fs.mkdirSync(path.dirname(rolesFile), { recursive: true });
+  fs.writeFileSync(rolesFile, JSON.stringify(normalizedRoles, null, 2), 'utf8');
+
+  const currentStatus = getGlobalSkillsStatus();
+  if (currentStatus && currentStatus.targets) {
+    for (const [key, target] of Object.entries(currentStatus.targets)) {
+      if (target.installed) {
+        syncSkills(key, normalizedRoles);
+      }
+    }
+  }
+  return normalizedRoles;
+}
+
 // Empty startup hook - pure startup mode (No unsolicited file writes)
 function initGlobalSkillsOnStartup() {
   // PURE STARTUP: We intentionally do NOT auto-write skills to the filesystem on server boot.
@@ -1367,7 +1418,9 @@ module.exports = {
   getAgentTargetsMeta,
   getDisabledSkillsDir,
   getDefaultRolesAndPolicy,
+  normalizeRolesConfig,
   loadRoles,
+  saveRolesAndSyncSkills,
   parseSkillMarkdown,
   buildSkillMarkdown,
   syncSkills,

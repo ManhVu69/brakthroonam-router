@@ -64,6 +64,7 @@ function initTables(db) {
       name TEXT NOT NULL UNIQUE,
       strategy TEXT DEFAULT 'fallback',
       models TEXT NOT NULL,
+      weights TEXT DEFAULT '{}',
       is_active INTEGER DEFAULT 1,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -106,6 +107,9 @@ function initTables(db) {
   const comboCols = db.prepare("PRAGMA table_info(combos)").all().map(c => c.name);
   if (!comboCols.includes('is_active')) {
     try { db.exec("ALTER TABLE combos ADD COLUMN is_active INTEGER DEFAULT 1"); } catch {}
+  }
+  if (!comboCols.includes('weights')) {
+    try { db.exec("ALTER TABLE combos ADD COLUMN weights TEXT DEFAULT '{}'"); } catch {}
   }
 
   // Migrate missing columns if upgrading
@@ -225,6 +229,7 @@ function initTables(db) {
         host: '0.0.0.0',
         mitmFailoverPolicy: 'smart_downgrade',
         mitmRespectRouterPriority: true,
+        mitmFallbackCombo: '',
         providerStrategies: {
           gemini: { fallbackStrategy: 'round-robin', stickyLimit: 3 },
           codex: { fallbackStrategy: 'round-robin', stickyLimit: 3 },
@@ -242,6 +247,10 @@ function initTables(db) {
       }
       if (cfg.mitmRespectRouterPriority === undefined) {
         cfg.mitmRespectRouterPriority = true;
+        changed = true;
+      }
+      if (cfg.mitmFallbackCombo === undefined) {
+        cfg.mitmFallbackCombo = '';
         changed = true;
       }
       if (changed) {

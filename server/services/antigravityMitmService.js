@@ -421,10 +421,11 @@ function getMitmSettings() {
     const cfg = row ? JSON.parse(row.value || '{}') : {};
     return {
       failoverPolicy: cfg.mitmFailoverPolicy === 'strict' ? 'strict' : 'smart_downgrade',
-      respectRouterPriority: cfg.mitmRespectRouterPriority !== false
+      respectRouterPriority: cfg.mitmRespectRouterPriority !== false,
+      fallbackCombo: typeof cfg.mitmFallbackCombo === 'string' ? cfg.mitmFallbackCombo.trim() : ''
     };
   } catch (_) {
-    return { failoverPolicy: 'smart_downgrade', respectRouterPriority: true };
+    return { failoverPolicy: 'smart_downgrade', respectRouterPriority: true, fallbackCombo: '' };
   }
 }
 
@@ -492,9 +493,51 @@ function accountSupportsModel(accRow, modelId) {
   return true;
 }
 
+function normalizeAntigravityComboModel(modelId) {
+  const m = String(modelId || '').trim();
+  if (m === 'claude-opus-4.6') return 'claude-opus-4-6-thinking';
+  if (m === 'claude-sonnet-4.6') return 'claude-sonnet-4-6';
+  if (m === 'gpt-oss-120b') return 'gpt-oss-120b-medium';
+  if (m === 'gemini-3.8-flash') return 'gemini-3.8-flash-medium';
+  return m;
+}
+
 function resolveSmartDowngradeModel(requestedModel, accRow) {
   const req = String(requestedModel || '');
   const lower = req.toLowerCase();
+
+  // Consult user-bound MITM Fallback Combo first when configured and active
+  const { fallbackCombo } = getMitmSettings();
+  if (fallbackCombo) {
+    try {
+      const { getComboByName } = require('./comboService');
+      const { detectProviderForModel } = require('./providerService');
+      const combo = getComboByName(fallbackCombo, { activeOnly: true });
+      if (combo && Array.isArray(combo.models) && combo.models.length > 0) {
+        const seen = new Set();
+        const comboCandidates = [];
+        for (const rawModel of combo.models) {
+          if (detectProviderForModel(rawModel) !== 'gemini') continue;
+          const norm = normalizeAntigravityComboModel(rawModel);
+          if (norm && !seen.has(norm)) {
+            seen.add(norm);
+            comboCandidates.push(norm);
+          }
+        }
+        for (const cand of comboCandidates) {
+          if (cand !== req && accountSupportsModel(accRow, cand)) {
+            return { model: cand, isDowngraded: true };
+          }
+        }
+        for (const cand of comboCandidates) {
+          if (accountSupportsModel(accRow, cand)) {
+            return { model: cand, isDowngraded: cand !== req };
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   let candidates = ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'gemini-3-flash', 'gemini-3.5-flash-lite'];
 
   if (lower.endsWith('-xhigh')) {
@@ -1509,7 +1552,7 @@ function getMitmStatus() {
   const db = getDb();
   const totalGemini = db.prepare("SELECT COUNT(*) as c FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1").get().c;
   const currentP1 = db.prepare("SELECT email, name, account_tier, account_tier_label FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1 ORDER BY priority ASC, created_at ASC LIMIT 1").get();
-  const { failoverPolicy, respectRouterPriority } = getMitmSettings();
+  const { failoverPolicy, respectRouterPriority, fallbackCombo } = getMitmSettings();
   const hostsConfigured = isHostsConfigured();
   const caInstalled = isCaTrustedInWindows();
 
@@ -1528,6 +1571,7 @@ function getMitmStatus() {
     } : null,
     failoverPolicy,
     respectRouterPriority,
+    fallbackCombo,
     latestActivity: getLatestMitmActivity(),
     certPath: CA_CRT_PATH
   };
@@ -1551,6 +1595,7 @@ module.exports = {
   markModelUnsupported,
   isModelRuntimeUnsupported,
   restoreAccountPriorityIfDemoted,
+  recoverStaleDemotedAccountsInDb,
   getActiveStandbyAccount,
   getRecentMitmLogs,
   clearRecentMitmLogs,
