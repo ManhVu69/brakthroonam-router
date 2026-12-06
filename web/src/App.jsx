@@ -4,16 +4,18 @@ import GatewayProvidersView from './components/GatewayProvidersView';
 import QuotaTrackerView from './components/QuotaTrackerView';
 import SkillsView from './components/SkillsView';
 import CombosView from './components/CombosView';
+import WorkflowView from './components/WorkflowView';
 import TaskExecutionView from './components/TaskExecutionView';
 import UsageView from './components/UsageView';
 import SettingsView from './components/SettingsView';
 import DonateView from './components/DonateView';
 import ErrorBoundary from './components/ErrorBoundary';
 
-const VALID_TABS = ['provider', 'gateway', 'quotas', 'skills', 'combos', 'tasks', 'usage', 'settings', 'donate'];
+const VALID_TABS = ['provider', 'gateway', 'quotas', 'skills', 'combos', 'workflow', 'tasks', 'usage', 'settings', 'donate'];
 
 function getTabFromHash() {
   const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+  if (raw.startsWith('combos/roles')) return 'workflow';
   const root = raw.split('/')[0].split('?')[0];
   if (root === 'gateway') return 'provider';
   return VALID_TABS.includes(root) ? root : 'provider';
@@ -84,6 +86,10 @@ export default function App() {
 
             {currentTab === 'combos' && (
               <CombosView />
+            )}
+
+            {currentTab === 'workflow' && (
+              <WorkflowView />
             )}
 
             {currentTab === 'tasks' && (

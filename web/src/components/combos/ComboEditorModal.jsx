@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  Save, X, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, Search
+  Save, X, Plus, Trash2, ChevronUp, ChevronDown, GripVertical, Search, Sparkles
 } from 'lucide-react';
 import CustomSelect from '../CustomSelect';
 import {
   STRATEGY_OPTIONS,
   PROVIDER_SHORT,
+  PRESET_TEMPLATES,
   validateComboNameClient,
   inferClientProvider,
   isCatalogModelConnected,
@@ -159,6 +160,32 @@ export default function ComboEditorModal({
         </div>
 
         <div className="combos-modal-body">
+          {!editingId && (
+            <div className="combos-modal-presets">
+              <span className="combos-modal-presets-label">
+                <Sparkles size={12} /> Gợi ý nhanh:
+              </span>
+              {PRESET_TEMPLATES.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`combos-preset-chip ${comboName === preset.name ? 'is-active' : ''}`}
+                  onClick={() => {
+                    const isPresetName = !comboName.trim() || PRESET_TEMPLATES.some((p) => p.name === comboName.trim());
+                    if (isPresetName) {
+                      setComboName(preset.name);
+                    }
+                    setSelectedModels([...preset.models]);
+                    setWeights(preset.models.reduce((acc, m) => ({ ...acc, [m]: 1 }), {}));
+                  }}
+                  title={`Điền nhanh chuỗi mẫu ${preset.name} (${preset.models.length} models)`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 'var(--space-3)' }}>
             <div>
               <label className="combos-field-label">Tên Combo (Virtual Model ID) *</label>
@@ -179,6 +206,7 @@ export default function ComboEditorModal({
               <label className="combos-field-label">Chiến Lược Định Tuyến</label>
               <CustomSelect
                 size="md"
+                menuAlign="right"
                 ariaLabel="Chiến lược điều phối combo"
                 value={strategy}
                 onChange={(val) => setStrategy(val)}

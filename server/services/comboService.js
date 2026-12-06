@@ -352,7 +352,7 @@ function getCombosWithTelemetry() {
              AVG(CASE WHEN duration_ms > 0 THEN duration_ms ELSE NULL END) as avgLatencyMs,
              MAX(timestamp) as lastUsedAt
       FROM usage_logs
-      WHERE timestamp >= datetime('now', '-24 hours') AND requested_model IS NOT NULL
+      WHERE datetime(timestamp) >= datetime('now', '-24 hours') AND requested_model IS NOT NULL
       GROUP BY requested_model
     `).all();
     for (const r of rows) {

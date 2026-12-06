@@ -1,7 +1,19 @@
 export const STRATEGY_OPTIONS = [
-  { value: 'fallback', label: '2-Tier Fallback (Xoay tài khoản + Trượt model dự phòng)' },
-  { value: 'round-robin', label: 'Round-Robin (Chia đều luân phiên qua các model + Fallback)' },
-  { value: 'weighted', label: 'Weighted (Phân bổ theo trọng số % từng model + Fallback)' }
+  {
+    value: 'fallback',
+    label: '2-Tier Fallback',
+    description: 'Xoay hết tài khoản ở model #1 rồi mới trượt xuống dự phòng'
+  },
+  {
+    value: 'round-robin',
+    label: 'Round-Robin',
+    description: 'Chia đều request luân phiên qua các model + tự fallback'
+  },
+  {
+    value: 'weighted',
+    label: 'Weighted (Trọng số %)',
+    description: 'Phân bổ lưu lượng theo trọng số % từng model + tự fallback'
+  }
 ];
 
 export const STRATEGY_LABELS = {
@@ -9,6 +21,39 @@ export const STRATEGY_LABELS = {
   'round-robin': 'Round-Robin',
   weighted: 'Weighted'
 };
+
+export const PRESET_TEMPLATES = [
+  {
+    id: 'plan',
+    name: 'combo-plan',
+    label: 'plan',
+    models: ['gemini-3.8-flash-high', 'o3-mini', 'gemini-3.8-flash', 'gemini-2.5-pro']
+  },
+  {
+    id: 'code',
+    name: 'combo-code',
+    label: 'code',
+    models: ['gemini-3.8-flash-high', 'gpt-4o', 'gemini-3.8-flash', 'gemini-3.8-flash-medium']
+  },
+  {
+    id: 'test',
+    name: 'combo-test',
+    label: 'test',
+    models: ['gemini-3.8-flash', 'gpt-4o-mini', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low']
+  },
+  {
+    id: 'review',
+    name: 'combo-review',
+    label: 'review',
+    models: ['gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'o1', 'gemini-3.8-flash']
+  },
+  {
+    id: 'ask',
+    name: 'combo-ask',
+    label: 'ask',
+    models: ['gemini-3.8-flash-high', 'o3-mini', 'gpt-4o', 'gemini-3.8-flash', 'gemini-2.5-pro']
+  }
+];
 
 export const PROVIDER_SHORT = {
   gemini: 'GM',

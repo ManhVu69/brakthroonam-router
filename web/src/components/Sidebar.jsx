@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo, Radio, AlertTriangle, Sparkles } from 'lucide-react';
+import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo, Radio, AlertTriangle, Sparkles, Workflow } from 'lucide-react';
 
 export default function Sidebar({ currentTab, setCurrentTab, status }) {
   const [copied, setCopied] = useState(false);
@@ -46,6 +46,7 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
     { id: 'quotas', label: 'Quota Tracker', icon: Gauge },
     { id: 'skills', label: 'Skills', icon: Sparkles },
     { id: 'combos', label: 'Combos', icon: Cpu },
+    { id: 'workflow', label: 'Workflow', icon: Workflow },
     { id: 'tasks', label: 'Task Execution', icon: ListTodo },
     { id: 'usage', label: 'Usage & Analytics', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },

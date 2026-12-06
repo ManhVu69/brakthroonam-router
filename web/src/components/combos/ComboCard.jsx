@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
-  Cpu, Copy, Check, Edit2, Trash2, ArrowRight, Play, Loader2, X,
+  Cpu, Copy, Check, CopyPlus, Edit2, Trash2, ArrowRight, Play, Loader2, X,
   CheckCircle2, AlertTriangle, Activity
 } from 'lucide-react';
 import {
@@ -11,6 +11,8 @@ import {
   computeWeightShares
 } from './comboUtils';
 
+const MAX_VISIBLE_MODELS = 4;
+
 export default function ComboCard({
   combo,
   catalogModels,
@@ -19,22 +21,32 @@ export default function ComboCard({
   testResult,
   onToggle,
   onCopy,
+  onDuplicate,
   onEdit,
   onDelete,
   onRunTest,
   onDismissTest
 }) {
+  const [expandedChain, setExpandedChain] = useState(false);
+
   const isActive = combo.is_active !== 0;
   const isTesting = testingComboId === combo.id;
   const strategy = combo.strategy || 'fallback';
   const strategyLabel = STRATEGY_LABELS[strategy] || '2-Tier Fallback';
   const modelHealth = Array.isArray(combo.modelHealth) ? combo.modelHealth : [];
-  const totalModels = combo.models?.length || 0;
+  const allModels = combo.models || [];
+  const totalModels = allModels.length;
+  const hasHiddenModels = totalModels > MAX_VISIBLE_MODELS;
+  const visibleModels = expandedChain || !hasHiddenModels
+    ? allModels
+    : allModels.slice(0, MAX_VISIBLE_MODELS);
+  const hiddenCount = totalModels - MAX_VISIBLE_MODELS;
+
   const readyModelsCount = typeof combo.readyModelsCount === 'number'
     ? combo.readyModelsCount
     : modelHealth.filter((h) => h.status === 'ready').length;
   const stats = combo.stats || { requests24h: 0, okRequests24h: 0, avgLatencyMs: 0, lastActualModel: null };
-  const shares = strategy === 'weighted' ? computeWeightShares(combo.models, combo.weights) : null;
+  const shares = strategy === 'weighted' ? computeWeightShares(allModels, combo.weights) : null;
 
   const readyBadgeClass = readyModelsCount === 0
     ? 'is-peach'
@@ -52,9 +64,18 @@ export default function ComboCard({
           <div style={{ minWidth: 0 }}>
             <div className="combo-card-name-row">
               <span className="combo-card-name">{combo.name}</span>
-              <span className={`combos-status-badge ${isActive ? '' : 'is-muted'}`}>
-                {isActive ? 'Đang bật' : 'Đã tắt'}
-              </span>
+              <button
+                type="button"
+                className={`combo-name-copy-btn ${isCopied ? 'is-copied' : ''}`}
+                onClick={() => onCopy(combo.name, combo.id)}
+                title={isCopied ? 'Đã copy ID combo' : `Copy "${combo.name}"`}
+                aria-label={`Copy ${combo.name}`}
+              >
+                {isCopied ? <Check size={12} /> : <Copy size={12} />}
+              </button>
+              {!isActive && (
+                <span className="combos-status-badge is-muted">Đã tắt</span>
+              )}
               <span className="combos-status-badge is-peach">{strategyLabel}</span>
               <span className={`combos-status-badge ${readyBadgeClass} tnum`}>
                 {readyModelsCount}/{totalModels} sẵn sàng
@@ -106,11 +127,11 @@ export default function ComboCard({
           <button
             type="button"
             className="combos-btn-pill secondary is-sm"
-            onClick={() => onCopy(combo.name, combo.id)}
-            title="Sao chép tên combo"
+            onClick={() => onDuplicate(combo)}
+            title="Nhân bản combo này sang một combo mới"
           >
-            {isCopied ? <Check size={13} /> : <Copy size={13} />}
-            <span>{isCopied ? 'Đã copy' : 'Copy ID'}</span>
+            <CopyPlus size={13} />
+            <span>Nhân bản</span>
           </button>
 
           <button
@@ -135,9 +156,9 @@ export default function ComboCard({
         </div>
       </div>
 
-      {/* Ordered Fallback Chain Chips with Live Health */}
+      {/* Compact 1-Row Chain (Top 4 Models + Expandable "+N dự phòng") */}
       <div className="combo-chain-strip">
-        {(combo.models || []).map((m, idx) => {
+        {visibleModels.map((m, idx) => {
           const health = modelHealth[idx];
           const prov = health?.provider || inferClientProvider(m, catalogModels);
           const status = health?.status || 'offline';
@@ -153,14 +174,15 @@ export default function ComboCard({
             : status === 'cooldown'
               ? `${provName} • Đang cooldown 429 (${health.cooldownAccounts}/${health.activeAccounts} acc)`
               : `${provName} • Chưa nối tài khoản`;
+          const isPrimaryChip = idx === 0 && status !== 'offline';
 
           return (
             <React.Fragment key={`${combo.id}-${m}-${idx}`}>
               <div
-                className={`combo-chain-chip ${status === 'offline' ? 'is-offline' : ''}`}
+                className={`combo-chain-chip ${isPrimaryChip ? 'is-primary' : ''} ${status === 'offline' ? 'is-offline' : ''}`}
                 title={tooltip}
               >
-                <span className="combo-chain-rank">#{idx + 1}</span>
+                <span className="combo-chain-rank tnum">{idx + 1}</span>
                 <span className={`combo-chip-dot ${dotCls}`} />
                 <span>{m}</span>
                 <span className="combo-chip-prov">{provShort}</span>
@@ -168,12 +190,27 @@ export default function ComboCard({
                   <span className="combo-chip-weight tnum">{shares[m].percent}%</span>
                 )}
               </div>
-              {idx < combo.models.length - 1 && (
-                <ArrowRight size={14} style={{ color: 'var(--ink-secondary)', flexShrink: 0 }} />
+              {idx < visibleModels.length - 1 && (
+                strategy === 'fallback' ? (
+                  <ArrowRight size={13} className="combo-chain-sep" />
+                ) : (
+                  <span className="combo-chain-sep-dot" aria-hidden="true">·</span>
+                )
               )}
             </React.Fragment>
           );
         })}
+
+        {hasHiddenModels && (
+          <button
+            type="button"
+            className={`combo-chain-more-btn tnum ${expandedChain ? 'is-expanded' : ''}`}
+            onClick={() => setExpandedChain((prev) => !prev)}
+            title={expandedChain ? 'Thu gọn về 4 model đầu' : `Xem thêm ${hiddenCount} model dự phòng`}
+          >
+            {expandedChain ? 'Thu gọn' : `+${hiddenCount} dự phòng`}
+          </button>
+        )}
       </div>
 
       {/* Inline Expandable Diagnostic Test Result */}
