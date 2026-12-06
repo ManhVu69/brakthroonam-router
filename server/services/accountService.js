@@ -498,5 +498,6 @@ module.exports = {
   recordAccountSuccess,
   recordAccountError,
   getProviderStrategyConfig,
-  getAccountQuotaScore
+  getAccountQuotaScore,
+  sortBucketByStrategy
 };

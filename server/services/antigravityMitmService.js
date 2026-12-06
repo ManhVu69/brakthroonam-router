@@ -414,6 +414,15 @@ function classifyModelTier(modelId = '') {
   return 2;
 }
 
+function getGeminiRoutingStrategy(db) {
+  try {
+    const { getProviderStrategyConfig } = require('./accountService');
+    return getProviderStrategyConfig(db, 'gemini');
+  } catch (_) {
+    return { fallbackStrategy: 'priority', stickyLimit: 3 };
+  }
+}
+
 function getMitmSettings() {
   try {
     const db = getDb();
@@ -719,11 +728,20 @@ async function getActiveStandbyAccount(excludeEmails = [], requiredModel = null,
     ORDER BY priority ASC, last_used_at ASC, created_at ASC
   `).all();
 
-  const eligibleAccounts = accounts.filter(acc => {
+  const rawEligibleAccounts = accounts.filter(acc => {
     const emailKey = (acc.email || '').toLowerCase().trim();
     if (emailKey && excludeSet.has(emailKey)) return false;
     return true;
   });
+
+  const { fallbackStrategy, stickyLimit } = getGeminiRoutingStrategy(db);
+  let eligibleAccounts = rawEligibleAccounts;
+  try {
+    const { sortBucketByStrategy } = require('./accountService');
+    if (typeof sortBucketByStrategy === 'function') {
+      eligibleAccounts = sortBucketByStrategy(rawEligibleAccounts, fallbackStrategy, stickyLimit);
+    }
+  } catch (_) {}
 
   const forceRefresh = Boolean(options && options.forceRefresh);
 
@@ -1066,6 +1084,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
     recoverStaleDemotedAccountsInDb(db);
 
     const { failoverPolicy, respectRouterPriority } = getMitmSettings();
+    const { fallbackStrategy, stickyLimit } = getGeminiRoutingStrategy(db);
     const ideAccRow = accFromToken || (currentReqEmail
       ? db.prepare("SELECT * FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(currentReqEmail)
       : null);
@@ -1076,17 +1095,28 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
       isCurrentExhausted = true;
     }
 
-    const p1Acc = db.prepare(`
+    const activePool = db.prepare(`
       SELECT * FROM provider_accounts
       WHERE provider IN ('gemini', 'antigravity') AND is_active = 1 AND priority < 90
       ORDER BY priority ASC, last_used_at ASC, created_at ASC
-      LIMIT 1
-    `).get();
+    `).all().filter((acc) => {
+      const email = (acc.email || '').toLowerCase().trim();
+      return !email || !isAccountUnavailable(email, db);
+    });
 
-    const p1Email = (p1Acc?.email || '').toLowerCase().trim();
+    let sortedPool = activePool;
+    try {
+      const { sortBucketByStrategy } = require('./accountService');
+      if (typeof sortBucketByStrategy === 'function') {
+        sortedPool = sortBucketByStrategy(activePool, fallbackStrategy, stickyLimit);
+      }
+    } catch (_) {}
+
+    const preferredAcc = sortedPool[0] || null;
+    const preferredEmail = (preferredAcc?.email || '').toLowerCase().trim();
     const shouldOverride = Boolean(
       isCurrentExhausted ||
-      (respectRouterPriority && p1Acc && p1Email && p1Email !== ideEmail) ||
+      (respectRouterPriority && preferredAcc && preferredEmail && preferredEmail !== ideEmail) ||
       (ideAccRow && requestedModel !== 'unknown' && !accountSupportsModel(ideAccRow, requestedModel)) ||
       !ideAccRow
     );
@@ -1107,6 +1137,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
       swapReason: 'direct',
       failoverPolicy,
       respectRouterPriority,
+      routingStrategy: fallbackStrategy,
       attempts: [],
       finalized: false
     };
@@ -1129,7 +1160,11 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
         traceCtx.isDowngraded = chosen.isDowngraded;
         traceCtx.swapReason = chosen.isDowngraded
           ? 'smart_downgrade'
-          : (isCurrentExhausted ? 'proactive_cooldown' : (chosenEmail !== ideEmail ? 'priority_override' : 'direct'));
+          : (isCurrentExhausted
+            ? 'proactive_cooldown'
+            : (chosenEmail !== ideEmail
+              ? (fallbackStrategy === 'priority' ? 'priority_override' : `strategy_${fallbackStrategy}`)
+              : 'direct'));
       }
     }
 
@@ -1351,8 +1386,9 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
               const swapModel = standby.isDowngraded ? standby.effectiveModel : null;
               console.log(`[Brakthroonam MITM] 🔄 Swapping to Standby Account: ${standby.account.email} [${standby.tier}]${swapModel ? ` + Smart Downgrade -> ${swapModel}` : ''}`);
 
-              // Promote standby only when it wasn't forced to downgrade
-              if (!standby.isDowngraded) {
+              // Promote standby only in priority mode when it wasn't forced to downgrade
+              const { fallbackStrategy: activeStrategy } = getGeminiRoutingStrategy(db);
+              if (!standby.isDowngraded && activeStrategy === 'priority') {
                 try {
                   db.transaction(() => {
                     db.prepare("UPDATE provider_accounts SET priority = priority + 1 WHERE id != ? AND provider IN ('gemini', 'antigravity') AND priority < 90").run(standby.account.id);
@@ -1403,15 +1439,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
       return;
     }
 
-    // Success response - forward stream + non-blocking tail tap for token usage
-    const forwardHeaders = { ...upstreamRes.headers };
-    delete forwardHeaders['alt-svc'];
-    delete forwardHeaders['connection'];
-    delete forwardHeaders['keep-alive'];
-
-    clientRes.writeHead(statusCode, forwardHeaders);
-    upstreamRes.pipe(clientRes);
-
+    // Success response - register end/data listeners BEFORE pipe so DB usage stats update before client EOF
     if (isAntigravityStream && traceCtx) {
       let tailBuf = '';
       upstreamRes.on('data', (chunk) => {
@@ -1423,6 +1451,17 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
         } catch (_) {}
       });
       upstreamRes.on('end', () => {
+        if (
+          statusCode >= 200 &&
+          statusCode < 300 &&
+          traceCtx.actualAccountId &&
+          traceCtx.actualAccountId !== 'google-antigravity'
+        ) {
+          try {
+            const { recordAccountSuccess } = require('./accountService');
+            recordAccountSuccess(traceCtx.actualAccountId);
+          } catch (_) {}
+        }
         traceCtx.attempts.push({
           email: traceCtx.actualEmail,
           tier: traceCtx.actualTier,
@@ -1434,6 +1473,14 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
         finalizeMitmTrace(traceCtx, statusCode, usageStats, false);
       });
     }
+
+    const forwardHeaders = { ...upstreamRes.headers };
+    delete forwardHeaders['alt-svc'];
+    delete forwardHeaders['connection'];
+    delete forwardHeaders['keep-alive'];
+
+    clientRes.writeHead(statusCode, forwardHeaders);
+    upstreamRes.pipe(clientRes);
 
     upstreamRes.on('error', (err) => {
       console.warn('[Brakthroonam MITM] Upstream stream warning:', err.message);
@@ -1557,6 +1604,7 @@ function getMitmStatus() {
   const totalGemini = db.prepare("SELECT COUNT(*) as c FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1").get().c;
   const currentP1 = db.prepare("SELECT email, name, account_tier, account_tier_label FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1 ORDER BY priority ASC, created_at ASC LIMIT 1").get();
   const { failoverPolicy, respectRouterPriority, fallbackCombo } = getMitmSettings();
+  const { fallbackStrategy, stickyLimit } = getGeminiRoutingStrategy(db);
   const hostsConfigured = isHostsConfigured();
   const caInstalled = isCaTrustedInWindows();
 
@@ -1576,6 +1624,8 @@ function getMitmStatus() {
     failoverPolicy,
     respectRouterPriority,
     fallbackCombo,
+    routingStrategy: fallbackStrategy,
+    stickyLimit,
     latestActivity: getLatestMitmActivity(),
     certPath: CA_CRT_PATH
   };
