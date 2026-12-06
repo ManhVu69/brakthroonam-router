@@ -13,6 +13,7 @@ process.env.DATA_DIR = tmpDb;
 const express = require('express');
 const { getDb } = require('../server/db');
 const openAiAuth = require('../server/services/openAiAuthService');
+const googleAuthService = require('../server/services/googleAuthService');
 const liveQuota = require('../server/services/liveQuotaService');
 const connectionVerifier = require('../server/services/connectionVerifier');
 const accountService = require('../server/services/accountService');
@@ -709,11 +710,52 @@ async function runTests() {
       connectionVerifier._setTestOverrides(null);
     });
 
+    // TEST 10: 1-click re-auth URL generation (login_hint & prompt=login)
+    await testCase('Test 10 - OAuth re-auth URL generation sets login_hint & prompt=login for Codex & Google', async () => {
+      const openAiReauthUrl = new URL(
+        openAiAuth.getOpenAiAuthUrl({ loginHint: 'manh06092001@gmail.com', forceLogin: true })
+      );
+      assert.strictEqual(openAiReauthUrl.searchParams.get('login_hint'), 'manh06092001@gmail.com');
+      assert.strictEqual(openAiReauthUrl.searchParams.get('prompt'), 'login');
+
+      const openAiDefaultUrl = new URL(openAiAuth.getOpenAiAuthUrl());
+      assert.strictEqual(openAiDefaultUrl.searchParams.get('login_hint'), null);
+      assert.strictEqual(openAiDefaultUrl.searchParams.get('prompt'), null);
+
+      const googleReauthUrl = new URL(
+        googleAuthService.getAuthUrl('http://localhost:20129/api/auth/google/callback', 'gemini', {
+          loginHint: 'user@gmail.com'
+        })
+      );
+      assert.strictEqual(googleReauthUrl.searchParams.get('login_hint'), 'user@gmail.com');
+      assert.strictEqual(googleReauthUrl.searchParams.get('prompt'), 'consent select_account');
+
+      const openAiStartRes = await requestJson(
+        baseUrl,
+        'GET',
+        '/api/auth/openai/start?email=manh06092001%40gmail.com&reauth=1'
+      );
+      assert.strictEqual(openAiStartRes.status, 200);
+      const parsedOpenAiStart = new URL(openAiStartRes.data.authUrl);
+      assert.strictEqual(parsedOpenAiStart.searchParams.get('login_hint'), 'manh06092001@gmail.com');
+      assert.strictEqual(parsedOpenAiStart.searchParams.get('prompt'), 'login');
+
+      const googleStartRes = await requestJson(
+        baseUrl,
+        'GET',
+        '/api/auth/google/start?email=user%40gmail.com&reauth=1'
+      );
+      assert.strictEqual(googleStartRes.status, 200);
+      const parsedGoogleStart = new URL(googleStartRes.data.authUrl);
+      assert.strictEqual(parsedGoogleStart.searchParams.get('login_hint'), 'user@gmail.com');
+    });
+
     if (!process.exitCode) {
-      console.log(`\n🎉 ALL ${passed}/9 CODEX PROBE & TIER TESTS PASSED!`);
+      console.log(`\n🎉 ALL ${passed}/10 CODEX PROBE & TIER TESTS PASSED!`);
     }
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    openAiAuth.closeCallbackServer();
     liveQuota._setTestOverrides(null);
     connectionVerifier._setTestOverrides(null);
     liveQuota.clearQuotaCache();
