@@ -87,50 +87,50 @@ function getDefaultRolesAndPolicy() {
     planner: {
       id: 'planner',
       name: 'Architect Planner (Lên Kế Hoạch & Phân Tích)',
-      primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash', 'gemini-3.8-flash-medium'],
+      primaryModel: 'gemini-4-hydrogen-high',
+      fallbackChain: ['gemini-3-flash', 'gemini-4-hydrogen-medium'],
       description: 'Phân tích yêu cầu, bóc tách luồng dữ liệu, lập task list kiến trúc và phân tích Tư Duy Ngược'
     },
     coder: {
       id: 'coder',
       name: 'Lead Coder (Sinh Mã Nguồn)',
-      primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash', 'gemini-3.8-flash-medium'],
+      primaryModel: 'gemini-4-hydrogen-high',
+      fallbackChain: ['gemini-3-flash', 'gemini-4-hydrogen-medium'],
       description: 'Sinh mã nguồn tuân thủ Feature-Sliced / 5-Layer và design system'
     },
     tester: {
       id: 'tester',
       name: 'Automated Tester (Kiểm Thử)',
-      primaryModel: 'gemini-3.8-flash',
-      fallbackChain: ['gemini-3.8-flash-high', 'gemini-3.8-flash-medium'],
+      primaryModel: 'gemini-3-flash',
+      fallbackChain: ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium'],
       description: 'Chạy kiểm thử tự động, linter và sửa lỗi biên dịch phát sinh'
     },
     review_functional: {
       id: 'review_functional',
       name: 'Reviewer 1 — Chức Năng & Nghiệp Vụ',
-      primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash'],
+      primaryModel: 'gemini-4-hydrogen-high',
+      fallbackChain: ['gemini-3-flash'],
       description: 'Đối chiếu mã nguồn với yêu cầu bài toán: chức năng đã đạt mục tiêu chưa'
     },
     review_architecture: {
       id: 'review_architecture',
       name: 'Reviewer 2 — Kiến Trúc & Clean Code',
-      primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash'],
+      primaryModel: 'gemini-4-hydrogen-high',
+      fallbackChain: ['gemini-3-flash'],
       description: 'Kiểm tra phân lập tầng kiến trúc, Cognitive Complexity <= 30'
     },
     review_security: {
       id: 'review_security',
       name: 'Reviewer 3 — Bảo Mật OWASP & SonarLint',
-      primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['gemini-3.8-flash-medium'],
+      primaryModel: 'gemini-4-hydrogen-high',
+      fallbackChain: ['gemini-4-hydrogen-medium'],
       description: 'Thẩm định lỗ hổng bảo mật: SQL Injection, IDOR, rò rỉ token, sanitize input'
     },
     ask: {
       id: 'ask',
       name: 'Principal Advisor (Cố Vấn Kỹ Thuật Trưởng & Multi-Persona)',
-      primaryModel: 'gemini-3.8-flash-high',
-      fallbackChain: ['o3-mini', 'gpt-4o', 'gemini-3.8-flash', 'gemini-2.5-pro'],
+      primaryModel: 'gemini-4-hydrogen-high',
+      fallbackChain: ['o3-mini', 'gpt-4o', 'gemini-3-flash', 'gemini-2.5-pro'],
       description: 'Tư vấn kỹ thuật chuyên sâu, tranh luận 4 góc nhìn chuyên gia (Systems, Strategy, Scalability, Risk), Read-only'
     },
     pipelinePolicy: {
@@ -142,8 +142,8 @@ function getDefaultRolesAndPolicy() {
       reviewersCount: 3,
       askMultiPersona: true,
       planningAutoSave: true,
-      planningModel: 'gemini-3.8-flash-high',
-      askModel: 'gemini-3.8-flash-high'
+      planningModel: 'gemini-4-hydrogen-high',
+      askModel: 'gemini-4-hydrogen-high'
     }
   };
 }
@@ -204,9 +204,9 @@ function generateSkillsTemplates(rolesInput = null) {
   const roles = rolesInput || loadRoles();
   const policy = roles.pipelinePolicy || {};
   const maxRetries = policy.maxLoopRetries || 3;
-  const plannerModel = roles.planner?.primaryModel || 'gemini-3.8-flash-high';
-  const coderModel = roles.coder?.primaryModel || 'gemini-3.8-flash-high';
-  const testerModel = roles.tester?.primaryModel || 'gemini-3.8-flash';
+  const plannerModel = roles.planner?.primaryModel || 'gemini-4-hydrogen-high';
+  const coderModel = roles.coder?.primaryModel || 'gemini-4-hydrogen-high';
+  const testerModel = roles.tester?.primaryModel || 'gemini-3-flash';
   const planningModel = roles.planner?.primaryModel || policy.planningModel || plannerModel;
   const askModel = roles.ask?.primaryModel || policy.askModel || plannerModel;
 

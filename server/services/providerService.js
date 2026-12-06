@@ -8,25 +8,24 @@ const PROVIDERS = {
     defaultBaseUrl: 'https://generativelanguage.googleapis.com',
     authTypes: ['oauth', 'api_key'],
     models: [
-      // Tier 1: Antigravity Flagship & Deep Thinking Suite (Gemini 4 & Claude)
-      { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', tier: 1, ctx: '2.0M' },
+      // Tier 1: Antigravity Flagship & Deep Thinking Suite (Gemini 4 & Claude 5.5)
       { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', tier: 1, ctx: '2.0M' },
       { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', tier: 1, ctx: '2.0M' },
-      { id: 'gemini-4-argon', name: 'Gemini 4 Argon (Next-Gen)', tier: 1, ctx: '2.0M' },
-      { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', tier: 1, ctx: '2.0M' },
-      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', tier: 1, ctx: '2.0M' },
-      { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6 (Thinking)', tier: 1, ctx: '200K' },
-      { id: 'claude-opus-4.6', name: 'Claude Opus 4.6 (Thinking)', tier: 1, ctx: '200K' },
-      { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash High (Deep Thinking)', tier: 1, ctx: '1.0M' },
-      { id: 'gemini-3.8-flash-medium', name: 'Gemini 3.8 Flash Medium (Fast Reasoning)', tier: 1, ctx: '1.0M' },
-      { id: 'gemini-3.8-pro', name: 'Gemini 3.8 Pro (Heavy Code Reasoning)', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)', tier: 1, ctx: '2.0M' },
+      { id: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)', tier: 1, ctx: '2.0M' },
+      { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)', tier: 1, ctx: '200K' },
+      { id: 'claude-sonnet-5-5-high', name: 'Claude Sonnet 5.5 (High)', tier: 1, ctx: '200K' },
+      { id: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)', tier: 1, ctx: '200K' },
+      { id: 'claude-sonnet-5-5-medium', name: 'Claude Sonnet 5.5 (Medium)', tier: 1, ctx: '200K' },
       { id: 'gemini-2.0-flash-thinking-exp', name: 'Gemini 2.0 Flash Thinking Exp', tier: 1, ctx: '1.0M' },
 
       // Tier 2: Standard, Balanced & Open-Source Heavyweights
       { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)', tier: 2, ctx: '1.0M' },
       { id: 'gpt-oss-120b', name: 'GPT-OSS 120B (Medium)', tier: 2, ctx: '128K' },
-      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Balanced Standard)', tier: 2, ctx: '1.0M' },
-      { id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash Low (Rapid Response)', tier: 2, ctx: '500K' },
+      { id: 'gemini-3-flash', name: 'Gemini 3 Flash (Balanced Standard)', tier: 2, ctx: '1.0M' },
       { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', tier: 2, ctx: '1.0M' },
       { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro (2.0M Long Context)', tier: 2, ctx: '2.0M' },
       { id: 'claude-3-5-sonnet', name: 'Claude 3.5 Sonnet (Google Vertex)', tier: 2, ctx: '200K' },
@@ -181,6 +180,7 @@ function getAllCatalogModels() {
           if (accTag && !existing.sourceAccounts.includes(accTag)) {
             existing.sourceAccounts.push(accTag);
           }
+          existing.probedAccountsCount = existing.sourceAccounts.length;
         } else {
           const provId = acc.provider || 'gemini';
           const provName = PROVIDERS[provId]?.name || (provId.charAt(0).toUpperCase() + provId.slice(1));
@@ -196,7 +196,8 @@ function getAllCatalogModels() {
             isReady: true,
             latencyMs: item.latencyMs || 100,
             sourceAccount: accTag,
-            sourceAccounts: accTag ? [accTag] : []
+            sourceAccounts: accTag ? [accTag] : [],
+            probedAccountsCount: accTag ? 1 : 0
           });
         }
       }
@@ -210,6 +211,14 @@ function getAllCatalogModels() {
     const db = getDb();
     const discoveredRows = db.prepare("SELECT * FROM discovered_models WHERE is_verified = 1").all();
     for (const row of discoveredRows) {
+      if (
+        /-disabled$/i.test(row.id) ||
+        /^claude-(opus|sonnet)-4[.-]6/i.test(row.id) ||
+        /^gemini-3\.8-flash/i.test(row.id) ||
+        /^gemini-4-argon$/i.test(row.id)
+      ) {
+        continue;
+      }
       if (modelsMap.has(row.id)) {
         const existing = modelsMap.get(row.id);
         existing.isAutoDiscovered = true;
@@ -276,7 +285,7 @@ function detectProviderForModel(modelName) {
     }
   } catch (_) {}
 
-  if (m.includes('4.6') || m.includes('argon') || m.includes('hydrogen') || m.includes('carbon') || m.includes('neon') || m.includes('gpt-oss') || m.startsWith('ag/') || m.includes('gemini') || m.includes('antigravity') || m.includes('vertex')) {
+  if (m.includes('5-5') || m.includes('5.5') || m.includes('4.6') || m.includes('argon') || m.includes('hydrogen') || m.includes('carbon') || m.includes('neon') || m.includes('gpt-oss') || m.startsWith('ag/') || m.includes('gemini') || m.includes('antigravity') || m.includes('vertex')) {
     return 'gemini';
   }
   if (m.startsWith('cx/') || m.includes('gpt-') || m.includes('o1') || m.includes('o3') || m.includes('codex') || m.includes('sol') || m.includes('astra') || m.includes('terra') || m.includes('luna') || m.includes('6.2') || m.includes('5.6')) {
@@ -295,16 +304,24 @@ function mapModelToProviderModel(sourceModel, targetProvider) {
   const m = (sourceModel || '').toLowerCase();
 
   if (targetProvider === 'gemini') {
-    // If it's already a valid Gemini catalog model, keep it
-    if (PROVIDERS.gemini.models.some(x => x.id.toLowerCase() === m)) {
+    // Preserve valid static & dynamically probed Antigravity/Gemini models verbatim
+    if (
+      PROVIDERS.gemini.models.some(x => x.id.toLowerCase() === m) ||
+      m.startsWith('gemini-') ||
+      m.startsWith('claude-opus-5-5') ||
+      m.startsWith('claude-sonnet-5-5') ||
+      m.startsWith('claude-opus-4') ||
+      m.startsWith('claude-sonnet-4') ||
+      m.startsWith('gpt-oss-')
+    ) {
       return sourceModel;
     }
     // High reasoning / Deep thinking coding models
     if (m.includes('sol') || m.includes('reason') || m.includes('opus') || m.includes('o1') || m.includes('o3') || m.includes('pro')) {
-      return 'gemini-3.8-flash-high';
+      return 'gemini-4-hydrogen-high';
     }
     // High-speed / Economy default
-    return 'gemini-3.8-flash';
+    return 'gemini-3-flash';
   }
 
   if (targetProvider === 'codex') {
@@ -358,11 +375,11 @@ function buildCandidateRouteChain(requestedModel) {
         model: targetModel
       });
 
-      // For Gemini, also append standard gemini-3.8-flash as secondary safety net
-      if (p === 'gemini' && targetModel !== 'gemini-3.8-flash') {
+      // For Gemini, also append standard gemini-3-flash as secondary safety net
+      if (p === 'gemini' && targetModel !== 'gemini-3-flash') {
         chain.push({
           providerId: 'gemini',
-          model: 'gemini-3.8-flash'
+          model: 'gemini-3-flash'
         });
       }
     }
@@ -373,6 +390,7 @@ function buildCandidateRouteChain(requestedModel) {
 
 module.exports = {
   PROVIDERS,
+  inferModelTier,
   getAllProviders,
   getProviderById,
   getAllCatalogModels,

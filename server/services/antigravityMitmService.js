@@ -495,10 +495,14 @@ function accountSupportsModel(accRow, modelId) {
 
 function normalizeAntigravityComboModel(modelId) {
   const m = String(modelId || '').trim();
-  if (m === 'claude-opus-4.6') return 'claude-opus-4-6-thinking';
-  if (m === 'claude-sonnet-4.6') return 'claude-sonnet-4-6';
+  if (m === 'claude-opus-4.6' || m === 'claude-opus-4-6-thinking') return 'claude-opus-5-5-high';
+  if (m === 'claude-sonnet-4.6' || m === 'claude-sonnet-4-6') return 'claude-sonnet-5-5-high';
+  if (m === 'gemini-4-argon') return 'gemini-4-neon-high';
+  if (m === 'gemini-3.8-flash-high') return 'gemini-4-hydrogen-high';
+  if (m === 'gemini-3.8-flash-medium') return 'gemini-4-hydrogen-medium';
+  if (m === 'gemini-3.8-flash-low') return 'gemini-4-hydrogen-low';
+  if (m === 'gemini-3.8-flash') return 'gemini-3-flash';
   if (m === 'gpt-oss-120b') return 'gpt-oss-120b-medium';
-  if (m === 'gemini-3.8-flash') return 'gemini-3.8-flash-medium';
   return m;
 }
 

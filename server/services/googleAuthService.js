@@ -262,10 +262,10 @@ async function fetchAvailableModels(accessToken, projectId = '') {
 
   // Fallback default Antigravity models if empty
   return [
-    { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' },
-    { id: 'gemini-3.8-flash-medium', name: 'Gemini 3.8 Flash (Medium)' },
-    { id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash (Low)' },
-    { id: 'gemini-3.7-flash-high', name: 'Gemini 3.7 Flash (High)' },
+    { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+    { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+    { id: 'gemini-3-flash', name: 'Gemini 3 Flash' },
     { id: 'gemini-3.1-pro-high', name: 'Gemini 3.1 Pro (High)' },
     { id: 'claude-sonnet-5-5-high', name: 'Claude Sonnet 5.5 (High)' },
     { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },

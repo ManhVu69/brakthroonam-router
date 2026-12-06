@@ -60,7 +60,8 @@ function classifyUpstreamError(err) {
   const isTimeout = err?.code === 'ETIMEDOUT' || status === 504 || /timed?\s*out/i.test(msg);
   const isQuota = status === 429 || /429|RESOURCE_EXHAUSTED|rate[_ ]?limit|quota/i.test(msg);
   const isContextLength = status === 400 && /context.*length|maximum context|too many tokens|token limit/i.test(msg);
-  const isModelUnsupported = status === 404 || (status === 400 && /model.*not.*found|not supported|unknown model|invalid model|does not exist|entitlement|thinking/i.test(msg));
+  const isDeprecatedModel = status === 410 || err?.code === 'MODEL_DEPRECATED';
+  const isModelUnsupported = status === 404 || isDeprecatedModel || (status === 400 && /model.*not.*found|not supported|unknown model|invalid model|does not exist|entitlement|thinking/i.test(msg));
   const isNonRetriableClientError = (status === 400 || status === 422) && !isModelUnsupported && !isContextLength;
 
   return {
@@ -68,6 +69,7 @@ function classifyUpstreamError(err) {
     isTimeout,
     isQuota,
     isContextLength,
+    isDeprecatedModel,
     isModelUnsupported,
     isNonRetriableClientError
   };
@@ -177,7 +179,7 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
   const body = normalizeRequestBody(req.body, outputFormat);
   const defaultModel = outputFormat === 'responses'
     ? 'gpt-5.6-sol'
-    : (outputFormat === 'anthropic' ? 'claude-3-7-sonnet' : 'gemini-3.8-flash-high');
+    : (outputFormat === 'anthropic' ? 'claude-3-7-sonnet' : 'gemini-4-hydrogen-high');
   const requestedModel = body.model || defaultModel;
 
   // 1. Resolve Combo or dynamic candidate chain
@@ -319,7 +321,7 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
           );
         }
 
-        if (classified.isContextLength) {
+        if (classified.isContextLength || classified.isDeprecatedModel) {
           // Break inner account loop to cascade immediately to next model in chain
           break;
         }
@@ -451,7 +453,7 @@ async function runComboDiagnostics(combo, { mode = 'live', prompt, timeoutMs = 1
           latencyMs,
           error: err.message
         });
-        if (classified.isNonRetriableClientError) {
+        if (classified.isNonRetriableClientError || classified.isContextLength || classified.isDeprecatedModel) {
           break;
         }
       }

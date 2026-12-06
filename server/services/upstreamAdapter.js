@@ -8,14 +8,29 @@ const CLAUDE_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const CLAUDE_TOKEN_URL = 'https://api.anthropic.com/v1/oauth/token';
 
 const GOOGLE_ALIASES = {
-  'gemini-3.8-flash': 'gemini-3.8-flash-medium',
-  'gemini-3.8-flash-medium': 'gemini-3.8-flash-medium',
-  'gemini-3.8-flash-high': 'gemini-3.8-flash-high',
-  'gemini-3.8-flash-low': 'gemini-3.8-flash-low',
-  'claude-sonnet-4.6': 'claude-sonnet-4-6',
-  'claude-opus-4.6': 'claude-opus-4-6-thinking',
+  'gemini-3.8-flash': 'gemini-3-flash',
+  'gemini-3.8-flash-medium': 'gemini-4-hydrogen-medium',
+  'gemini-3.8-flash-high': 'gemini-4-hydrogen-high',
+  'gemini-3.8-flash-low': 'gemini-4-hydrogen-low',
+  'gemini-4-argon': 'gemini-4-neon-high',
+  'claude-sonnet-4.6': 'claude-sonnet-5-5-high',
+  'claude-sonnet-4-6': 'claude-sonnet-5-5-high',
+  'claude-opus-4.6': 'claude-opus-5-5-high',
+  'claude-opus-4-6-thinking': 'claude-opus-5-5-high',
   'gpt-oss-120b': 'gpt-oss-120b-medium'
 };
+
+/**
+ * Detect short upstream stub responses masquerading as HTTP 200 OK when a model is retired/deprecated.
+ */
+function detectDeprecatedModelStub(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed || trimmed.length > 260) return null;
+  const isDeprecated =
+    /\bis no longer available\.?\s*(please\s+(switch|upgrade|use|migrate)|use\b)/i.test(trimmed) ||
+    /\bhas been (deprecated|retired|removed|discontinued)\.?\s*(please\s+(switch|upgrade|use|migrate))?/i.test(trimmed);
+  return isDeprecated ? trimmed : null;
+}
 
 let testOverrides = null;
 function _setTestOverrides(overrides) {
@@ -544,21 +559,25 @@ async function callGemini(account, model, body, clientRes, options = {}) {
   }
 
   if (isStream) {
-    clientRes.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'Connection': 'keep-alive'
-    });
-
+    let streamStarted = false;
     const respId = 'resp_' + Math.random().toString(36).substring(2, 12);
     const msgItemId = 'msg_' + Math.random().toString(36).substring(2, 12);
     let accumulatedText = '';
 
-    if (outputFormat === 'responses') {
-      writeResponsesSseStart(clientRes, respId, msgItemId);
-    } else if (outputFormat === 'anthropic') {
-      writeAnthropicSseStart(clientRes, msgItemId, model, promptTokens);
-    }
+    const ensureStreamStarted = () => {
+      if (streamStarted) return;
+      streamStarted = true;
+      clientRes.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive'
+      });
+      if (outputFormat === 'responses') {
+        writeResponsesSseStart(clientRes, respId, msgItemId);
+      } else if (outputFormat === 'anthropic') {
+        writeAnthropicSseStart(clientRes, msgItemId, model, promptTokens);
+      }
+    };
 
     let sseBuffer = '';
     for await (const chunk of upstreamRes) {
@@ -580,11 +599,21 @@ async function callGemini(account, model, body, clientRes, options = {}) {
             const chunkText = part.text || '';
             if (!chunkText) continue;
             const isThought = !!part.thought;
+            if (!isThought && !streamStarted) {
+              const deprecatedNotice = detectDeprecatedModelStub(chunkText);
+              if (deprecatedNotice) {
+                const err = new Error(`Upstream model '${model}' deprecated: ${deprecatedNotice}`);
+                err.status = 410;
+                err.code = 'MODEL_DEPRECATED';
+                throw err;
+              }
+            }
             if (!isThought || outputFormat === 'openai') {
               accumulatedText += chunkText;
             }
             if (outputFormat === 'responses') {
               if (!isThought) {
+                ensureStreamStarted();
                 clientRes.write(`data: ${JSON.stringify({
                   type: 'response.output_text.delta',
                   response_id: respId,
@@ -596,9 +625,11 @@ async function callGemini(account, model, body, clientRes, options = {}) {
               }
             } else if (outputFormat === 'anthropic') {
               if (!isThought) {
+                ensureStreamStarted();
                 writeAnthropicSseDelta(clientRes, chunkText);
               }
             } else {
+              ensureStreamStarted();
               const openAiChunk = {
                 id: 'chatcmpl-' + Date.now(),
                 object: 'chat.completion.chunk',
@@ -614,10 +645,13 @@ async function callGemini(account, model, body, clientRes, options = {}) {
               clientRes.write(`data: ${JSON.stringify(openAiChunk)}\n\n`);
             }
           }
-        } catch (_) {}
+        } catch (err) {
+          if (err?.code === 'MODEL_DEPRECATED') throw err;
+        }
       }
     }
 
+    ensureStreamStarted();
     if (outputFormat === 'responses') {
       writeResponsesSseEnd(clientRes, respId, msgItemId, accumulatedText, promptTokens, completionTokens);
       clientRes.write('data: [DONE]\n\n');
@@ -655,6 +689,14 @@ async function callGemini(account, model, body, clientRes, options = {}) {
   const replyText = data.candidates?.[0]?.content?.parts?.find((p) => !p.thought)?.text
     || data.candidates?.[0]?.content?.parts?.[0]?.text
     || '';
+
+  const deprecatedNotice = detectDeprecatedModelStub(replyText);
+  if (deprecatedNotice) {
+    const err = new Error(`Upstream model '${model}' deprecated: ${deprecatedNotice}`);
+    err.status = 410;
+    err.code = 'MODEL_DEPRECATED';
+    throw err;
+  }
 
   if (captureOnly) {
     return { promptTokens, completionTokens, replyText };
@@ -985,6 +1027,7 @@ module.exports = {
   makeRequest,
   resolveAccountToken,
   resolveGeminiUpstreamModel,
+  detectDeprecatedModelStub,
   callGemini,
   callOpenAiCompatible,
   callClaude,

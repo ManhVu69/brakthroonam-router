@@ -277,7 +277,7 @@ export default function WorkflowView() {
     setRolesDirty(true);
   };
 
-  const askPrimary = agentRoles?.ask?.primaryModel || 'gemini-3.8-flash-high';
+  const askPrimary = agentRoles?.ask?.primaryModel || 'gemini-4-hydrogen-high';
   const askChain = (agentRoles?.ask?.fallbackChain || []).filter((m) => m !== askPrimary);
 
   return (
@@ -394,7 +394,7 @@ export default function WorkflowView() {
               <div className="pipeline-setting-cell">
                 <div>
                   <div className="pipeline-cell-label">Pha 1 · Model Plan</div>
-                  <div className="pipeline-cell-value">{agentRoles.planner?.primaryModel || 'gemini-3.8-flash-high'}</div>
+                  <div className="pipeline-cell-value">{agentRoles.planner?.primaryModel || 'gemini-4-hydrogen-high'}</div>
                 </div>
               </div>
 
@@ -478,7 +478,7 @@ export default function WorkflowView() {
               {PIPELINE_ROLE_CARDS.map((roleCfg) => {
                 const RoleIcon = roleCfg.icon;
                 const roleState = roleCfg.key === 'review' ? agentRoles.review_functional : agentRoles[roleCfg.key];
-                const primaryVal = roleState?.primaryModel || 'gemini-3.8-flash-high';
+                const primaryVal = roleState?.primaryModel || 'gemini-4-hydrogen-high';
                 const chain = (roleState?.fallbackChain || []).filter((m) => m !== primaryVal);
 
                 return (

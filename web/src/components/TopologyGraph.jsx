@@ -141,11 +141,11 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
   const displayCombos = activeCombos.length > 0
     ? activeCombos
     : [
-        { name: 'combo-plan', models: ['gemini-3.8-flash-high'] },
-        { name: 'combo-code', models: ['gemini-3.8-flash-high'] },
-        { name: 'combo-test', models: ['gemini-3.8-flash'] },
-        { name: 'combo-review', models: ['gemini-3.8-flash-high'] },
-        { name: 'combo-ask', models: ['gemini-3.8-flash-high'] }
+        { name: 'combo-plan', models: ['gemini-4-hydrogen-high'] },
+        { name: 'combo-code', models: ['gemini-4-hydrogen-high'] },
+        { name: 'combo-test', models: ['gemini-3-flash'] },
+        { name: 'combo-review', models: ['gemini-4-hydrogen-high'] },
+        { name: 'combo-ask', models: ['gemini-4-hydrogen-high'] }
       ];
 
   const getComboMeta = (name = '', idx = 0) => {
@@ -415,7 +415,7 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
       const matchedCombo = displayCombos.find((c) => isComboActive(c.name));
       const meta = matchedCombo ? getComboMeta(matchedCombo.name) : getComboMeta(roleKey || activeReq.model);
       const comboName = matchedCombo ? matchedCombo.name : (meta.role?.startsWith('combo-') ? meta.role : `combo-${meta.role}`);
-      const actualModel = activeReq.model || activeReq.requestedModel || 'gemini-3.8-flash-high';
+      const actualModel = activeReq.model || activeReq.requestedModel || 'gemini-4-hydrogen-high';
       const provider = activeReq.provider === 'antigravity' ? 'gemini' : (activeReq.provider || 'gemini');
 
       return {
