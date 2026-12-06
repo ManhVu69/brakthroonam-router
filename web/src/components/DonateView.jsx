@@ -1,499 +1,373 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
-  Heart, Copy, Check, Download, ExternalLink, Sparkles, Coffee,
-  ShieldCheck, ArrowRight, Wallet, Building2, Gift, QrCode
+  Heart, Copy, Check, Download, Coffee, Building2,
+  Wallet, Gift, QrCode, Maximize2, X
 } from 'lucide-react';
 import qrMb from '../assets/donate/qr_mb.jpg';
 import qrMomo from '../assets/donate/qr_momo.jpg';
 
+const TRANSFER_MEMO = 'Ung ho Brakthroonam Router';
+
+const PAYMENT_CHANNELS = [
+  {
+    id: 'mb',
+    tone: 'is-sky',
+    title: 'Ngân Hàng MB Bank',
+    subtitle: 'VietQR Chuyển Nhanh 24/7',
+    badge: 'MB Quân Đội',
+    Icon: Building2,
+    qrSrc: qrMb,
+    qrAlt: 'Mã QR MB Bank - Vũ Văn Mạnh',
+    accountName: 'VŨ VĂN MẠNH',
+    accountNumber: '251626666869',
+    copyAccountKey: 'bank',
+    copyAccountToast: 'Đã sao chép số tài khoản MB Bank: 251626666869',
+    channelLabel: 'Ngân hàng',
+    channelValue: 'MBBank (Quân Đội)',
+    memoCopyKey: 'content_mb',
+    downloadName: 'vietqr_mbbank_vumanh.jpg',
+    downloadLabel: 'Tải Ảnh QR MB Bank',
+  },
+  {
+    id: 'momo',
+    tone: 'is-peach',
+    title: 'Ví Điện Tử MoMo',
+    subtitle: 'Quét Mã Chuyển Tiền Tức Thì',
+    badge: 'MoMo QR',
+    Icon: Wallet,
+    qrSrc: qrMomo,
+    qrAlt: 'Mã QR MoMo - Vũ Văn Mạnh',
+    accountName: 'VŨ VĂN MẠNH',
+    accountNumber: '*******870',
+    copyAccountKey: null,
+    copyAccountToast: null,
+    channelLabel: 'Kênh thanh toán',
+    channelValue: 'Ví MoMo (Napas 247)',
+    memoCopyKey: 'content_momo',
+    downloadName: 'momo_qr_vumanh.jpg',
+    downloadLabel: 'Tải Ảnh QR MoMo',
+  },
+];
+
+const FUND_IMPACTS = [
+  'Mua account & API key test độ trễ các mô hình mới',
+  'Duy trì hạ tầng phát triển và tài liệu mã nguồn mở',
+  'Nâng cấp tính năng Auto-Healing & Smart Load Balancing',
+];
+
 export default function DonateView() {
-  const [copiedBank, setCopiedBank] = useState(false);
-  const [copiedMomo, setCopiedMomo] = useState(false);
-  const [copiedContentMb, setCopiedContentMb] = useState(false);
-  const [copiedContentMomo, setCopiedContentMomo] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
+  const [zoomedQr, setZoomedQr] = useState(null);
+
+  const copyTimerRef = useRef(null);
+  const toastTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!zoomedQr) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setZoomedQr(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [zoomedQr]);
 
   const showToast = (msg) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3000);
   };
 
-  const copyToClipboard = (text, type) => {
-    navigator.clipboard.writeText(text);
-    if (type === 'bank') {
-      setCopiedBank(true);
-      setTimeout(() => setCopiedBank(false), 2000);
-      showToast('Đã sao chép số tài khoản MB Bank: ' + text);
-    } else if (type === 'momo') {
-      setCopiedMomo(true);
-      setTimeout(() => setCopiedMomo(false), 2000);
-      showToast('Đã sao chép số tài khoản MoMo: ' + text);
-    } else if (type === 'content_mb') {
-      setCopiedContentMb(true);
-      setTimeout(() => setCopiedContentMb(false), 2000);
-      showToast('Đã sao chép nội dung chuyển khoản: ' + text);
-    } else if (type === 'content_momo') {
-      setCopiedContentMomo(true);
-      setTimeout(() => setCopiedContentMomo(false), 2000);
-      showToast('Đã sao chép nội dung chuyển khoản: ' + text);
+  const handleCopy = (text, key, toastText) => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
     }
+    setCopiedKey(key);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedKey(null), 2000);
+    showToast(toastText);
+  };
+
+  const openZoomModal = (channel) => {
+    setZoomedQr({
+      title: channel.title,
+      subtitle: channel.subtitle,
+      src: channel.qrSrc,
+      alt: channel.qrAlt,
+      accountName: channel.accountName,
+      accountNumber: channel.accountNumber,
+      downloadName: channel.downloadName,
+    });
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', maxWidth: '1200px', margin: '0 auto' }}>
-      {/* Toast Notification */}
+    <div className="donate-shell">
       {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          bottom: '28px',
-          right: '28px',
-          background: 'linear-gradient(135deg, #10b981, #059669)',
-          color: '#fff',
-          padding: '12px 20px',
-          borderRadius: '10px',
-          boxShadow: '0 10px 25px rgba(16, 185, 129, 0.4)',
-          fontSize: '13.5px',
-          fontWeight: '600',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          zIndex: 9999
-        }}>
-          <Check size={18} />
-          {toastMessage}
+        <div className="donate-toast-fixed" role="status" aria-live="polite">
+          <Check size={16} />
+          <span>{toastMessage}</span>
         </div>
       )}
 
-      {/* Hero Header */}
-      <div style={{
-        background: 'rgba(18, 20, 28, 0.7)',
-        border: '1px solid rgba(255, 255, 255, 0.08)',
-        borderRadius: '12px',
-        padding: '24px 28px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '20px',
-        boxShadow: '0 4px 20px rgba(0, 0, 0, 0.35)'
-      }}>
-        <div style={{ maxWidth: '780px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#fb7185', fontWeight: '600', fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '6px' }}>
-            <Heart size={14} fill="#fb7185" /> Ủng Hộ & Đồng Hành Cùng Dự Án Brakthroonam Router
+      {/* 1. Page Header */}
+      <header className="donate-page-header">
+        <div className="donate-title-group">
+          <div className="donate-title-badge" aria-hidden="true">
+            <Heart size={18} />
           </div>
-          <h1 style={{ fontSize: '22px', fontWeight: '500', color: '#fff', margin: 0, letterSpacing: '-0.03em', lineHeight: 1.25, fontFamily: 'var(--font-display)' }}>
-            Đồng Hành Cùng Dự Án Brakthroonam Router
-          </h1>
-          <p style={{ fontSize: '13.5px', color: 'var(--text-muted)', marginTop: '8px', lineHeight: 1.55 }}>
-            Brakthroonam Router là dự án mã nguồn mở phát triển phi lợi nhuận nhằm hỗ trợ các kỹ sư AI và lập trình viên Việt Nam quản trị đa tài khoản, tối ưu xoay tua quota và vận hành hệ thống Agent AI tự động. Sự ủng hộ dù là nhỏ nhất (một ly cà phê ☕) cũng là nguồn động viên vô giá giúp dự án duy trì và hoàn thiện!
+          <div>
+            <h1 className="donate-page-title">Đồng Hành Cùng Brakthroonam Router</h1>
+            <p className="donate-page-subtitle">
+              Ủng hộ duy trì mã nguồn mở, tối ưu xoay tua quota và hạ tầng thử nghiệm AI Agent
+            </p>
+          </div>
+        </div>
+
+        <div className="donate-header-actions">
+          <span className="donate-coffee-chip">
+            <Coffee size={14} />
+            <span>Mời tác giả 1 ly cà phê</span>
+          </span>
+        </div>
+      </header>
+
+      {/* 2. Muted Editorial Mission Banner */}
+      <section className="donate-intro-banner" aria-label="Giới thiệu ủng hộ dự án">
+        <div className="donate-intro-copy">
+          <div className="donate-intro-eyebrow">
+            <Heart size={13} />
+            <span>Ủng Hộ &amp; Đồng Hành Cùng Dự Án</span>
+          </div>
+          <p className="donate-intro-text">
+            <mark className="donate-mark-mint">Brakthroonam Router</mark> là dự án mã nguồn mở phát triển phi lợi nhuận nhằm hỗ trợ các kỹ sư AI và lập trình viên Việt Nam quản trị đa tài khoản, tối ưu xoay tua quota và vận hành hệ thống Agent AI tự động. Sự ủng hộ dù nhỏ nhất (<mark className="donate-mark-peach">một ly cà phê</mark>) cũng là nguồn động viên vô giá giúp dự án hoàn thiện!
           </p>
         </div>
 
-        <div style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '14px 20px',
-          background: 'rgba(244, 63, 94, 0.06)',
-          border: '1px solid rgba(244, 63, 94, 0.18)',
-          borderRadius: '10px',
-          gap: '6px'
-        }}>
-          <div style={{
-            width: '40px',
-            height: '40px',
-            borderRadius: '50%',
-            background: 'linear-gradient(135deg, #f43f5e, #fb7185)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#fff',
-            boxShadow: '0 4px 14px rgba(244, 63, 94, 0.35)'
-          }}>
-            <Coffee size={20} />
-          </div>
-          <span style={{ fontSize: '12px', fontWeight: '500', color: '#fda4af' }}>
-            Mời tác giả 1 ly cà phê
-          </span>
-        </div>
-      </div>
-
-      {/* 2 Payment Methods Grid - Balanced & Symmetrical */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
-        {/* Card 1: MB Bank */}
-        <div style={{
-          background: '#11131a',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          borderRadius: '12px',
-          padding: '24px',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          boxShadow: '0 4px 20px rgba(0, 0, 0, 0.35)',
-          position: 'relative',
-          overflow: 'hidden'
-        }}>
-          <div style={{
-            position: 'absolute',
-            top: '0',
-            left: '0',
-            right: '0',
-            height: '3px',
-            background: 'linear-gradient(90deg, #0284c7, #38bdf8)'
-          }}></div>
-
-          {/* Header 44px height */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            width: '100%',
-            minHeight: '44px',
-            marginBottom: '18px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: 'rgba(14, 165, 233, 0.15)',
-                color: '#38bdf8',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}>
-                <Building2 size={18} />
-              </div>
-              <div>
-                <div style={{ fontSize: '15px', fontWeight: '800', color: '#fff', lineHeight: 1.2 }}>Ngân Hàng MB Bank</div>
-                <div style={{ fontSize: '11px', color: '#38bdf8', fontWeight: '600', marginTop: '2px' }}>VietQR Chuyển Nhanh 24/7</div>
-              </div>
-            </div>
-            <span className="badge badge-primary" style={{ fontSize: '11px', background: 'rgba(14, 165, 233, 0.15)', color: '#38bdf8', border: '1px solid rgba(14, 165, 233, 0.3)' }}>
-              MB Quân Đội
-            </span>
-          </div>
-
-          {/* Symmetrical QR Container (Fixed 260px x 270px) */}
-          <div style={{
-            width: '260px',
-            height: '270px',
-            background: '#ffffff',
-            padding: '12px',
-            borderRadius: '16px',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
-            marginBottom: '20px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}>
-            <img
-              src={qrMb}
-              alt="Mã QR MB Bank - Vũ Văn Mạnh"
-              style={{
-                maxWidth: '100%',
-                maxHeight: '100%',
-                width: 'auto',
-                height: 'auto',
-                objectFit: 'contain',
-                borderRadius: '8px',
-                display: 'block'
-              }}
-            />
-          </div>
-
-          {/* Details Table - 4 Exact Identical Rows */}
-          <div style={{
-            width: '100%',
-            background: 'rgba(0, 0, 0, 0.3)',
-            border: '1px solid rgba(255, 255, 255, 0.06)',
-            borderRadius: '12px',
-            padding: '14px 18px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px'
-          }}>
-            {/* Row 1: Chủ tài khoản */}
-            <div style={{ height: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Chủ tài khoản:</span>
-              <strong style={{ color: '#fff', fontSize: '13.5px', letterSpacing: '0.3px' }}>VŨ VĂN MẠNH</strong>
-            </div>
-
-            {/* Row 2: Số tài khoản */}
-            <div style={{ height: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Số tài khoản:</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontFamily: 'JetBrains Mono', color: '#38bdf8', fontWeight: '800', fontSize: '14px' }}>
-                  251626666869
-                </span>
-                <button
-                  type="button"
-                  onClick={() => copyToClipboard('251626666869', 'bank')}
-                  style={{
-                    background: 'rgba(56, 189, 248, 0.15)',
-                    border: '1px solid rgba(56, 189, 248, 0.3)',
-                    color: '#38bdf8',
-                    padding: '0 8px',
-                    height: '26px',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    fontWeight: '700'
-                  }}
-                  title="Sao chép số tài khoản"
-                >
-                  {copiedBank ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedBank ? 'Đã chép' : 'Sao chép'}
-                </button>
-              </div>
-            </div>
-
-            {/* Row 3: Ngân hàng / Kênh */}
-            <div style={{ height: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Ngân hàng:</span>
-              <span style={{ color: '#cbd5e1', fontWeight: '600', fontSize: '13px' }}>MBBank (Quân Đội)</span>
-            </div>
-
-            {/* Row 4: Nội dung CK */}
-            <div style={{ height: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Nội dung CK:</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ color: '#cbd5e1', fontFamily: 'JetBrains Mono', fontSize: '12.5px' }}>Ung ho Brakthroonam Router</span>
-                <button
-                  type="button"
-                  onClick={() => copyToClipboard('Ung ho Brakthroonam Router', 'content_mb')}
-                  style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center' }}
-                  title="Sao chép nội dung"
-                >
-                  {copiedContentMb ? <Check size={13} style={{ color: '#10b981' }} /> : <Copy size={13} />}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <a
-            href={qrMb}
-            download="vietqr_mbbank_vumanh.jpg"
-            className="btn btn-secondary"
-            style={{
-              marginTop: '16px',
-              width: '100%',
-              height: '42px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px',
-              fontSize: '12.5px',
-              textDecoration: 'none'
-            }}
+        <div className="donate-intro-memo">
+          <span className="donate-intro-memo-label">Nội dung CK</span>
+          <span className="donate-mono-memo">{TRANSFER_MEMO}</span>
+          <button
+            type="button"
+            className={`donate-btn-pill donate-btn-sm ${copiedKey === 'content_banner' ? 'is-copied' : ''}`}
+            onClick={() => handleCopy(TRANSFER_MEMO, 'content_banner', `Đã sao chép nội dung chuyển khoản: ${TRANSFER_MEMO}`)}
+            title="Sao chép nội dung chuyển khoản"
           >
-            <Download size={14} /> Tải Ảnh QR MB Bank
-          </a>
+            {copiedKey === 'content_banner' ? <Check size={12} /> : <Copy size={12} />}
+            <span>{copiedKey === 'content_banner' ? 'Đã chép' : 'Sao chép'}</span>
+          </button>
         </div>
+      </section>
 
-        {/* Card 2: MoMo */}
-        <div style={{
-          background: '#11131a',
-          border: '1px solid rgba(255, 255, 255, 0.08)',
-          borderRadius: '12px',
-          padding: '24px',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          boxShadow: '0 4px 20px rgba(0, 0, 0, 0.35)',
-          position: 'relative',
-          overflow: 'hidden'
-        }}>
-          <div style={{
-            position: 'absolute',
-            top: '0',
-            left: '0',
-            right: '0',
-            height: '3px',
-            background: 'linear-gradient(90deg, #ec4899, #f43f5e)'
-          }}></div>
+      {/* 3. Symmetrical 2-Channel QR Cards */}
+      <section className="donate-cards-grid" aria-label="Kênh chuyển khoản ủng hộ">
+        {PAYMENT_CHANNELS.map((channel) => {
+          const ChannelIcon = channel.Icon;
+          const isAccountCopied = copiedKey === channel.copyAccountKey;
+          const isMemoCopied = copiedKey === channel.memoCopyKey;
 
-          {/* Header 44px height */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            width: '100%',
-            minHeight: '44px',
-            marginBottom: '18px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <div style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: 'rgba(236, 72, 153, 0.15)',
-                color: '#f472b6',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}>
-                <Wallet size={18} />
+          return (
+            <article key={channel.id} className={`donate-card ${channel.tone}`}>
+              <div className="donate-card-head">
+                <div className="donate-channel-wrap">
+                  <div className={`donate-channel-icon ${channel.tone}`} aria-hidden="true">
+                    <ChannelIcon size={18} />
+                  </div>
+                  <div>
+                    <div className="donate-channel-title">{channel.title}</div>
+                    <div className="donate-channel-sub">{channel.subtitle}</div>
+                  </div>
+                </div>
+                <span className={`donate-badge ${channel.tone}`}>{channel.badge}</span>
               </div>
-              <div>
-                <div style={{ fontSize: '15px', fontWeight: '800', color: '#fff', lineHeight: 1.2 }}>Ví Điện Tử MoMo</div>
-                <div style={{ fontSize: '11px', color: '#f472b6', fontWeight: '600', marginTop: '2px' }}>Quét Mã Chuyển Tiền Tức Thì</div>
-              </div>
-            </div>
-            <span className="badge badge-primary" style={{ fontSize: '11px', background: 'rgba(236, 72, 153, 0.15)', color: '#f472b6', border: '1px solid rgba(236, 72, 153, 0.3)' }}>
-              MoMo QR
-            </span>
-          </div>
 
-          {/* Symmetrical QR Container (Fixed 260px x 270px) */}
-          <div style={{
-            width: '260px',
-            height: '270px',
-            background: '#ffffff',
-            padding: '12px',
-            borderRadius: '16px',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
-            marginBottom: '20px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}>
-            <img
-              src={qrMomo}
-              alt="Mã QR MoMo - Vũ Văn Mạnh"
-              style={{
-                maxWidth: '100%',
-                maxHeight: '100%',
-                width: 'auto',
-                height: 'auto',
-                objectFit: 'contain',
-                borderRadius: '8px',
-                display: 'block'
-              }}
-            />
-          </div>
-
-          {/* Details Table - 4 Exact Identical Rows */}
-          <div style={{
-            width: '100%',
-            background: 'rgba(0, 0, 0, 0.3)',
-            border: '1px solid rgba(255, 255, 255, 0.06)',
-            borderRadius: '12px',
-            padding: '14px 18px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px'
-          }}>
-            {/* Row 1: Chủ tài khoản */}
-            <div style={{ height: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Chủ tài khoản:</span>
-              <strong style={{ color: '#fff', fontSize: '13.5px', letterSpacing: '0.3px' }}>VŨ VĂN MẠNH</strong>
-            </div>
-
-            {/* Row 2: Số tài khoản */}
-            <div style={{ height: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Số tài khoản:</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontFamily: 'JetBrains Mono', color: '#f472b6', fontWeight: '800', fontSize: '14px' }}>
-                  *******870
-                </span>
-                <span
-                  style={{
-                    background: 'rgba(236, 72, 153, 0.15)',
-                    border: '1px solid rgba(236, 72, 153, 0.3)',
-                    color: '#f472b6',
-                    padding: '0 8px',
-                    height: '26px',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    fontWeight: '700'
-                  }}
-                  title="Quét mã QR trên ứng dụng MoMo"
-                >
-                  <QrCode size={12} /> Quét mã QR
-                </span>
-              </div>
-            </div>
-
-            {/* Row 3: Ngân hàng / Kênh */}
-            <div style={{ height: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Kênh thanh toán:</span>
-              <span style={{ color: '#cbd5e1', fontWeight: '600', fontSize: '13px' }}>Ví MoMo (Napas 247)</span>
-            </div>
-
-            {/* Row 4: Nội dung CK */}
-            <div style={{ height: '32px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Nội dung CK:</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ color: '#cbd5e1', fontFamily: 'JetBrains Mono', fontSize: '12.5px' }}>Ung ho Brakthroonam Router</span>
+              <div className="donate-qr-stage">
                 <button
                   type="button"
-                  onClick={() => copyToClipboard('Ung ho Brakthroonam Router', 'content_momo')}
-                  style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center' }}
-                  title="Sao chép nội dung"
+                  className="donate-qr-frame"
+                  onClick={() => openZoomModal(channel)}
+                  title={`Phóng to ${channel.qrAlt}`}
                 >
-                  {copiedContentMomo ? <Check size={13} style={{ color: '#10b981' }} /> : <Copy size={13} />}
+                  <img
+                    src={channel.qrSrc}
+                    alt={channel.qrAlt}
+                    className="donate-qr-img"
+                  />
+                </button>
+                <span className="donate-qr-caption">
+                  <QrCode size={13} />
+                  <span>Nhấp vào mã QR để phóng to khi quét</span>
+                </span>
+              </div>
+
+              <div className="donate-details-list">
+                <div className="donate-detail-row">
+                  <span className="donate-detail-label">Chủ tài khoản</span>
+                  <span className="donate-detail-value">{channel.accountName}</span>
+                </div>
+
+                <div className="donate-detail-row">
+                  <span className="donate-detail-label">Số tài khoản</span>
+                  <div className="donate-detail-value">
+                    <span className="donate-mono-code donate-tnum">{channel.accountNumber}</span>
+                    {channel.copyAccountKey ? (
+                      <button
+                        type="button"
+                        className={`donate-btn-pill donate-btn-sm ${isAccountCopied ? 'is-copied' : ''}`}
+                        onClick={() => handleCopy(channel.accountNumber, channel.copyAccountKey, channel.copyAccountToast)}
+                        title="Sao chép số tài khoản"
+                      >
+                        {isAccountCopied ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{isAccountCopied ? 'Đã chép' : 'Sao chép'}</span>
+                      </button>
+                    ) : (
+                      <span className="donate-badge is-peach" title="Quét mã QR trên ứng dụng MoMo">
+                        <QrCode size={12} />
+                        <span>Quét mã QR</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="donate-detail-row">
+                  <span className="donate-detail-label">{channel.channelLabel}</span>
+                  <span className="donate-detail-value">{channel.channelValue}</span>
+                </div>
+
+                <div className="donate-detail-row">
+                  <span className="donate-detail-label">Nội dung CK</span>
+                  <div className="donate-detail-value">
+                    <span className="donate-mono-memo">{TRANSFER_MEMO}</span>
+                    <button
+                      type="button"
+                      className="donate-btn-icon is-sm"
+                      onClick={() => handleCopy(TRANSFER_MEMO, channel.memoCopyKey, `Đã sao chép nội dung chuyển khoản: ${TRANSFER_MEMO}`)}
+                      title="Sao chép nội dung"
+                      aria-label={`Sao chép nội dung chuyển khoản cho ${channel.title}`}
+                    >
+                      {isMemoCopied ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="donate-card-actions">
+                <a
+                  href={channel.qrSrc}
+                  download={channel.downloadName}
+                  className="donate-btn-pill is-full"
+                >
+                  <Download size={14} />
+                  <span>{channel.downloadLabel}</span>
+                </a>
+                <button
+                  type="button"
+                  className="donate-btn-icon"
+                  onClick={() => openZoomModal(channel)}
+                  title="Phóng to mã QR"
+                  aria-label={`Phóng to mã QR ${channel.title}`}
+                >
+                  <Maximize2 size={15} />
                 </button>
               </div>
-            </div>
+            </article>
+          );
+        })}
+      </section>
+
+      {/* 4. Thank-You & Fund Transparency Card */}
+      <section className="donate-thanks-card" aria-label="Lời cảm ơn và mục đích sử dụng quỹ ủng hộ">
+        <div className="donate-thanks-head">
+          <div className="donate-thanks-title">
+            <span className="donate-thanks-icon" aria-hidden="true">
+              <Gift size={15} />
+            </span>
+            <span>Lời Cảm Ơn Từ Đội Ngũ Phát Triển</span>
           </div>
-
-          <a
-            href={qrMomo}
-            download="momo_qr_vumanh.jpg"
-            className="btn btn-secondary"
-            style={{
-              marginTop: '16px',
-              width: '100%',
-              height: '42px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px',
-              fontSize: '12.5px',
-              textDecoration: 'none'
-            }}
-          >
-            <Download size={14} /> Tải Ảnh QR MoMo
-          </a>
+          <span className="donate-badge is-mint">100% Minh Bạch Quỹ Phát Triển</span>
         </div>
-      </div>
 
-      {/* Thank you note & Value summary */}
-      <div style={{
-        background: 'rgba(255, 255, 255, 0.02)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius-lg)',
-        padding: '24px 28px',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '14px'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#fff', fontWeight: '700', fontSize: '15px' }}>
-          <Gift size={18} style={{ color: '#f43f5e' }} /> Lời Cảm Ơn Từ Đội Ngũ Phát Triển
-        </div>
-        <p style={{ fontSize: '13.5px', color: 'var(--text-muted)', lineHeight: 1.6, margin: 0 }}>
+        <p className="donate-thanks-desc">
           Dự án <strong>Brakthroonam Router Pro</strong> được sinh ra với mục tiêu giải phóng lập trình viên khỏi gánh nặng quản lý API key, xoay tua tài khoản thủ công và thiết lập môi trường phức tạp cho AI Coding Agents. Toàn bộ tiền donate sẽ được dùng trực tiếp để:
         </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12.5px', color: '#cbd5e1' }}>
-            <span style={{ color: '#10b981', fontWeight: '800' }}>✓</span> Mua account & API key test độ trễ các mô hình mới
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12.5px', color: '#cbd5e1' }}>
-            <span style={{ color: '#10b981', fontWeight: '800' }}>✓</span> Duy trì hạ tầng phát triển và tài liệu mã nguồn mở
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12.5px', color: '#cbd5e1' }}>
-            <span style={{ color: '#10b981', fontWeight: '800' }}>✓</span> Nâng cấp tính năng Auto-Healing & Smart Load Balancing
+
+        <div className="donate-impact-grid">
+          {FUND_IMPACTS.map((item) => (
+            <div key={item} className="donate-impact-item">
+              <span className="donate-impact-check" aria-hidden="true">
+                <Check size={13} />
+              </span>
+              <span>{item}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* 5. QR Zoom Modal */}
+      {zoomedQr && (
+        <div
+          className="donate-modal-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setZoomedQr(null);
+          }}
+        >
+          <div
+            className="donate-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="donate-qr-modal-title"
+          >
+            <div className="donate-modal-head">
+              <div>
+                <div id="donate-qr-modal-title" className="donate-modal-title">{zoomedQr.title}</div>
+                <div className="donate-modal-sub">{zoomedQr.subtitle}</div>
+              </div>
+              <button
+                type="button"
+                className="donate-btn-icon"
+                onClick={() => setZoomedQr(null)}
+                aria-label="Đóng khung phóng to mã QR"
+                title="Đóng (Esc)"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="donate-modal-qr-box">
+              <img src={zoomedQr.src} alt={zoomedQr.alt} className="donate-modal-qr-img" />
+            </div>
+
+            <div className="donate-modal-meta">
+              <span className="donate-modal-account-name">{zoomedQr.accountName}</span>
+              <span className="donate-mono-code donate-tnum">{zoomedQr.accountNumber}</span>
+            </div>
+
+            <div className="donate-card-actions">
+              <a
+                href={zoomedQr.src}
+                download={zoomedQr.downloadName}
+                className="donate-btn-pill is-full"
+              >
+                <Download size={14} />
+                <span>Tải Ảnh QR</span>
+              </a>
+              <button
+                type="button"
+                className="donate-btn-pill"
+                onClick={() => setZoomedQr(null)}
+              >
+                <span>Đóng</span>
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
