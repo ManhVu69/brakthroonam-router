@@ -531,7 +531,9 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
       await fetchAccounts();
       if (onUpdated) onUpdated();
       const total = data.totalCatalogModels || 0;
-      const foundReady = data.results?.[0]?.readyCount ?? 0;
+      const foundReady = Array.isArray(data.results)
+        ? data.results.reduce((sum, r) => sum + (Number(r.readyCount) || 0), 0)
+        : 0;
       showToast(`📡 Deep Scan hoàn tất! Đã quét ${foundReady} models sẵn sàng (${total} tổng trong Catalog).`);
     } catch (e) {
       showToast('Lỗi Deep Scan: ' + e.message, 'error');
@@ -1217,14 +1219,9 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                 // Quotas parsing
                 let parsedQuotas = [];
                 try {
-                  parsedQuotas = acc.quotas ? JSON.parse(acc.quotas) : [];
+                  const parsed = acc.quotas ? JSON.parse(acc.quotas) : [];
+                  if (Array.isArray(parsed)) parsedQuotas = parsed;
                 } catch (e) {}
-                if (parsedQuotas.length === 0) {
-                  parsedQuotas = [
-                    { name: '5h', remainingPercentage: 100, resetTime: 'in 4h 23m' },
-                    { name: 'Weekly', remainingPercentage: 100, resetTime: 'in 6d 21h' }
-                  ];
-                }
 
                 // Probed models parsing
                 let probedMap = {};
@@ -1268,13 +1265,29 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                 const avgLatency = latencyCount > 0 ? Math.round(totalLatency / latencyCount) : 120;
 
                 // Build per-node model list: authoritative scan results when present, otherwise merge with catalog
+                const formatCtxLabel = (maxTokens) => {
+                  const n = Number(maxTokens);
+                  if (!Number.isFinite(n) || n <= 0) return '128K';
+                  if (n >= 1000000) {
+                    const m = n / 1048576;
+                    const rounded = Math.abs(n / 1000000 - Math.round(n / 1000000)) < 0.05
+                      ? Math.round(n / 1000000)
+                      : Number(m.toFixed(1));
+                    return `${Number.isInteger(rounded) ? `${rounded}.0` : rounded}M`;
+                  }
+                  if (n % 1000 === 0) return `${n / 1000}K`;
+                  return `${Math.round(n / 1024)}K`;
+                };
+
                 let displayedNodeModels = [];
                 if (isAuthoritativeScan && parsedProbedList.length > 0) {
                   displayedNodeModels = parsedProbedList.map(p => ({
                     id: p.modelId,
                     name: p.displayName || p.modelId,
-                    tier: (/(neon|carbon|opus|sonnet|xhigh|high|pro|thinking)/.test(p.modelId)) ? 1 : (/(low|lite|mini|haiku)/.test(p.modelId) ? 3 : 2),
-                    ctx: p.maxTokens >= 1000000 ? `${(p.maxTokens / 1048576 >= 0.99 ? Math.round(p.maxTokens / 1048576) : 1)}.0M` : (p.maxTokens ? `${Math.round(p.maxTokens / 1024)}K` : '128K'),
+                    tier: p.tier || (/(luna|low|lite|mini|haiku|nano)/.test(p.modelId)
+                      ? 3
+                      : (/(neon|carbon|opus|sonnet|xhigh|high|pro|thinking|sol|astra|terra|gpt-6\.2|o1|o3|o4)/.test(p.modelId) ? 1 : 2)),
+                    ctx: formatCtxLabel(p.maxTokens),
                     isInternal: Boolean(p.isInternal)
                   }));
                   displayedNodeModels.sort((a, b) => {
@@ -1382,22 +1395,10 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                               {isOAuth ? 'OAuth 2.0' : 'API Key'}
                             </span>
 
-                            {isGemini && accTier && (
+                            {accTier && (
                               <span
-                                className="mono-text"
+                                className={`tier-badge-pill mono-text tier-${accTier}`}
                                 title={acc.account_tier_label || accTier.toUpperCase()}
-                                style={{
-                                  fontSize: '10px',
-                                  fontWeight: 700,
-                                  padding: '2px 7px',
-                                  borderRadius: '5px',
-                                  letterSpacing: '0.04em',
-                                  ...(accTier === 'ultra'
-                                    ? { background: 'rgba(168, 85, 247, 0.18)', color: '#d8b4fe', border: '1px solid rgba(168, 85, 247, 0.45)' }
-                                    : accTier === 'pro'
-                                      ? { background: 'rgba(6, 182, 212, 0.16)', color: '#67e8f9', border: '1px solid rgba(6, 182, 212, 0.4)' }
-                                      : { background: 'rgba(148, 163, 184, 0.12)', color: '#94a3b8', border: '1px solid rgba(148, 163, 184, 0.25)' })
-                                }}
                               >
                                 {accTier.toUpperCase()}
                               </span>
@@ -1425,34 +1426,51 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                       {/* Cột 2: QUOTA & RATE LIMITS */}
                       <div className="col-quota-rate">
                         <div className="quota-bars-stack">
-                          {parsedQuotas.slice(0, 2).map((q, qIdx) => {
-                            const pct = q.remainingPercentage ?? 100;
-                            const barColor = pct > 50 ? '#10b981' : pct > 20 ? '#f59e0b' : '#ef4444';
-                            const shortLabel = q.name?.toLowerCase().includes('weekly') ? 'Tuần' : '5h';
-                            const humanReset = formatResetTime(q.resetTime);
+                          {parsedQuotas.length > 0 ? (
+                            parsedQuotas.slice(0, 2).map((q, qIdx) => {
+                              const pct = q.remainingPercentage ?? 100;
+                              const barColor = pct > 50 ? '#10b981' : pct > 20 ? '#f59e0b' : '#ef4444';
+                              const isWeekly = q.window === 'Weekly' || q.name?.toLowerCase().includes('weekly');
+                              const shortLabel = isWeekly ? 'Tuần' : (q.window || '5h');
+                              const humanReset = formatResetTime(q.resetTime);
 
-                            return (
-                              <div key={qIdx} className="gauge-item">
-                                <div className="gauge-meta">
-                                  <span className="gauge-window-name mono-text">{shortLabel}</span>
-                                  <span className="gauge-pct mono-text" style={{ color: barColor }}>
-                                    {pct}% còn
-                                  </span>
+                              return (
+                                <div key={qIdx} className="gauge-item">
+                                  <div className="gauge-meta">
+                                    <span className="gauge-window-name mono-text">{shortLabel}</span>
+                                    <span className="gauge-pct mono-text" style={{ color: barColor }}>
+                                      {pct}% còn
+                                    </span>
+                                  </div>
+                                  <div className="gauge-track">
+                                    <div
+                                      className="gauge-fill"
+                                      style={{ width: `${pct}%`, background: barColor }}
+                                    ></div>
+                                  </div>
+                                  {humanReset && (
+                                    <span className="gauge-reset-text mono-text">{humanReset}</span>
+                                  )}
                                 </div>
-                                <div className="gauge-track">
-                                  <div
-                                    className="gauge-fill"
-                                    style={{ width: `${pct}%`, background: barColor }}
-                                  ></div>
-                                </div>
-                                {humanReset && (
-                                  <span className="gauge-reset-text mono-text">{humanReset}</span>
-                                )}
-                              </div>
-                            );
-                          })}
+                              );
+                            })
+                          ) : (
+                            <div className="quota-empty-note mono-text">
+                              {!isOAuth
+                                ? 'API Key • Pay-as-you-go'
+                                : (acc.test_status === 'failed'
+                                  ? 'Chưa đồng bộ quota (lỗi token)'
+                                  : 'Chưa đồng bộ quota')}
+                            </div>
+                          )}
                           <div className="rate-limit-sub-row mono-text">
-                            <span>Limit: 60 RPM / 4M TPM</span>
+                            <span>
+                              {isCodex
+                                ? (isOAuth ? `${acc.account_tier_label || 'ChatGPT OAuth'} • Chu kỳ 5h & Tuần` : 'OpenAI Platform API Key')
+                                : isGemini
+                                  ? (isOAuth ? `${acc.account_tier_label || 'Google Antigravity'} • Chu kỳ 5h & Tuần` : 'Google AI Studio API Key')
+                                  : 'Limit: 60 RPM / 4M TPM'}
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1494,6 +1512,12 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                               <RefreshCw size={11} className={isProbing ? 'spin' : ''} />
                             </button>
                           </div>
+
+                          {acc.test_status === 'failed' && acc.test_message && (
+                            <div className="health-error-hint mono-text" title={acc.test_message}>
+                              {acc.test_message}
+                            </div>
+                          )}
 
                           <div className="models-catalog-toggle-row">
                             <button
@@ -1576,7 +1600,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                                 type="button"
                                 className="btn-engine secondary micro"
                                 onClick={() => setShowInternalModels(prev => !prev)}
-                                title="Ẩn/hiện các model phụ nội bộ hệ thống (tab_*, chat_*, *-tiered)"
+                                title="Ẩn/hiện các model phụ nội bộ / ẩn hệ thống (tab_*, chat_*, *-tiered, visibility: hide như codex-auto-review, gpt-reserve)"
                               >
                                 <span>{showInternalModels ? 'Ẩn' : 'Hiện'} model hệ thống ({internalModelsCount})</span>
                               </button>
@@ -1864,7 +1888,11 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
               <div>
                 <h3 className="modal-title">Kết Quả Quét Thực Tế (Live Model Probe)</h3>
                 <p className="modal-subtitle">
-                  Node: <strong style={{ color: '#fff' }}>{probeModalData.email}</strong> • Xác nhận <strong style={{ color: '#06b6d4' }}>{probeModalData.totalCatalogFromGoogle} models</strong>
+                  Node: <strong style={{ color: 'var(--ink-primary)' }}>{probeModalData.email}</strong>
+                  {probeModalData.tierLabel && (
+                    <> • Gói: <strong style={{ color: 'var(--ink-primary)' }}>{probeModalData.tierLabel}</strong></>
+                  )}
+                  {' '}• Xác nhận <strong style={{ color: 'var(--ink-primary)' }}>{probeModalData.totalCatalogFromGoogle} models</strong>
                 </p>
               </div>
               <button type="button" className="btn-icon" onClick={() => setProbeModalData(null)}>

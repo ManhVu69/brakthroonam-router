@@ -307,6 +307,62 @@
   border: 1px solid var(--border-subtle);
 }
 
+.quota-tier-tag {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 5px;
+  letter-spacing: 0.04em;
+  background: var(--bg-surface-muted);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.quota-tier-tag.tier-plus {
+  background: var(--highlight-mint);
+  color: var(--ink-primary);
+  border-color: var(--border-ink);
+}
+
+.quota-tier-tag.tier-ultra {
+  background: #ede9fe;
+  color: #4c1d95;
+  border-color: #5b21b6;
+}
+
+.quota-tier-tag.tier-pro {
+  background: #dbeafe;
+  color: #1e3a8a;
+  border-color: #1d4ed8;
+}
+
+.quota-tier-tag.tier-team,
+.quota-tier-tag.tier-business,
+.quota-tier-tag.tier-enterprise {
+  background: #fef3c7;
+  color: #78350f;
+  border-color: #b45309;
+}
+
+.quota-tier-tag.tier-go,
+.quota-tier-tag.tier-edu {
+  background: #ccfbf1;
+  color: #115e59;
+  border-color: #0f766e;
+}
+
+.quota-tier-tag.tier-free,
+.quota-tier-tag.tier-api {
+  background: var(--bg-surface-muted);
+  color: var(--ink-secondary);
+  border-color: var(--border-subtle);
+}
+
 .quota-card-tools {
   display: flex;
   align-items: center;

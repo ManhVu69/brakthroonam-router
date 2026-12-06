@@ -79,7 +79,7 @@ function getTopModelsForProvider(p) {
     return geminiOnly.slice(0, 3);
   }
   if (p.id === 'codex') {
-    const priority = ['gpt-6.2-sol-wm', 'gpt-6.2-astra-wm', 'gpt-4o', 'o1', 'gpt-6-2'];
+    const priority = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-4o', 'o3'];
     const found = [];
     for (const pid of priority) {
       const m = p.models.find(x => x.id === pid);
@@ -387,7 +387,20 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
                   accounts.slice(0, 3).map((acc, idx) => {
                     const email = acc.email || acc.name || 'Account';
                     const initial = (email[0] || 'A').toUpperCase();
-                    const pct = idx === 0 ? 100 : idx === 1 ? 96 : 100;
+                    const accTier = (acc.account_tier || '').toLowerCase();
+                    let pct = null;
+                    try {
+                      const qs = typeof acc.quotas === 'string'
+                        ? JSON.parse(acc.quotas || '[]')
+                        : (Array.isArray(acc.quotas) ? acc.quotas : []);
+                      if (Array.isArray(qs) && qs.length > 0) {
+                        const w5 = qs.find(q => q.window === '5h' || String(q.name || '').toLowerCase().includes('5h')) || qs[0];
+                        if (w5 && w5.remainingPercentage !== undefined && w5.remainingPercentage !== null) {
+                          pct = Math.max(0, Math.min(100, Number(w5.remainingPercentage)));
+                        }
+                      }
+                    } catch (_) {}
+
                     return (
                       <div key={acc.id || idx} className="acc-row-v2">
                         <div className="acc-user-info">
@@ -395,12 +408,20 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
                             {initial}
                           </div>
                           <span className="acc-email-text">{formatEmail(email)}</span>
+                          {accTier && (
+                            <span
+                              className={`tier-badge-pill compact mono-text tier-${accTier}`}
+                              title={acc.account_tier_label || accTier.toUpperCase()}
+                            >
+                              {accTier.toUpperCase()}
+                            </span>
+                          )}
                         </div>
                         <div className="acc-quota-v2">
                           <div className="acc-quota-track">
-                            <div className="acc-quota-fill" style={{ width: `${pct}%` }}></div>
+                            <div className="acc-quota-fill" style={{ width: `${pct !== null ? pct : 0}%` }}></div>
                           </div>
-                          <span>{pct}%</span>
+                          <span>{pct !== null ? `${pct}%` : '--'}</span>
                         </div>
                       </div>
                     );

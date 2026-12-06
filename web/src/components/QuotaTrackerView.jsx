@@ -717,7 +717,7 @@ export default function QuotaTrackerView() {
                 <div className="rec-card-head">
                   <OpenAIIcon size={16} />
                   <span className="rec-name">OpenAI Codex / GPT</span>
-                  <span className="rec-badge-subtle">Chu kỳ 30d</span>
+                  <span className="rec-badge-subtle">Chu kỳ 5h &amp; Tuần</span>
                 </div>
                 <p className="rec-desc">Theo dõi hạn ngạch chu kỳ tháng, phù hợp sinh code phức tạp và task suy luận chuyên sâu.</p>
               </div>
@@ -762,6 +762,14 @@ export default function QuotaTrackerView() {
                     <div className="quota-info-meta">
                       <div className="quota-provider-title">
                         <span>{account.providerTitle || (isAntigravity ? 'Google Gemini' : isCodex ? 'OpenAI Codex' : 'Anthropic Claude')}</span>
+                        {account.accountTier && (
+                          <span
+                            className={`quota-tier-tag tier-${String(account.accountTier).toLowerCase()}`}
+                            title={account.accountTierLabel || String(account.accountTier).toUpperCase()}
+                          >
+                            {String(account.accountTier).toUpperCase()}
+                          </span>
+                        )}
                         <span className={`quota-status-tag ${account.isActive ? (isCooldown ? 'cooldown' : 'active') : 'paused'}`}>
                           {account.isActive ? (isCooldown ? 'Active • Cooldown' : 'Active') : 'Paused'}
                         </span>
@@ -910,7 +918,7 @@ export default function QuotaTrackerView() {
                     {account.isActive ? 'Trạng thái: Hoạt động tối ưu' : 'Trạng thái: Đang tạm dừng'}
                   </span>
                   <span className="quota-footer-cycle">
-                    {isCodex ? 'Chu kỳ: 30 Ngày' : 'Chu kỳ: 5h & Tuần'}
+                    Chu kỳ: 5h &amp; Tuần
                   </span>
                 </div>
               </div>
