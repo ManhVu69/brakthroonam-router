@@ -104,7 +104,76 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
 
       {/* Server Status & Gateway Quick-Connect */}
       <div className="sidebar-footer" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        {(mitmStatus?.isRunning || mitmActivity) && (() => {
+        {(() => {
+          const isMitmActive = Boolean(mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
+          const isMitmBroken = Boolean(mitmStatus?.hostsConfigured && !mitmStatus?.isRunning);
+
+          if (isMitmBroken) {
+            return (
+              <div
+                onClick={() => setCurrentTab('settings')}
+                title="Hosts đang trỏ 127.0.0.1 nhưng cổng 443 chưa chạy — Bấm để sửa trong Settings"
+                style={{
+                  background: 'var(--highlight-peach)',
+                  border: 'var(--border-width) solid var(--status-danger)',
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '8px 11px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                  fontSize: 'var(--text-xs)'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: 'var(--status-danger)' }}>
+                    <AlertTriangle size={12} />
+                    <span>MITM Lỗi :443</span>
+                  </span>
+                  <span className="mono-text" style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--status-danger)', background: 'var(--bg-surface)', color: 'var(--status-danger)' }}>
+                    ERR
+                  </span>
+                </div>
+                <div style={{ color: 'var(--ink-primary)', fontSize: '11px', fontWeight: 500 }}>
+                  Hosts lệch • Bấm để sửa
+                </div>
+              </div>
+            );
+          }
+
+          if (!isMitmActive) {
+            return (
+              <div
+                onClick={() => setCurrentTab('settings')}
+                title="Antigravity MITM Proxy đang tắt — Bấm để mở Kết nối IDE"
+                style={{
+                  background: 'var(--bg-surface-muted)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '8px 11px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                  fontSize: 'var(--text-xs)'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: 'var(--ink-secondary)' }}>
+                    <Radio size={12} />
+                    <span>MITM: Đang tắt</span>
+                  </span>
+                  <span className="mono-text" style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--ink-muted)' }}>
+                    OFF
+                  </span>
+                </div>
+                <div style={{ color: 'var(--ink-muted)', fontSize: '11px', fontWeight: 500 }}>
+                  IDE đi thẳng Google • Bấm bật
+                </div>
+              </div>
+            );
+          }
+
           const act = mitmActivity;
           const shortMail = (em) => (em ? String(em).split('@')[0] : '');
           const tier = (act?.actualTier || mitmStatus?.priorityAccount?.tier || 'free').toLowerCase();

@@ -32,6 +32,18 @@ const STRATEGY_HINTS = {
   'least-quota': 'Luôn ưu tiên tài khoản còn tỷ lệ phần trăm quota cao nhất'
 };
 
+function formatStrategyChipLabel(stratCfg) {
+  const mode = stratCfg?.fallbackStrategy || 'priority';
+  if (mode === 'round-robin') {
+    const sticky = clampSticky(stratCfg?.stickyLimit, 3);
+    return `Điều phối: Round-Robin (${sticky} reqs)`;
+  }
+  if (mode === 'least-quota') {
+    return 'Điều phối: Least Quota';
+  }
+  return 'Điều phối: Priority Waterfall';
+}
+
 function clampSticky(value, fallback = 3) {
   if (value === '' || value === null || value === undefined) return fallback;
   const num = Math.round(Number(value));
@@ -82,7 +94,7 @@ function maskApiKey(key) {
 }
 
 export default function SettingsView({ status, onStatusChange }) {
-  const [activeSection, setActiveSection] = useState('all');
+  const [activeSection, setActiveSection] = useState('ide');
   const [config, setConfig] = useState(null);
   const [savedConfig, setSavedConfig] = useState(null);
   const [portInput, setPortInput] = useState('20129');
@@ -518,8 +530,11 @@ export default function SettingsView({ status, onStatusChange }) {
   const endpointUrl = `http://localhost:${effectivePort}/v1`;
   const dbPathDisplay = status?.dbPath || 'data.sqlite';
   const skillsDirDisplay = status?.skillsDir || '~/.gemini/config/skills';
+  const geminiStrategyLabel = formatStrategyChipLabel(config.providerStrategies?.gemini);
+  const codexStrategyLabel = formatStrategyChipLabel(config.providerStrategies?.codex);
+  const isManualSaveTab = activeSection === 'network' || activeSection === 'routing';
 
-  const showSection = (id) => activeSection === 'all' || activeSection === id;
+  const showSection = (id) => activeSection === id;
 
   return (
     <div className="settings-shell">
@@ -551,7 +566,7 @@ export default function SettingsView({ status, onStatusChange }) {
           ) : (
             <span className="settings-badge is-mint">
               <CheckCircle2 size={12} />
-              Đã đồng bộ
+              {savedFlash ? 'Đã lưu xong' : 'Đã đồng bộ'}
             </span>
           )}
 
@@ -567,29 +582,22 @@ export default function SettingsView({ status, onStatusChange }) {
             </button>
           )}
 
-          <button
-            type="button"
-            className={`settings-btn-pill ${hasUnsavedChanges || savedFlash ? 'is-primary' : ''}`}
-            onClick={handleSave}
-            disabled={saving || !portValid}
-          >
-            {savedFlash ? <Check size={14} /> : <Save size={14} />}
-            <span>{saving ? 'Đang lưu...' : savedFlash ? 'Đã lưu' : 'Lưu thay đổi'}</span>
-          </button>
+          {(hasUnsavedChanges || isManualSaveTab) && (
+            <button
+              type="button"
+              className={`settings-btn-pill ${hasUnsavedChanges || savedFlash ? 'is-primary' : ''}`}
+              onClick={handleSave}
+              disabled={saving || !portValid}
+            >
+              {savedFlash ? <Check size={14} /> : <Save size={14} />}
+              <span>{saving ? 'Đang lưu...' : savedFlash ? 'Đã lưu' : 'Lưu thay đổi'}</span>
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Category Filter Pills */}
+      {/* Category Filter Pills (4 focused tabs) */}
       <nav className="settings-tabs-bar" aria-label="Phân nhóm cài đặt">
-        <button
-          type="button"
-          className={`settings-tab-pill ${activeSection === 'all' ? 'is-active' : ''}`}
-          onClick={() => setActiveSection('all')}
-        >
-          <span>Tất cả</span>
-          <span className="settings-tab-count">4</span>
-        </button>
-
         <button
           type="button"
           className={`settings-tab-pill ${activeSection === 'ide' ? 'is-active' : ''}`}
@@ -655,6 +663,15 @@ export default function SettingsView({ status, onStatusChange }) {
                             ? 'Đang bật • :443'
                             : 'Chưa kích hoạt'}
                       </span>
+                      <button
+                        type="button"
+                        className="settings-strategy-chip"
+                        onClick={() => setActiveSection('routing')}
+                        title="Bấm để đổi chiến lược điều phối Gemini & Antigravity"
+                      >
+                        <Sliders size={11} />
+                        <span>{geminiStrategyLabel}</span>
+                      </button>
                       <span className="settings-badge is-muted">Tự động lưu</span>
                     </div>
                     <p className="settings-card-desc">
@@ -775,18 +792,18 @@ export default function SettingsView({ status, onStatusChange }) {
 
                 <div className="settings-subcard">
                   <div>
-                    <div className="settings-field-title">Ưu tiên Priority #1 trên Router</div>
+                    <div className="settings-field-title">Chủ động điều phối theo Router (Override IDE)</div>
                     <div className="settings-field-help">
-                      Luôn điều hướng lệnh từ Antigravity IDE qua tài khoản #1 (kể cả khác tài khoản login IDE).
+                      Khi bật, mọi prompt từ Antigravity IDE luôn xoay acc theo chiến lược ở tab Điều phối (kể cả khác tài khoản đang login trong IDE).
                     </div>
                   </div>
                   <div className="settings-toggle-row">
                     <span className="settings-badge is-mono is-nav">
                       {config.mitmRespectRouterPriority !== false
-                        ? 'Đang bật Override #1'
+                        ? 'Đang theo Router'
                         : 'Chỉ xoay khi lỗi 429'}
                     </span>
-                    <label className="settings-toggle" aria-label="Ưu tiên Priority #1 trên Router">
+                    <label className="settings-toggle" aria-label="Chủ động điều phối theo Router (Override IDE)">
                       <input
                         type="checkbox"
                         className="settings-toggle-input"
@@ -852,6 +869,15 @@ export default function SettingsView({ status, onStatusChange }) {
                             ? 'Chưa trỏ về Router'
                             : 'Chưa thấy ~/.codex'}
                       </span>
+                      <button
+                        type="button"
+                        className="settings-strategy-chip"
+                        onClick={() => setActiveSection('routing')}
+                        title="Bấm để đổi chiến lược điều phối OpenAI Codex"
+                      >
+                        <Sliders size={11} />
+                        <span>{codexStrategyLabel}</span>
+                      </button>
                       <span className="settings-badge is-muted">Tự động lưu</span>
                     </div>
                     <p className="settings-card-desc">
@@ -902,6 +928,40 @@ export default function SettingsView({ status, onStatusChange }) {
                 </div>
               </div>
             </section>
+
+            {/* 1C. Other IDEs / Agents (Claude Code, Cursor, Cline...) */}
+            <div className="settings-other-ide-banner">
+              <div className="settings-other-ide-info">
+                <div className="settings-field-title">Claude Code, Cursor, Cline &amp; IDE khác</div>
+                <div className="settings-field-help">
+                  Trỏ Base URL về endpoint dưới đây để tự động xoay tài khoản theo chiến lược ở tab Điều phối.
+                </div>
+              </div>
+              <div className="settings-other-ide-actions">
+                <span className="settings-endpoint-pill">
+                  <span>{endpointUrl}</span>
+                  <button
+                    type="button"
+                    className="settings-btn-icon"
+                    style={{ width: '22px', height: '22px', border: 'none' }}
+                    onClick={() => handleCopyText(endpointUrl, 'ide_endpoint', 'Đã sao chép Base URL')}
+                    title="Sao chép Base URL"
+                    aria-label="Sao chép Base URL cho IDE khác"
+                  >
+                    {copiedId === 'ide_endpoint' ? <Check size={12} /> : <Copy size={12} />}
+                  </button>
+                </span>
+
+                <button
+                  type="button"
+                  className="settings-btn-pill is-sm"
+                  onClick={() => setActiveSection('network')}
+                >
+                  <KeyRound size={13} />
+                  <span>Xem API Keys</span>
+                </button>
+              </div>
+            </div>
           </>
         )}
 
@@ -1171,7 +1231,7 @@ export default function SettingsView({ status, onStatusChange }) {
                     <span className="settings-badge is-peach">{PROVIDERS.length} Providers</span>
                   </div>
                   <p className="settings-card-desc">
-                    Đồng bộ trực tiếp với cấu hình trong Provider Console. Quyết định thứ tự chọn tài khoản khi gọi qua Proxy <code className="mono-text">/v1/*</code>.
+                    Áp dụng đồng bộ cho Proxy <code className="mono-text">/v1/*</code> (Codex, Cursor, Claude Code...) và Antigravity MITM Auto-Switch.
                   </p>
                 </div>
               </div>
