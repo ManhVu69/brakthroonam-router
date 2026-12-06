@@ -170,6 +170,16 @@ function initTables(db) {
   if (!usageCols.includes('is_downgraded')) {
     try { db.exec("ALTER TABLE usage_logs ADD COLUMN is_downgraded INTEGER DEFAULT 0"); } catch {}
   }
+  if (!usageCols.includes('external_id')) {
+    try { db.exec("ALTER TABLE usage_logs ADD COLUMN external_id TEXT"); } catch {}
+  }
+  try {
+    db.exec("CREATE INDEX IF NOT EXISTS idx_usage_logs_external_id ON usage_logs(external_id)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_usage_logs_source ON usage_logs(source)");
+  } catch {}
+  try {
+    db.exec("UPDATE usage_logs SET source = 'transcript' WHERE external_id LIKE 'ag-%' AND (source IS NULL OR source = 'proxy')");
+  } catch {}
 
   // Seed default combos if empty
   const comboCount = db.prepare("SELECT COUNT(*) as count FROM combos").get().count;

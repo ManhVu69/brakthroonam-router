@@ -13,6 +13,48 @@ let cachedRunningAgents = null;
 let lastAgentCheckTimestamp = 0;
 let lastAgSyncTime = 0;
 
+function parseUtcTimestampMs(ts) {
+  if (ts === null || ts === undefined || ts === '') return NaN;
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : NaN;
+  const raw = String(ts).trim();
+  if (!raw) return NaN;
+  // SQLite CURRENT_TIMESTAMP produces "YYYY-MM-DD HH:MM:SS" in UTC without T or Z
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : raw;
+  return Date.parse(normalized);
+}
+
+function normalizeIsoTimestamp(ts) {
+  const ms = parseUtcTimestampMs(ts);
+  if (Number.isFinite(ms)) {
+    return new Date(ms).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function markLogsCleared() {
+  const db = getDb();
+  const clearedAt = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO settings (key, value) VALUES ('usage_cleared_at', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(clearedAt);
+  lastAgSyncTime = 0;
+  return clearedAt;
+}
+
+function getLogsClearedAtMs(db) {
+  try {
+    const database = db || getDb();
+    const row = database.prepare("SELECT value FROM settings WHERE key = 'usage_cleared_at'").get();
+    const ms = parseUtcTimestampMs(row?.value);
+    return Number.isFinite(ms) ? ms : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function getAntigravityActiveAccount(db) {
   let activeEmail = null;
   try {
@@ -310,17 +352,67 @@ function detectAntigravityLiveSession() {
   }
 }
 
-function syncAntigravityUsage() {
+function syncAntigravityUsage(options = {}) {
+  const { force = false, brainDir: overrideBrainDir = null } = options || {};
   const now = Date.now();
-  if (now - lastAgSyncTime < 3000) return;
+  if (!force && (now - lastAgSyncTime < 3000)) return;
   lastAgSyncTime = now;
 
   const baseDir = path.join(os.homedir(), '.gemini', 'antigravity');
-  const brainDir = path.join(baseDir, 'brain');
+  const brainDir = overrideBrainDir || path.join(baseDir, 'brain');
   if (!fs.existsSync(brainDir)) return;
 
   const db = getDb();
   const { accountName, accountId } = getAntigravityActiveAccount(db);
+  const clearedAtMs = getLogsClearedAtMs(db);
+
+  // Collect MITM timestamps (DB, live memory logs, active requests) to prevent double-counting
+  const mitmTimestamps = [];
+  let isMitmActive = false;
+  try {
+    const mitmDbRows = db.prepare(`
+      SELECT timestamp FROM usage_logs
+      WHERE source = 'mitm' AND datetime(timestamp) >= datetime('now', '-26 hours')
+    `).all();
+    for (const r of mitmDbRows) {
+      const ms = parseUtcTimestampMs(r.timestamp);
+      if (Number.isFinite(ms)) mitmTimestamps.push(ms);
+    }
+  } catch {}
+
+  for (const req of activeRequests.values()) {
+    if (req.source === 'mitm' && Number.isFinite(req.startTime)) {
+      mitmTimestamps.push(req.startTime);
+    }
+  }
+
+  try {
+    const mitmSvc = require('./antigravityMitmService');
+    const mitmStatus = mitmSvc.getMitmStatus?.();
+    isMitmActive = Boolean(mitmStatus?.isRunning);
+    const recentMitm = mitmSvc.getRecentMitmLogs?.(50) || [];
+    for (const m of recentMitm) {
+      const ms = parseUtcTimestampMs(m.timestamp);
+      if (Number.isFinite(ms)) mitmTimestamps.push(ms);
+    }
+  } catch {}
+
+  const MITM_DEDUP_WINDOW_MS = 120 * 1000;
+  const isCoveredByMitm = (stepMs) => {
+    if (!Number.isFinite(stepMs)) return false;
+    if (mitmTimestamps.some((mMs) => Math.abs(mMs - stepMs) <= MITM_DEDUP_WINDOW_MS)) {
+      return true;
+    }
+    if (
+      isMitmActive &&
+      activeRequests.size > 0 &&
+      Array.from(activeRequests.values()).some((r) => r.source === 'mitm') &&
+      Math.abs(now - stepMs) <= 30000
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   let pipelineModel = 'gemini-3.8-flash-high';
   let pipelineRole = 'coder';
@@ -346,8 +438,8 @@ function syncAntigravityUsage() {
   const insertStmt = db.prepare(`
     INSERT INTO usage_logs (
       timestamp, provider, account_id, account_name, model, requested_model, agent_role,
-      prompt_tokens, completion_tokens, total_tokens, duration_ms, status, external_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      prompt_tokens, completion_tokens, total_tokens, duration_ms, status, source, external_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   try {
@@ -391,7 +483,15 @@ function syncAntigravityUsage() {
               const pTokens = step.input_tokens || 1000;
               const cTokens = step.output_tokens || 100;
               const tTokens = pTokens + cTokens;
-              const ts = step.created_at || new Date(stat.mtimeMs).toISOString();
+              const ts = normalizeIsoTimestamp(step.created_at || new Date(stat.mtimeMs).toISOString());
+              const stepMs = parseUtcTimestampMs(ts);
+
+              if (clearedAtMs > 0 && Number.isFinite(stepMs) && stepMs <= clearedAtMs) {
+                continue;
+              }
+              if (Number.isFinite(stepMs) && isCoveredByMitm(stepMs)) {
+                continue;
+              }
 
               let stepRole = convRole;
               const toolStr = JSON.stringify(step.tool_calls || '').toLowerCase();
@@ -427,13 +527,14 @@ function syncAntigravityUsage() {
             accountId,
             accountName,
             item.model,
-            roleToCombo(item.role),
+            item.model,
             item.role,
             item.pTokens,
             item.cTokens,
             item.tTokens,
-            2400,
+            0,
             'ok',
+            'transcript',
             item.extId
           );
         }
@@ -561,18 +662,21 @@ function logUsage({
   swap_reason = null,
   http_status = 200,
   attempts_json = null,
-  is_downgraded = 0
+  is_downgraded = 0,
+  timestamp = null
 }) {
   const db = getDb();
   const total_tokens = prompt_tokens + completion_tokens;
+  const tsIso = normalizeIsoTimestamp(timestamp);
   db.prepare(`
     INSERT INTO usage_logs (
-      provider, account_id, account_name, model, requested_model, agent_role,
-      prompt_tokens, completion_tokens, total_tokens, 
+      timestamp, provider, account_id, account_name, model, requested_model, agent_role,
+      prompt_tokens, completion_tokens, total_tokens,
       duration_ms, status, source, original_account, account_tier,
       swap_reason, http_status, attempts_json, is_downgraded
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
+    tsIso,
     provider,
     account_id,
     account_name,
@@ -604,24 +708,25 @@ function getUsageSummary() {
 
   // Overall totals
   const totals = db.prepare(`
-    SELECT 
-      COUNT(*) as total_requests,
-      COALESCE(SUM(prompt_tokens), 0) as total_prompt_tokens,
-      COALESCE(SUM(completion_tokens), 0) as total_completion_tokens,
-      COALESCE(SUM(total_tokens), 0) as total_tokens
+    SELECT
+      COALESCE(SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), 0) as total_requests,
+      COALESCE(SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END), 0) as error_requests,
+      COALESCE(SUM(CASE WHEN status = 'ok' THEN prompt_tokens ELSE 0 END), 0) as total_prompt_tokens,
+      COALESCE(SUM(CASE WHEN status = 'ok' THEN completion_tokens ELSE 0 END), 0) as total_completion_tokens,
+      COALESCE(SUM(CASE WHEN status = 'ok' THEN total_tokens ELSE 0 END), 0) as total_tokens,
+      COALESCE(ROUND(AVG(CASE WHEN status = 'ok' AND duration_ms > 0 THEN duration_ms ELSE NULL END)), 0) as avg_latency_ms
     FROM usage_logs
-    WHERE status = 'ok'
   `).get();
 
   // Breakdown by Model
   const byModel = db.prepare(`
-    SELECT 
+    SELECT
       model,
       provider,
       COUNT(*) as requests,
-      SUM(prompt_tokens) as prompt_tokens,
-      SUM(completion_tokens) as completion_tokens,
-      SUM(total_tokens) as total_tokens,
+      COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
+      COALESCE(SUM(completion_tokens), 0) as completion_tokens,
+      COALESCE(SUM(total_tokens), 0) as total_tokens,
       MAX(timestamp) as last_used
     FROM usage_logs
     GROUP BY model, provider
@@ -630,14 +735,14 @@ function getUsageSummary() {
 
   // Breakdown by Account
   const byAccount = db.prepare(`
-    SELECT 
+    SELECT
       account_id,
       account_name,
       provider,
       COUNT(*) as requests,
-      SUM(prompt_tokens) as prompt_tokens,
-      SUM(completion_tokens) as completion_tokens,
-      SUM(total_tokens) as total_tokens,
+      COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
+      COALESCE(SUM(completion_tokens), 0) as completion_tokens,
+      COALESCE(SUM(total_tokens), 0) as total_tokens,
       MAX(timestamp) as last_used
     FROM usage_logs
     GROUP BY account_id, account_name, provider
@@ -646,12 +751,26 @@ function getUsageSummary() {
 
   // Breakdown by Provider
   const byProvider = db.prepare(`
-    SELECT 
+    SELECT
       provider,
       COUNT(*) as requests,
-      SUM(total_tokens) as total_tokens
+      COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
+      COALESCE(SUM(completion_tokens), 0) as completion_tokens,
+      COALESCE(SUM(total_tokens), 0) as total_tokens,
+      MAX(timestamp) as last_used
     FROM usage_logs
     GROUP BY provider
+    ORDER BY total_tokens DESC
+  `).all();
+
+  // Breakdown by Source (mitm, proxy, transcript)
+  const bySource = db.prepare(`
+    SELECT
+      COALESCE(source, 'proxy') as source,
+      COUNT(*) as requests,
+      COALESCE(SUM(total_tokens), 0) as total_tokens
+    FROM usage_logs
+    GROUP BY COALESCE(source, 'proxy')
     ORDER BY total_tokens DESC
   `).all();
 
@@ -660,36 +779,65 @@ function getUsageSummary() {
     byModel,
     byAccount,
     byProvider,
+    bySource,
     activeRequests: getActiveRequests()
   };
 }
 
-function getRecentLogs(limit = 50) {
+function getRecentLogs(limit = 50, filters = {}) {
   syncNineRouterUsage();
   const db = getDb();
+  const clampedLimit = Math.min(200, Math.max(1, Number(limit) || 50));
+  const where = [];
+  const params = [];
+
+  if (filters && filters.source && filters.source !== 'all') {
+    where.push("COALESCE(source, 'proxy') = ?");
+    params.push(String(filters.source));
+  }
+  if (filters && filters.provider && filters.provider !== 'all') {
+    where.push('provider = ?');
+    params.push(String(filters.provider));
+  }
+  if (filters && (filters.status === 'ok' || filters.status === 'error')) {
+    where.push('status = ?');
+    params.push(filters.status);
+  }
+  const q = filters && typeof filters.q === 'string' ? filters.q.trim().toLowerCase() : '';
+  if (q) {
+    const like = `%${q}%`;
+    where.push("(LOWER(model) LIKE ? OR LOWER(COALESCE(requested_model, '')) LIKE ? OR LOWER(account_name) LIKE ? OR LOWER(provider) LIKE ?)");
+    params.push(like, like, like, like);
+  }
+
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
   return db.prepare(`
-    SELECT id, timestamp, provider, account_id, account_name, model, 
+    SELECT id, timestamp, provider, account_id, account_name, model,
            requested_model, agent_role,
            prompt_tokens, completion_tokens, total_tokens, duration_ms, status, external_id,
            source, original_account, account_tier, swap_reason, http_status, attempts_json, is_downgraded
     FROM usage_logs
-    ORDER BY timestamp DESC, id DESC
+    ${whereSql}
+    ORDER BY datetime(timestamp) DESC, id DESC
     LIMIT ?
-  `).all(limit);
+  `).all(...params, clampedLimit);
 }
 
 function getHourlyChartData() {
   syncNineRouterUsage();
   const db = getDb();
   return db.prepare(`
-    SELECT 
-      strftime('%Y-%m-%d %H:00', timestamp) as time_slot,
+    SELECT
+      strftime('%Y-%m-%dT%H:00:00Z', timestamp) as time_slot,
       COUNT(*) as requests,
-      SUM(prompt_tokens) as prompt_tokens,
-      SUM(completion_tokens) as completion_tokens,
-      SUM(total_tokens) as total_tokens
+      COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
+      COALESCE(SUM(completion_tokens), 0) as completion_tokens,
+      COALESCE(SUM(total_tokens), 0) as total_tokens,
+      SUM(CASE WHEN source = 'mitm' THEN 1 ELSE 0 END) as mitm_requests,
+      SUM(CASE WHEN COALESCE(source, 'proxy') = 'proxy' THEN 1 ELSE 0 END) as proxy_requests,
+      SUM(CASE WHEN source = 'transcript' THEN 1 ELSE 0 END) as transcript_requests
     FROM usage_logs
-    WHERE timestamp >= datetime('now', '-24 hours')
+    WHERE datetime(timestamp) >= datetime('now', '-24 hours')
     GROUP BY time_slot
     ORDER BY time_slot ASC
   `).all();
@@ -704,5 +852,9 @@ module.exports = {
   getUsageSummary,
   getRecentLogs,
   getHourlyChartData,
-  syncNineRouterUsage
+  syncNineRouterUsage,
+  syncAntigravityUsage,
+  markLogsCleared,
+  parseUtcTimestampMs,
+  normalizeIsoTimestamp
 };

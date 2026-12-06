@@ -35,7 +35,8 @@ const {
   getRecentLogs,
   getHourlyChartData,
   getActiveRequests,
-  detectRunningAgents
+  detectRunningAgents,
+  markLogsCleared
 } = require('../services/usageService');
 const antigravityMitmService = require('../services/antigravityMitmService');
 const clientConfigService = require('../services/clientConfigService');
@@ -795,7 +796,8 @@ router.get('/usage/active', (req, res) => {
 
 router.get('/usage/logs', (req, res) => {
   const limit = parseInt(req.query.limit, 10) || 50;
-  const logs = getRecentLogs(limit);
+  const { source, provider, status, q } = req.query;
+  const logs = getRecentLogs(limit, { source, provider, status, q });
   res.json(logs);
 });
 
@@ -803,6 +805,7 @@ router.post('/usage/clear-logs', (req, res) => {
   try {
     const db = getDb();
     db.prepare("DELETE FROM usage_logs").run();
+    markLogsCleared();
     antigravityMitmService.clearRecentMitmLogs();
     res.json({ success: true, message: 'Đã dọn dẹp toàn bộ lịch sử request logs!' });
   } catch (err) {
