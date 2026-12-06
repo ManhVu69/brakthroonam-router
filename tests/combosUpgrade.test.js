@@ -15,6 +15,7 @@ const skillSync = require('../server/services/skillSyncService');
 const comboService = require('../server/services/comboService');
 const accountService = require('../server/services/accountService');
 const upstreamAdapter = require('../server/services/upstreamAdapter');
+const providerService = require('../server/services/providerService');
 const mitm = require('../server/services/antigravityMitmService');
 const apiRoutes = require('../server/routes/apiRoutes');
 const proxyRoutes = require('../server/routes/proxyRoutes');
@@ -252,15 +253,19 @@ async function runTests() {
     });
 
     await testCase('Test 5 - upstreamAdapter: OAuth alias preservation, timeout, and Claude OAuth header', async () => {
-      const oauthHigh = upstreamAdapter.resolveGeminiUpstreamModel('gemini-3.8-flash-high', true);
-      assert.strictEqual(oauthHigh.upstreamModel, 'gemini-3.8-flash-high');
-      const oauthLow = upstreamAdapter.resolveGeminiUpstreamModel('gemini-3.8-flash-low', true);
-      assert.strictEqual(oauthLow.upstreamModel, 'gemini-3.8-flash-low');
-      const oauthBase = upstreamAdapter.resolveGeminiUpstreamModel('gemini-3.8-flash', true);
-      assert.strictEqual(oauthBase.upstreamModel, 'gemini-3.8-flash-medium');
+      const oauthHigh = upstreamAdapter.resolveGeminiUpstreamModel('gemini-4-hydrogen-high', true);
+      assert.strictEqual(oauthHigh.upstreamModel, 'gemini-4-hydrogen-high');
+      const oauthLow = upstreamAdapter.resolveGeminiUpstreamModel('gemini-4-hydrogen-low', true);
+      assert.strictEqual(oauthLow.upstreamModel, 'gemini-4-hydrogen-low');
+      const legacyHigh = upstreamAdapter.resolveGeminiUpstreamModel('gemini-3.8-flash-high', true);
+      assert.strictEqual(legacyHigh.upstreamModel, 'gemini-4-hydrogen-high');
+      const legacyBase = upstreamAdapter.resolveGeminiUpstreamModel('gemini-3.8-flash', true);
+      assert.strictEqual(legacyBase.upstreamModel, 'gemini-3-flash');
+      const legacyArgon = upstreamAdapter.resolveGeminiUpstreamModel('gemini-4-argon', true);
+      assert.strictEqual(legacyArgon.upstreamModel, 'gemini-4-neon-high');
 
-      const apiKeyHigh = upstreamAdapter.resolveGeminiUpstreamModel('gemini-3.8-flash-high', false);
-      assert.strictEqual(apiKeyHigh.upstreamModel, 'gemini-3.8-flash');
+      const apiKeyHigh = upstreamAdapter.resolveGeminiUpstreamModel('gemini-4-hydrogen-high', false);
+      assert.strictEqual(apiKeyHigh.upstreamModel, 'gemini-4-hydrogen');
       assert.strictEqual(apiKeyHigh.thinkingBudget, 64000);
 
       await assert.rejects(
@@ -509,7 +514,7 @@ async function runTests() {
       const mitmCombo = comboService.createCombo({
         name: 'combo-mitm-custom',
         strategy: 'fallback',
-        models: ['gemini-4-neon', 'gemini-3.8-flash-low', 'gemini-2.5-pro'],
+        models: ['gemini-4-neon', 'gemini-4-hydrogen-low', 'gemini-2.5-pro'],
         is_active: 1
       });
 
@@ -524,13 +529,13 @@ async function runTests() {
         email: 'pro@example.com',
         account_tier: 'pro',
         probed_models: JSON.stringify([
-          { modelId: 'gemini-3.8-flash-low', statusCode: 200 },
+          { modelId: 'gemini-4-hydrogen-low', statusCode: 200 },
           { modelId: 'gemini-4-hydrogen-high', statusCode: 200 }
         ])
       };
 
       const selected = mitm.resolveSmartDowngradeModel('gemini-4-neon', proAcc);
-      assert.strictEqual(selected.model, 'gemini-3.8-flash-low');
+      assert.strictEqual(selected.model, 'gemini-4-hydrogen-low');
       assert.strictEqual(selected.isDowngraded, true);
 
       // Disabling combo reverts back to default downgrade hierarchy
@@ -542,6 +547,308 @@ async function runTests() {
         JSON.stringify({ ...cfg, mitmFallbackCombo: '' })
       );
       comboService.deleteCombo(mitmCombo.id);
+    });
+
+    await testCase('Test 9 - GET /api/combos/recommend filters junk, diversifies families, & ranks per purpose', async () => {
+      db.prepare("DELETE FROM provider_accounts").run();
+      mitm._resetExhaustedState();
+
+      const ultraProbed = [
+        { modelId: 'claude-opus-5-5-high', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'claude-opus-5-5-medium', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'claude-sonnet-5-5-high', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'claude-sonnet-5-5-medium', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'claude-opus-5-5-disabled', statusCode: 403, entitlement: 'disabled' },
+        { modelId: 'claude-opus-4.6', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-4-hydrogen-high', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3.1-flash-image', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'chat_20706', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-4-hydrogen-sonar', statusCode: 200, isInternal: true },
+        { modelId: 'gemini-2.5-flash', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3-flash', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3.5-flash-lite', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3.1-flash-lite', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-2.5-flash-lite', statusCode: 200, entitlement: 'enabled' }
+      ];
+      const freeProbed1 = [
+        { modelId: 'gemini-2.5-flash', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3-flash', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3.5-flash-lite', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3.1-flash-lite', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-2.5-flash-lite', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-4-hydrogen-medium', statusCode: 200, entitlement: 'enabled' }
+      ];
+      const freeProbed2 = [
+        { modelId: 'gemini-2.5-flash', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3-flash', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3.5-flash-lite', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-3.1-flash-lite', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-2.5-flash-lite', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-4-hydrogen-medium', statusCode: 200, entitlement: 'enabled' }
+      ];
+      const codexProbed = [
+        { modelId: 'gpt-6.2-sol-wm', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gpt-6.2-astra-wm', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gpt-6-mini', statusCode: 200, entitlement: 'enabled' }
+      ];
+
+      db.prepare(`
+        INSERT INTO provider_accounts (id, provider, name, email, auth_type, api_key, priority, is_active, probed_models)
+        VALUES
+          ('acc_gm_ultra', 'gemini', 'ultra', 'ultra@example.com', 'api_key', 'k1', 1, 1, ?),
+          ('acc_gm_free1', 'gemini', 'free1', 'free1@example.com', 'api_key', 'k2', 2, 1, ?),
+          ('acc_gm_free2', 'gemini', 'free2', 'free2@example.com', 'api_key', 'k3', 2, 1, ?),
+          ('acc_cx_1', 'codex', 'cx1', 'cx1@example.com', 'api_key', 'k4', 1, 1, ?)
+      `).run(
+        JSON.stringify(ultraProbed),
+        JSON.stringify(freeProbed1),
+        JSON.stringify(freeProbed2),
+        JSON.stringify(codexProbed)
+      );
+
+      const assertNoJunkAndDiverseFamilies = (models, label) => {
+        assert(models.length >= 4, `${label}: expected at least 4 recommended models`);
+        const fams = new Set();
+        for (const m of models) {
+          assert(!/disabled$/i.test(m), `${label}: must exclude disabled model ${m}`);
+          assert(!/image/i.test(m), `${label}: must exclude image model ${m}`);
+          assert(!/^chat_/i.test(m), `${label}: must exclude chat_* model ${m}`);
+          assert(!/sonar/i.test(m), `${label}: must exclude internal sonar model ${m}`);
+          assert(!/4\.6/i.test(m), `${label}: must exclude retired 4.6 model ${m}`);
+          const fam = comboService.extractModelFamily(m);
+          assert(!fams.has(fam), `${label}: duplicate model family ${fam} (${m}) in [${models.join(', ')}]`);
+          fams.add(fam);
+        }
+      };
+
+      const reasoningRes = await requestHttp(baseUrl, 'GET', '/api/combos/recommend?purpose=reasoning&limit=5');
+      assert.strictEqual(reasoningRes.status, 200);
+      assertNoJunkAndDiverseFamilies(reasoningRes.data.models, 'reasoning');
+      assert.strictEqual(reasoningRes.data.models[0], 'claude-opus-5-5-high');
+
+      const codingRes = await requestHttp(baseUrl, 'GET', '/api/combos/recommend?purpose=coding&limit=5');
+      assert.strictEqual(codingRes.status, 200);
+      assertNoJunkAndDiverseFamilies(codingRes.data.models, 'coding');
+      assert(
+        codingRes.data.models.includes('claude-sonnet-5-5-high'),
+        `coding must prefer claude-sonnet-5-5-high over -medium, got [${codingRes.data.models.join(', ')}]`
+      );
+
+      const fastRes = await requestHttp(baseUrl, 'GET', '/api/combos/recommend?purpose=fast&limit=5');
+      assert.strictEqual(fastRes.status, 200);
+      assertNoJunkAndDiverseFamilies(fastRes.data.models, 'fast');
+      assert(
+        !/lite/i.test(fastRes.data.models[0]),
+        `fast #1 should pick smart multi-acc model (not flash-lite), got ${fastRes.data.models[0]}`
+      );
+      const liteCount = fastRes.data.models.filter((m) => /lite/i.test(m)).length;
+      assert(liteCount <= 1, `fast must cap flash-lite to at most 1 variant, got ${liteCount}: [${fastRes.data.models.join(', ')}]`);
+      assert(
+        fastRes.data.reasons[0].readyAccounts >= 2,
+        `fast #1 should have >=2 ready accounts, got ${fastRes.data.models[0]} (${fastRes.data.reasons[0].readyAccounts} accs)`
+      );
+      assert(!/opus|astra/i.test(fastRes.data.models[0]), `fast #1 should not be heavy opus/astra: ${fastRes.data.models[0]}`);
+      assert(typeof fastRes.data.reasons[0].tag === 'string' && fastRes.data.reasons[0].tag.includes('acc'), 'recommend must include human-readable tag');
+      assert(fastRes.data.poolStats.totalAccountHops > 0, 'recommend must include poolStats.totalAccountHops');
+
+      const idx3Flash = fastRes.data.models.indexOf('gemini-3-flash');
+      const idxLite = fastRes.data.models.findIndex((m) => /lite/i.test(m));
+      assert(
+        idx3Flash !== -1 && (idxLite === -1 || idx3Flash < idxLite),
+        `fast must rank gemini-3-flash (${idx3Flash}) ahead of flash-lite (${idxLite}): [${fastRes.data.models.join(', ')}]`
+      );
+
+      // Live reliability signal: recent errors on gemini-3-flash drop its score
+      const beforeErrScore = fastRes.data.reasons.find((r) => r.model === 'gemini-3-flash')?.score;
+      assert(typeof beforeErrScore === 'number', 'gemini-3-flash should be scored in fast');
+      const errStmt = db.prepare("INSERT INTO usage_logs (account_id, account_name, model, provider, status, duration_ms, timestamp) VALUES ('acc_gm_ultra', 'ultra@example.com', 'gemini-3-flash', 'gemini', 'error', 9000, datetime('now'))");
+      for (let i = 0; i < 6; i++) errStmt.run();
+      const fastAfterErrRes = await requestHttp(baseUrl, 'GET', '/api/combos/recommend?purpose=fast&limit=5');
+      const afterErrScore = fastAfterErrRes.data.reasons.find((r) => r.model === 'gemini-3-flash')?.score;
+      assert(
+        afterErrScore === undefined || afterErrScore < beforeErrScore,
+        `recent failures should penalize gemini-3-flash score (before=${beforeErrScore}, after=${afterErrScore})`
+      );
+      db.prepare("DELETE FROM usage_logs WHERE model = 'gemini-3-flash'").run();
+
+      const resilientRes = await requestHttp(baseUrl, 'GET', '/api/combos/recommend?purpose=resilient&limit=5');
+      assert.strictEqual(resilientRes.status, 200);
+      assertNoJunkAndDiverseFamilies(resilientRes.data.models, 'resilient');
+      assert.notStrictEqual(
+        resilientRes.data.reasons[0].provider,
+        resilientRes.data.reasons[1].provider,
+        'resilient must interleave different providers (#1 vs #2)'
+      );
+      assert.notStrictEqual(
+        resilientRes.data.reasons[1].provider,
+        resilientRes.data.reasons[2].provider,
+        'resilient must continue interleaving providers (#2 vs #3)'
+      );
+    });
+
+    await testCase('Test 10 - Legacy 4.6 -> 5.5 aliases & fake 200 OK deprecation triggers 410 auto-fallback', async () => {
+      const legacyOpus = upstreamAdapter.resolveGeminiUpstreamModel('claude-opus-4.6', true);
+      assert.strictEqual(legacyOpus.upstreamModel, 'claude-opus-5-5-high');
+      const legacySonnet = upstreamAdapter.resolveGeminiUpstreamModel('claude-sonnet-4.6', true);
+      assert.strictEqual(legacySonnet.upstreamModel, 'claude-sonnet-5-5-high');
+
+      assert.strictEqual(providerService.mapModelToProviderModel('claude-opus-5-5-high', 'gemini'), 'claude-opus-5-5-high');
+      assert.strictEqual(providerService.mapModelToProviderModel('gemini-4-neon-high', 'gemini'), 'gemini-4-neon-high');
+
+      assert(
+        upstreamAdapter.detectDeprecatedModelStub('Claude Opus 4.6 is no longer available. Please switch to Claude Opus 5.5.'),
+        'Must detect Google fake-200 deprecation stub'
+      );
+      assert.strictEqual(
+        upstreamAdapter.detectDeprecatedModelStub('Long explanation '.repeat(30) + 'is no longer available. Please switch to newer API.'),
+        null,
+        'Must ignore normal long answers (>260 chars)'
+      );
+
+      db.prepare("DELETE FROM provider_accounts").run();
+      mitm._resetExhaustedState();
+      db.prepare(`
+        INSERT INTO provider_accounts (id, provider, name, email, auth_type, credentials, priority, is_active)
+        VALUES ('acc_gm_dep', 'gemini', 'dep-oauth', 'dep@example.com', 'oauth', ?, 1, 1)
+      `).run(JSON.stringify({ accessToken: 'tok-dep', expiresAt: Date.now() + 3600000, projectId: 'proj-dep' }));
+
+      const depCombo = comboService.createCombo({
+        name: 'combo-dep-fallback',
+        strategy: 'fallback',
+        models: ['claude-opus-5-5-high', 'gemini-2.5-flash'],
+        is_active: 1
+      });
+
+      upstreamAdapter._setTestOverrides({
+        urlRewriter: (urlStr) => {
+          const u = new URL(urlStr);
+          return `http://127.0.0.1:${mockPort}${u.pathname}${u.search}`;
+        }
+      });
+
+      mockUpstreamHandler = (req, res, json) => {
+        const isStreamReq = req.url.includes('streamGenerateContent');
+        const targetModel = json?.model || '';
+        const isFirst = targetModel.includes('claude-opus');
+
+        if (isStreamReq) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          const text = isFirst
+            ? 'Claude Opus 4.6 is no longer available. Please switch to Claude Opus 5.5.'
+            : 'SSE Fallback ok';
+          res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\n\n`);
+          res.end();
+          return;
+        }
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        const text = isFirst
+          ? 'Claude Opus 4.6 is no longer available. Please switch to Claude Opus 5.5.'
+          : 'Fallback Gemini 2.5 ok';
+        res.end(JSON.stringify({
+          candidates: [{ content: { parts: [{ text }] } }],
+          usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 4 }
+        }));
+      };
+
+      // 10a. Non-streaming JSON proxy request falls back from deprecated Model #1 to #2
+      const nonStreamRes = await requestHttp(baseUrl, 'POST', '/v1/chat/completions', {
+        model: 'combo-dep-fallback',
+        messages: [{ role: 'user', content: 'hi' }],
+        stream: false
+      });
+      assert.strictEqual(nonStreamRes.status, 200);
+      assert.strictEqual(nonStreamRes.headers['x-ai-router-model'], 'gemini-2.5-flash');
+      assert.strictEqual(nonStreamRes.data.choices[0].message.content, 'Fallback Gemini 2.5 ok');
+
+      // 10b. Streaming SSE request aborts deprecated Model #1 before headers and cascades cleanly
+      const streamRes = await requestHttp(baseUrl, 'POST', '/v1/chat/completions', {
+        model: 'combo-dep-fallback',
+        messages: [{ role: 'user', content: 'hi' }],
+        stream: true
+      });
+      assert.strictEqual(streamRes.status, 200);
+      assert(streamRes.raw.includes('SSE Fallback ok'), 'SSE must contain fallback model output');
+      assert(!streamRes.raw.includes('no longer available'), 'SSE must not leak deprecated notice');
+
+      // 10c. Diagnostic runner captures 410 on Model #1 and PASS on Model #2
+      const diagRes = await requestHttp(baseUrl, 'POST', `/api/combos/${depCombo.id}/test`, { mode: 'live' });
+      assert.strictEqual(diagRes.status, 200);
+      assert.strictEqual(diagRes.data.ok, true);
+      assert.strictEqual(diagRes.data.selectedModel, 'gemini-2.5-flash');
+      assert.strictEqual(diagRes.data.attempts.length, 2);
+      assert.strictEqual(diagRes.data.attempts[0].ok, false);
+      assert.strictEqual(diagRes.data.attempts[0].status, 410);
+      assert.strictEqual(diagRes.data.attempts[1].ok, true);
+
+      upstreamAdapter._setTestOverrides(null);
+      comboService.deleteCombo(depCombo.id);
+    });
+
+    await testCase('Test 11 - GET /api/combos telemetry verifies per-model probed support accurately', async () => {
+      db.prepare("DELETE FROM provider_accounts").run();
+      mitm._resetExhaustedState();
+
+      db.prepare(`
+        INSERT INTO provider_accounts (id, provider, name, email, auth_type, api_key, priority, is_active, probed_models)
+        VALUES
+          ('acc_tel_gm', 'gemini', 'tel-gm', 'tel-gm@example.com', 'api_key', 'k1', 1, 1, ?),
+          ('acc_tel_cx', 'codex', 'tel-cx', 'tel-cx@example.com', 'api_key', 'k2', 1, 1, NULL)
+      `).run(JSON.stringify([
+        { modelId: 'claude-opus-5-5-high', statusCode: 200, entitlement: 'enabled' },
+        { modelId: 'gemini-4-hydrogen-high', statusCode: 200, entitlement: 'enabled' }
+      ]));
+
+      const telCombo = comboService.createCombo({
+        name: 'combo-tel-check',
+        strategy: 'fallback',
+        models: ['claude-opus-5-5-high', 'gemini-4-argon', 'gemini-3.8-flash-high', 'gpt-4o'],
+        is_active: 1
+      });
+
+      const listRes = await requestHttp(baseUrl, 'GET', '/api/combos');
+      assert.strictEqual(listRes.status, 200);
+      const found = listRes.data.find((c) => c.id === telCombo.id);
+      assert(found, 'combo-tel-check must exist in GET /api/combos');
+      assert.strictEqual(found.readyModelsCount, 2, 'Only claude-opus-5-5-high and gpt-4o should be ready');
+
+      const byModel = Object.fromEntries(found.modelHealth.map((h) => [h.model, h]));
+      assert.strictEqual(byModel['claude-opus-5-5-high'].status, 'ready');
+      assert.strictEqual(byModel['claude-opus-5-5-high'].readyAccounts, 1);
+      assert.strictEqual(byModel['gemini-4-argon'].status, 'unsupported');
+      assert.strictEqual(byModel['gemini-4-argon'].readyAccounts, 0);
+      assert.strictEqual(byModel['gemini-3.8-flash-high'].status, 'unsupported');
+      assert.strictEqual(byModel['gemini-3.8-flash-high'].readyAccounts, 0);
+      assert.strictEqual(byModel['gpt-4o'].status, 'ready');
+      assert.strictEqual(byModel['gpt-4o'].readyAccounts, 1);
+
+      comboService.deleteCombo(telCombo.id);
+    });
+
+    await testCase('Test 12 - Cross-provider stale cooldown recovery & email isolation', () => {
+      db.prepare("DELETE FROM provider_accounts").run();
+      mitm._resetExhaustedState();
+
+      const oldErrAt = new Date(Date.now() - 20 * 60 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+      db.prepare(`
+        INSERT INTO provider_accounts (id, provider, name, email, auth_type, api_key, priority, is_active, last_error, last_error_at)
+        VALUES
+          ('acc_cx_stale', 'codex', 'cx-stale', 'shared@example.com', 'api_key', 'k1', 99, 1, '429 Quota Exhausted', ?),
+          ('acc_gm_shared', 'gemini', 'gm-shared', 'shared@example.com', 'api_key', 'k2', 1, 1, NULL, NULL)
+      `).run(oldErrAt);
+
+      // Gemini cooldown on shared@example.com must NOT block Codex account with the same email
+      mitm.markAccountExhausted('shared@example.com', 60000, 'test_iso');
+
+      const codexHealthy = accountService.getActiveAccountsForProvider('codex');
+      assert.strictEqual(codexHealthy.length, 1, 'Stale Codex priority=99 should recover and ignore Gemini cooldown');
+      assert.strictEqual(codexHealthy[0].id, 'acc_cx_stale');
+      assert.strictEqual(codexHealthy[0].priority, 2);
+
+      const geminiHealthy = accountService.getActiveAccountsForProvider('gemini');
+      assert.strictEqual(geminiHealthy.length, 0, 'Gemini account with active cooldown must stay excluded');
+
+      mitm._resetExhaustedState();
     });
   } finally {
     upstreamAdapter._setTestOverrides(null);
@@ -556,7 +863,7 @@ async function runTests() {
   if (process.exitCode) {
     process.exit(1);
   }
-  console.log(`\n🎉 ALL ${passed}/8 COMBOS UPGRADE TESTS PASSED!`);
+  console.log(`\n🎉 ALL ${passed}/12 COMBOS UPGRADE TESTS PASSED!`);
 }
 
 runTests().finally(() => {
