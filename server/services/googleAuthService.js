@@ -72,7 +72,7 @@ async function makeHttpsRequest(urlStr, options = {}, bodyData = null) {
   });
 }
 
-function getAuthUrl(redirectUri, state = 'gemini') {
+function getAuthUrl(redirectUri, state = 'gemini', options = {}) {
   const params = new URLSearchParams({
     client_id: GOOGLE_CLIENT_ID,
     redirect_uri: redirectUri,
@@ -82,6 +82,9 @@ function getAuthUrl(redirectUri, state = 'gemini') {
     prompt: 'consent select_account',
     state: state
   });
+  if (options && typeof options.loginHint === 'string' && options.loginHint.trim()) {
+    params.set('login_hint', options.loginHint.trim());
+  }
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 }
 

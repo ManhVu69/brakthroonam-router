@@ -488,22 +488,8 @@ function ensureCallbackServer() {
         const creds = JSON.stringify(credsObj);
         const meta = extractCodexAccountMeta(credsObj);
 
-        let quotas = [];
         let accountTier = meta.tier || null;
         let accountTierLabel = meta.tierLabel || null;
-        try {
-          const usageRes = await fetchCodexUsage(tokens.access_token, meta.chatgptAccountId);
-          if (usageRes.ok && usageRes.data) {
-            const parsedUsage = parseCodexUsagePayload(usageRes.data);
-            if (Array.isArray(parsedUsage.quotas) && parsedUsage.quotas.length > 0) {
-              quotas = parsedUsage.quotas;
-            }
-            if (parsedUsage.tier) {
-              accountTier = parsedUsage.tier;
-              accountTierLabel = parsedUsage.tierLabel;
-            }
-          }
-        } catch (_) {}
 
         let savedAccountId;
         if (existing) {
@@ -512,10 +498,10 @@ function ensureCallbackServer() {
             UPDATE provider_accounts
             SET auth_type = 'oauth', credentials = ?, name = ?, test_status = 'verified',
                 test_message = 'Connected via OpenAI Codex OAuth', models_count = 0,
-                quotas = ?, account_tier = ?, account_tier_label = ?, last_error = NULL,
-                updated_at = CURRENT_TIMESTAMP
+                account_tier = COALESCE(?, account_tier), account_tier_label = COALESCE(?, account_tier_label),
+                last_error = NULL, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
-          `).run(creds, name, JSON.stringify(quotas), accountTier, accountTierLabel, existing.id);
+          `).run(creds, name, accountTier, accountTierLabel, existing.id);
           try {
             require('./liveQuotaService').invalidateAccountQuotaCache(existing.id, email);
           } catch (_) {}
@@ -523,16 +509,14 @@ function ensureCallbackServer() {
           savedAccountId = 'acc_' + Math.random().toString(36).substring(2, 10);
           db.prepare(`
             INSERT INTO provider_accounts (id, provider, name, email, auth_type, credentials, priority, is_active, test_status, test_message, models_count, quotas, account_tier, account_tier_label)
-            VALUES (?, 'codex', ?, ?, 'oauth', ?, 1, 1, 'verified', 'Connected via OpenAI Codex OAuth', 0, ?, ?, ?)
-          `).run(savedAccountId, name, email, creds, JSON.stringify(quotas), accountTier, accountTierLabel);
+            VALUES (?, 'codex', ?, ?, 'oauth', ?, 1, 1, 'verified', 'Connected via OpenAI Codex OAuth', 0, '[]', ?, ?)
+          `).run(savedAccountId, name, email, creds, accountTier, accountTierLabel);
         }
 
-        // Trigger authoritative live probe in background immediately after OAuth callback
-        setImmediate(() => {
-          try {
-            require('./connectionVerifier').probeAccountModels(savedAccountId).catch(() => {});
-          } catch (_) {}
-        });
+        // Run authoritative live probe (wham/usage + codex/models) before returning HTML so dashboard updates immediately
+        try {
+          await require('./connectionVerifier').probeAccountModels(savedAccountId);
+        } catch (_) {}
 
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(`
@@ -588,10 +572,19 @@ function ensureCallbackServer() {
   });
 }
 
-function getOpenAiAuthUrl() {
+function closeCallbackServer() {
+  if (!callbackServer) return;
+  try {
+    callbackServer.close();
+  } catch (_) {}
+  callbackServer = null;
+}
+
+function getOpenAiAuthUrl(options = {}) {
   ensureCallbackServer();
   const { verifier, challenge } = generatePkce();
   const state = crypto.randomBytes(16).toString('hex');
+  const { loginHint = null, forceLogin = false } = options || {};
 
   currentPkce.verifier = verifier;
   currentPkce.state = state;
@@ -608,6 +601,13 @@ function getOpenAiAuthUrl() {
     originator: 'codex_cli_rs',
     state: state
   });
+
+  if (typeof loginHint === 'string' && loginHint.trim()) {
+    params.set('login_hint', loginHint.trim());
+  }
+  if (forceLogin) {
+    params.set('prompt', 'login');
+  }
 
   return `${OPENAI_AUTH_URL}?${params.toString()}`;
 }
@@ -626,5 +626,6 @@ module.exports = {
   fetchCodexUsage,
   fetchCodexModelsDetailed,
   getOpenAiAuthUrl,
-  ensureCallbackServer
+  ensureCallbackServer,
+  closeCallbackServer
 };

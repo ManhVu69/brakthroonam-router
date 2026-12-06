@@ -1305,3 +1305,43 @@ button.nav-item.active .nav-item-icon,
   max-width: 260px;
   word-break: break-word;
 }
+
+.btn-row-reauth {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  margin-top: 2px;
+  padding: 4px 10px;
+  background: var(--bg-nav-active);
+  border: var(--border-width) solid var(--border-ink);
+  border-radius: var(--radius-pill);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+
+.btn-row-reauth:hover:not(:disabled) {
+  background: var(--accent-mint);
+  box-shadow: var(--shadow-ink-sm);
+  transform: translate(-1px, -1px);
+}
+
+.btn-row-reauth:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.fleet-btn.reauth-highlight {
+  background: var(--highlight-peach);
+  border-color: var(--border-ink);
+  color: var(--ink-primary);
+}
+
+.fleet-btn.reauth-highlight:hover:not(:disabled) {
+  background: var(--bg-nav-active);
+  box-shadow: var(--shadow-ink-sm);
+}

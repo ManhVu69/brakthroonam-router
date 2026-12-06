@@ -147,14 +147,17 @@ router.get('/auth/google/start', (req, res) => {
   const host = req.get('host') || 'localhost:20129';
   const protocol = req.protocol || 'http';
   const redirectUri = `${protocol}://${host}/api/auth/google/callback`;
-  const authUrl = googleAuthService.getAuthUrl(redirectUri, 'gemini');
+  const loginHint = String(req.query.email || req.query.login_hint || '').trim() || null;
+  const authUrl = googleAuthService.getAuthUrl(redirectUri, 'gemini', { loginHint });
   res.json({ authUrl, redirectUri });
 });
 
 // --- 3.1 OPENAI CODEX OAUTH ---
 router.get('/auth/openai/start', (req, res) => {
   try {
-    const authUrl = openAiAuthService.getOpenAiAuthUrl();
+    const loginHint = String(req.query.email || req.query.login_hint || '').trim() || null;
+    const forceLogin = req.query.reauth === '1' || req.query.reauth === 'true' || req.query.prompt === 'login';
+    const authUrl = openAiAuthService.getOpenAiAuthUrl({ loginHint, forceLogin });
     res.json({ authUrl });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -291,7 +294,8 @@ router.get('/auth/google/callback', async (req, res) => {
       db.prepare(`
         UPDATE provider_accounts
         SET auth_type = 'oauth', credentials = ?, name = ?, test_status = 'verified', 
-            test_message = 'Connected via Google OAuth', models_count = ?, quotas = ?, updated_at = CURRENT_TIMESTAMP
+            test_message = 'Connected via Google OAuth', models_count = ?, quotas = ?,
+            last_error = NULL, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `).run(credentials, name, modelsCount, JSON.stringify(quotas), accountId);
       invalidateAccountQuotaCache(accountId, email);
@@ -301,6 +305,12 @@ router.get('/auth/google/callback', async (req, res) => {
         INSERT INTO provider_accounts (id, provider, name, email, auth_type, credentials, priority, is_active, test_status, test_message, models_count, quotas)
         VALUES (?, ?, ?, ?, 'oauth', ?, 1, 1, 'verified', 'Connected via Google OAuth', ?, ?)
       `).run(accountId, targetProvider, name, email, credentials, modelsCount, JSON.stringify(quotas));
+    }
+
+    if (targetProvider === 'gemini') {
+      try {
+        await probeAccountModels(accountId);
+      } catch (_) {}
     }
 
     // Return friendly HTML that closes window or redirects to app

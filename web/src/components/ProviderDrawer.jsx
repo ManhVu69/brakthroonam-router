@@ -7,7 +7,7 @@ import {
   Server, Activity, Shield, Terminal, ArrowRight, Gauge,
   SlidersHorizontal, Sliders, Settings, Upload, MoveUp, MoveDown,
   UserCheck, HardDrive, Radio, Sparkles, ExternalLink, ArrowUpRight,
-  Code2, FileCode, CheckSquare, Search, Network, Lock
+  Code2, FileCode, CheckSquare, Search, Network, Lock, LogIn
 } from 'lucide-react';
 
 // 1. Google Full-color SVG Official
@@ -156,6 +156,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
   const [probeModalData, setProbeModalData] = useState(null);
   const [copiedEmailId, setCopiedEmailId] = useState(null);
   const [isLoggingInGoogle, setIsLoggingInGoogle] = useState(false);
+  const [reauthingAccountId, setReauthingAccountId] = useState(null);
   const [expandedModelsMap, setExpandedModelsMap] = useState({});
   const [showInternalModels, setShowInternalModels] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
@@ -177,10 +178,15 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
           event.data.type === 'CLAUDE_AUTH_SUCCESS')
       ) {
         setIsLoggingInGoogle(false);
+        setReauthingAccountId(null);
         setShowAddForm(false);
         fetchAccounts();
         if (onUpdated) onUpdated();
-        showToast('Kết nối tài khoản OAuth thành công!');
+        showToast(
+          event.data.email
+            ? `Đã kết nối thành công tài khoản ${event.data.email}!`
+            : 'Kết nối tài khoản OAuth thành công!'
+        );
       }
     };
 
@@ -259,12 +265,25 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     }
   };
 
-  const handleStartOAuth = async () => {
+  const handleStartOAuth = async (targetAccount = null) => {
+    const accTarget = (targetAccount && typeof targetAccount === 'object' && targetAccount.id)
+      ? targetAccount
+      : null;
+
     try {
       setIsLoggingInGoogle(true);
+      setReauthingAccountId(accTarget ? accTarget.id : null);
       let url = '/api/auth/google/start';
       if (provider.id === 'codex') url = '/api/auth/openai/start';
       if (provider.id === 'claude') url = '/api/auth/claude/start';
+
+      if (accTarget) {
+        const params = new URLSearchParams({ reauth: '1' });
+        if (accTarget.email && accTarget.email.includes('@')) {
+          params.set('email', accTarget.email);
+        }
+        url += `?${params.toString()}`;
+      }
 
       const res = await fetch(url);
       const { authUrl, error } = await res.json();
@@ -285,6 +304,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
         if (!popup || popup.closed) {
           clearInterval(timer);
           setIsLoggingInGoogle(false);
+          setReauthingAccountId(null);
           fetchAccounts();
           if (onUpdated) onUpdated();
         }
@@ -292,6 +312,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     } catch (err) {
       console.error(err);
       setIsLoggingInGoogle(false);
+      setReauthingAccountId(null);
       alert('Không thể kết nối đến máy chủ OAuth: ' + err.message);
     }
   };
@@ -836,7 +857,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                 type="button"
                 className="btn-bento-action primary"
                 style={{ width: 'auto', padding: '10px 18px' }}
-                onClick={handleStartOAuth}
+                onClick={() => handleStartOAuth(null)}
                 disabled={isLoggingInGoogle}
               >
                 {isLoggingInGoogle ? (
@@ -1014,7 +1035,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                   <button
                     type="button"
                     className="btn-bento-action primary"
-                    onClick={handleStartOAuth}
+                    onClick={() => handleStartOAuth(null)}
                     disabled={isLoggingInGoogle}
                   >
                     {isLoggingInGoogle ? (
@@ -1330,6 +1351,8 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                 const isVerified = acc.test_status === 'verified' || (hasProbed && realReadyCount > 0);
                 const hasStale429Error = acc.last_error && (acc.last_error.includes('429') || acc.last_error.includes('Quota'));
                 const is429 = Boolean(hasStale429Error && !(hasProbed && realReadyCount > 0 && realCappedCount === 0)) || (hasProbed && realReadyCount === 0 && realCappedCount > 0);
+                const hasOAuthAuthError = parsedProbedList.some(p => p.errorKind === 'oauth_scope' || p.statusCode === 401);
+                const needsReauth = isOAuth && (acc.test_status === 'failed' || hasOAuthAuthError);
 
                 return (
                   <div key={acc.id} className={`fleet-row-group ${!acc.is_active ? 'is-inactive-row' : ''}`}>
@@ -1519,6 +1542,23 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             </div>
                           )}
 
+                          {needsReauth && (
+                            <button
+                              type="button"
+                              className="btn-row-reauth"
+                              onClick={() => handleStartOAuth(acc)}
+                              disabled={isLoggingInGoogle}
+                              title={`Đăng nhập lại OAuth cho ${userEmail}`}
+                            >
+                              {reauthingAccountId === acc.id ? (
+                                <RefreshCw size={11} className="spin" />
+                              ) : (
+                                <LogIn size={11} />
+                              )}
+                              <span>{reauthingAccountId === acc.id ? 'Đang đăng nhập lại...' : 'Đăng nhập lại'}</span>
+                            </button>
+                          )}
+
                           <div className="models-catalog-toggle-row">
                             <button
                               type="button"
@@ -1547,8 +1587,22 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             <span>Token</span>
                           </button>
 
-                          {/* Sửa Key (nếu là API key) */}
-                          {!isOAuth && (
+                          {/* Đăng nhập lại OAuth hoặc Sửa API Key */}
+                          {isOAuth ? (
+                            <button
+                              type="button"
+                              className={`fleet-btn ${needsReauth ? 'reauth-highlight' : ''}`}
+                              onClick={() => handleStartOAuth(acc)}
+                              disabled={isLoggingInGoogle}
+                              title={`Đăng nhập lại OAuth cho ${userEmail}`}
+                            >
+                              {reauthingAccountId === acc.id ? (
+                                <RefreshCw size={12} className="spin" />
+                              ) : (
+                                <LogIn size={12} />
+                              )}
+                            </button>
+                          ) : (
                             <button
                               type="button"
                               className="fleet-btn"
