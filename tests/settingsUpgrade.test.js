@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const assert = require('assert');
 const http = require('http');
+const https = require('https');
 
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-router-settings-home-'));
 const tmpDb = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-router-settings-db-'));
@@ -251,6 +252,157 @@ async function runTests() {
       }
       assert.deepStrictEqual(picks, ['acc_a', 'acc_a', 'acc_b', 'acc_b', 'acc_a']);
     });
+
+    await testCase('Test 6 - Antigravity MITM honors Điều phối strategy (round-robin + stickyLimit & least-quota)', async () => {
+      mitmService._resetExhaustedState();
+      const certs = mitmService.generateCertificates();
+      let upstreamHandler = null;
+
+      const mockUpstream = https.createServer({
+        key: certs.domainKey,
+        cert: `${certs.domainCrt}\n${certs.caCrt}`
+      }, (req, res) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const rawBuf = Buffer.concat(chunks);
+          if (upstreamHandler) {
+            upstreamHandler(req, res, rawBuf);
+          } else {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end('data: {"ok":true}\n\n');
+          }
+        });
+      });
+      await new Promise((resolve) => mockUpstream.listen(0, '127.0.0.1', resolve));
+      const upstreamPort = mockUpstream.address().port;
+
+      const mitmHarness = https.createServer({
+        key: certs.domainKey,
+        cert: `${certs.domainCrt}\n${certs.caCrt}`
+      }, (clientReq, clientRes) => {
+        const hostHeader = (clientReq.headers.host || 'daily-cloudcode-pa.googleapis.com').split(':')[0];
+        const isInference = mitmService.isAntigravityInferenceUrl(clientReq.url);
+        const chunks = [];
+        clientReq.on('data', (c) => chunks.push(c));
+        clientReq.on('end', () => {
+          mitmService.handleUpstreamProxy(clientReq, clientRes, hostHeader, Buffer.concat(chunks), isInference).catch((err) => {
+            if (!clientRes.headersSent) {
+              clientRes.writeHead(502, { 'Content-Type': 'application/json' });
+              clientRes.end(JSON.stringify({ error: { code: 502, message: err.message } }));
+            }
+          });
+        });
+      });
+      await new Promise((resolve) => mitmHarness.listen(0, '127.0.0.1', resolve));
+      const mitmPort = mitmHarness.address().port;
+
+      const sendMitmReq = (token) => new Promise((resolve, reject) => {
+        const req = https.request({
+          hostname: '127.0.0.1',
+          port: mitmPort,
+          path: '/v1internal:streamGenerateContent?alt=sse',
+          method: 'POST',
+          headers: {
+            Host: 'daily-cloudcode-pa.googleapis.com',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          rejectUnauthorized: false
+        }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ statusCode: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+        });
+        req.on('error', reject);
+        req.write(JSON.stringify({ project: 'proj-a', model: 'gemini-3-flash', request: { contents: [] } }));
+        req.end();
+      });
+
+      const futureExp = Date.now() + 3600 * 1000;
+      mitmService._setTestOverrides({
+        resolveGoogleIp: async () => '127.0.0.1',
+        upstreamPort,
+        readAntigravityCurrentUsername: () => 'acc-a@example.com'
+      });
+
+      try {
+        db.prepare('DELETE FROM provider_accounts').run();
+        db.prepare(`
+          INSERT INTO provider_accounts (
+            id, provider, name, email, auth_type, credentials, priority, is_active, quotas, test_status, consecutive_uses
+          ) VALUES (?, 'gemini', ?, ?, 'oauth', ?, ?, 1, ?, 'verified', 0)
+        `).run(
+          'mitm_a', 'acc-a', 'acc-a@example.com',
+          JSON.stringify({ accessToken: 'tok-a', refreshToken: 'rf-a', projectId: 'proj-a', expiresAt: futureExp }),
+          1,
+          JSON.stringify([{ name: '5h', remainingPercentage: 25 }])
+        );
+        db.prepare(`
+          INSERT INTO provider_accounts (
+            id, provider, name, email, auth_type, credentials, priority, is_active, quotas, test_status, consecutive_uses
+          ) VALUES (?, 'gemini', ?, ?, 'oauth', ?, ?, 1, ?, 'verified', 0)
+        `).run(
+          'mitm_b', 'acc-b', 'acc-b@example.com',
+          JSON.stringify({ accessToken: 'tok-b', refreshToken: 'rf-b', projectId: 'proj-b', expiresAt: futureExp }),
+          2,
+          JSON.stringify([{ name: '5h', remainingPercentage: 90 }])
+        );
+
+        // 6A. Round-Robin with stickyLimit = 2 across 5 MITM requests
+        await requestJson(baseUrl, 'PATCH', '/api/settings', {
+          mitmRespectRouterPriority: true,
+          providerStrategies: { gemini: { fallbackStrategy: 'round-robin', stickyLimit: 2 } }
+        });
+
+        const mitmStatusRr = mitmService.getMitmStatus();
+        assert.strictEqual(mitmStatusRr.routingStrategy, 'round-robin');
+        assert.strictEqual(mitmStatusRr.stickyLimit, 2);
+
+        const authHistory = [];
+        upstreamHandler = (req, res) => {
+          authHistory.push(req.headers.authorization);
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.end('data: {"candidates":[]}\n\n');
+        };
+
+        for (let i = 0; i < 5; i++) {
+          const r = await sendMitmReq('tok-a');
+          assert.strictEqual(r.statusCode, 200);
+        }
+        assert.deepStrictEqual(authHistory, [
+          'Bearer tok-a',
+          'Bearer tok-a',
+          'Bearer tok-b',
+          'Bearer tok-b',
+          'Bearer tok-a'
+        ]);
+
+        // 6B. Least-Quota picks acc-b (90%) over acc-a (25%)
+        await requestJson(baseUrl, 'PATCH', '/api/settings', {
+          mitmRespectRouterPriority: true,
+          providerStrategies: { gemini: { fallbackStrategy: 'least-quota', stickyLimit: 2 } }
+        });
+        const mitmStatusLq = mitmService.getMitmStatus();
+        assert.strictEqual(mitmStatusLq.routingStrategy, 'least-quota');
+
+        let seenQuotaAuth = null;
+        upstreamHandler = (req, res) => {
+          seenQuotaAuth = req.headers.authorization;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.end('data: {"candidates":[]}\n\n');
+        };
+        const rLq = await sendMitmReq('tok-a');
+        assert.strictEqual(rLq.statusCode, 200);
+        assert.strictEqual(seenQuotaAuth, 'Bearer tok-b');
+      } finally {
+        mitmService._setTestOverrides(null);
+        mitmService._resetExhaustedState();
+        mitmService._destroyUpstreamAgent();
+        await new Promise((resolve) => mitmHarness.close(resolve));
+        await new Promise((resolve) => mockUpstream.close(resolve));
+      }
+    });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -258,7 +410,7 @@ async function runTests() {
   if (process.exitCode) {
     process.exit(1);
   }
-  console.log(`\n🎉 ALL ${passed}/5 SETTINGS UPGRADE TESTS PASSED!`);
+  console.log(`\n🎉 ALL ${passed}/6 SETTINGS UPGRADE TESTS PASSED!`);
 }
 
 runTests().finally(() => {
