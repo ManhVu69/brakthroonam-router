@@ -11,6 +11,7 @@ export default function CustomSelect({
   placeholder = 'Select...',
   className = '',
   size = 'md',
+  menuAlign = 'left',
   disabled = false,
   icon: Icon,
   title,
@@ -81,7 +82,10 @@ export default function CustomSelect({
       </button>
 
       {open && (
-        <ul className="custom-select-menu" role="listbox">
+        <ul
+          className={`custom-select-menu ${menuAlign === 'right' ? 'is-align-right' : ''}`}
+          role="listbox"
+        >
           {options.map((opt) => {
             const isSelected = opt.value === value;
             return (
@@ -89,12 +93,19 @@ export default function CustomSelect({
                 key={opt.value}
                 role="option"
                 aria-selected={isSelected}
-                className={`custom-select-option ${isSelected ? 'is-selected' : ''}`}
+                className={`custom-select-option ${opt.description ? 'has-desc' : ''} ${isSelected ? 'is-selected' : ''}`}
                 onClick={() => handleSelect(opt.value)}
               >
                 <span className="custom-select-option-main">
                   {opt.icon && <span className="custom-select-icon">{opt.icon}</span>}
-                  <span className="custom-select-option-label">{opt.label}</span>
+                  {opt.description ? (
+                    <span className="custom-select-option-text">
+                      <span className="custom-select-option-label">{opt.label}</span>
+                      <span className="custom-select-option-desc">{opt.description}</span>
+                    </span>
+                  ) : (
+                    <span className="custom-select-option-label">{opt.label}</span>
+                  )}
                 </span>
                 <span className="custom-select-option-meta">
                   {opt.count !== undefined && (

@@ -1122,6 +1122,13 @@ button.nav-item.active .nav-item-icon,
   z-index: 60;
 }
 
+.custom-select-menu.is-align-right {
+  left: auto;
+  right: 0;
+  width: 320px;
+  max-width: min(340px, 85vw);
+}
+
 .custom-select-option {
   display: flex;
   align-items: center;
@@ -1135,6 +1142,10 @@ button.nav-item.active .nav-item-icon,
   font-weight: 500;
   cursor: pointer;
   transition: background 0.12s ease;
+}
+
+.custom-select-option.has-desc {
+  align-items: flex-start;
 }
 
 .custom-select-option:hover,
@@ -1151,6 +1162,32 @@ button.nav-item.active .nav-item-icon,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.custom-select-option.has-desc .custom-select-option-label,
+.custom-select-menu.is-align-right .custom-select-option-label {
+  white-space: normal;
+  font-weight: 600;
+}
+
+.custom-select-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.custom-select-option-desc {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-secondary);
+  line-height: 1.35;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.custom-select-option.has-desc .custom-select-option-meta {
+  padding-top: 2px;
 }
 
 .custom-select-check {
