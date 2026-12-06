@@ -36,11 +36,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    // Restore user-selected theme on app startup or URL query ?theme=light/dark
-    const searchParams = new URLSearchParams(window.location.search);
-    const themeParam = searchParams.get('theme');
-    const savedTheme = themeParam || localStorage.getItem('ai_router_theme') || 'dark';
-    document.documentElement.setAttribute('data-theme', savedTheme);
+    document.documentElement.setAttribute('data-theme', 'light');
 
     fetchStatus();
 

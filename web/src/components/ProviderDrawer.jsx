@@ -198,8 +198,13 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     try {
       const res = await fetch('/api/settings');
       const data = await res.json();
-      if (data.providerStrategies && data.providerStrategies[provider.id]) {
-        setRoutingStrategy(data.providerStrategies[provider.id].fallbackStrategy || 'priority');
+      const stratCfg = data.providerStrategies?.[provider.id]
+        || (provider.id === 'gemini' ? data.providerStrategies?.antigravity : null);
+      if (stratCfg) {
+        const rawFallback = stratCfg.fallbackStrategy || 'priority';
+        setRoutingStrategy(rawFallback === 'fill-first' ? 'priority' : rawFallback);
+        if (stratCfg.heartbeat) setHeartbeatInterval(stratCfg.heartbeat);
+        if (stratCfg.autoEvict429 !== undefined) setAutoEvict429(Boolean(stratCfg.autoEvict429));
       }
     } catch (_) {}
   };
@@ -208,12 +213,19 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     try {
       const res = await fetch('/api/settings');
       const current = await res.json();
+      const existingStrat = current.providerStrategies?.[provider.id]
+        || (provider.id === 'gemini' ? current.providerStrategies?.antigravity : null)
+        || {};
+      const nextFallback = (strategy || routingStrategy) === 'fill-first'
+        ? 'priority'
+        : (strategy || routingStrategy);
       const updated = {
         ...current,
         providerStrategies: {
           ...(current.providerStrategies || {}),
           [provider.id]: {
-            fallbackStrategy: strategy || routingStrategy,
+            ...existingStrat,
+            fallbackStrategy: nextFallback,
             heartbeat: hb || heartbeatInterval,
             autoEvict429: evict !== undefined ? evict : autoEvict429
           }

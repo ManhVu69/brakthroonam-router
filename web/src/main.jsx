@@ -8,11 +8,12 @@ import './styles/style-lock-combos.css'
 import './styles/style-lock-skills.css'
 import './styles/style-lock-tasks.css'
 import './styles/style-lock-usage.css'
+import './styles/style-lock-donate.css'
+import './styles/style-lock-settings.css'
 import App from './App.jsx'
 
 try {
-  const savedTheme = localStorage.getItem('ai_router_theme') || 'dark';
-  document.documentElement.setAttribute('data-theme', savedTheme);
+  document.documentElement.setAttribute('data-theme', 'light');
 } catch (_) {}
 
 createRoot(document.getElementById('root')).render(

@@ -3,7 +3,7 @@ const router = express.Router();
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { getDb } = require('../db');
+const { getDb, getDbPath } = require('../db');
 const { getAllProviders, getProviderById, getAllCatalogModels } = require('../services/providerService');
 const googleAuthService = require('../services/googleAuthService');
 const openAiAuthService = require('../services/openAiAuthService');
@@ -28,7 +28,8 @@ const {
   toggleCombo,
   syncComboToAgentRoles,
   reconcileAgentRolesWithCombos,
-  getCombosWithTelemetry
+  getCombosWithTelemetry,
+  recommendModelsForPurpose
 } = require('../services/comboService');
 const {
   getUsageSummary,
@@ -65,6 +66,25 @@ router.get('/status', (req, res) => {
   const settingsRow = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
   const config = settingsRow ? JSON.parse(settingsRow.value) : {};
 
+  let runtime = { port: null, host: null };
+  try {
+    const { getRuntimeNetwork } = require('../index');
+    if (typeof getRuntimeNetwork === 'function') {
+      runtime = getRuntimeNetwork() || runtime;
+    }
+  } catch (_) {}
+
+  const configuredPort = Number(config.port) || 20129;
+  const configuredHost = config.host || '0.0.0.0';
+  const activePort = runtime.port || configuredPort;
+  const activeHost = runtime.host || configuredHost;
+  const restartRequired = Boolean(
+    runtime.port && (
+      Number(runtime.port) !== configuredPort ||
+      (runtime.host && runtime.host !== configuredHost)
+    )
+  );
+
   const totalAccounts = db.prepare("SELECT COUNT(*) as count FROM provider_accounts WHERE is_active = 1").get().count;
   const totalCombos = db.prepare("SELECT COUNT(*) as count FROM combos").get().count;
   const usageTotals = db.prepare("SELECT COALESCE(SUM(total_tokens), 0) as tokens, COUNT(*) as requests FROM usage_logs").get();
@@ -72,9 +92,15 @@ router.get('/status', (req, res) => {
   res.json({
     status: 'online',
     version: '1.0.2',
-    port: config.port || 20129,
+    port: activePort,
+    host: activeHost,
+    configuredPort,
+    configuredHost,
+    restartRequired,
     requireApiKey: !!config.requireApiKey,
-    endpoint: `http://localhost:${config.port || 20129}/v1`,
+    endpoint: `http://localhost:${activePort}/v1`,
+    dbPath: getDbPath(),
+    skillsDir: getTargetPaths().antigravity,
     totalActiveAccounts: totalAccounts,
     totalCombos: totalCombos,
     totalTokens: usageTotals.tokens,
@@ -91,12 +117,13 @@ router.get('/keys', (req, res) => {
 
 router.post('/keys', (req, res) => {
   const db = getDb();
-  const { name = 'New Key' } = req.body;
+  const name = String(req.body?.name || '').trim() || 'Client Key';
   const id = 'key_' + Math.random().toString(36).substring(2, 10);
   const key = 'sk-airouter-' + Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
 
   db.prepare("INSERT INTO api_keys (id, name, key, is_active) VALUES (?, ?, ?, 1)").run(id, name, key);
-  res.json({ id, name, key, is_active: 1 });
+  const created = db.prepare("SELECT id, name, key, is_active, created_at FROM api_keys WHERE id = ?").get(id);
+  res.json(created || { id, name, key, is_active: 1 });
 });
 
 router.delete('/keys/:id', (req, res) => {
@@ -493,6 +520,16 @@ router.get('/combos', (req, res) => {
   res.json(getCombosWithTelemetry());
 });
 
+router.get('/combos/recommend', (req, res) => {
+  try {
+    const purpose = String(req.query.purpose || 'coding').trim();
+    const limit = parseInt(req.query.limit, 10) || 5;
+    res.json(recommendModelsForPurpose({ purpose, limit }));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.post('/combos', (req, res) => {
   try {
     const {
@@ -585,7 +622,8 @@ const {
   toggleGlobalSkill,
   syncSingleSkill,
   syncAllSkillsToTarget,
-  deleteGlobalSkill
+  deleteGlobalSkill,
+  getTargetPaths
 } = require('../services/skillSyncService');
 
 router.get('/agent-roles', (req, res) => {
@@ -913,8 +951,66 @@ router.patch('/settings', (req, res) => {
   const db = getDb();
   const current = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
   const config = current ? JSON.parse(current.value) : {};
+  const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
 
-  const newConfig = { ...config, ...req.body };
+  if (body.port !== undefined) {
+    const parsedPort = Number(body.port);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+      return res.status(400).json({ error: 'Cổng Gateway phải là số nguyên từ 1024 đến 65535.' });
+    }
+    body.port = parsedPort;
+  }
+
+  if (body.host !== undefined) {
+    if (body.host !== '0.0.0.0' && body.host !== '127.0.0.1') {
+      return res.status(400).json({ error: 'Host binding chỉ hỗ trợ 0.0.0.0 hoặc 127.0.0.1.' });
+    }
+  }
+
+  if (body.requireApiKey !== undefined) {
+    body.requireApiKey = Boolean(body.requireApiKey);
+  }
+
+  // Ignore obsolete theme field
+  delete body.theme;
+
+  let mergedStrategies = config.providerStrategies && typeof config.providerStrategies === 'object'
+    ? { ...config.providerStrategies }
+    : {};
+
+  if (body.providerStrategies && typeof body.providerStrategies === 'object') {
+    for (const [rawKey, incomingStrat] of Object.entries(body.providerStrategies)) {
+      if (!incomingStrat || typeof incomingStrat !== 'object') continue;
+      const canonicalKey = rawKey === 'antigravity' ? 'gemini' : rawKey;
+      const existingStrat = mergedStrategies[canonicalKey] || mergedStrategies[rawKey] || {};
+      const nextStrat = {
+        ...existingStrat,
+        ...incomingStrat
+      };
+
+      if (nextStrat.fallbackStrategy === 'fill-first') {
+        nextStrat.fallbackStrategy = 'priority';
+      } else if (nextStrat.fallbackStrategy !== undefined && !['priority', 'round-robin', 'least-quota'].includes(nextStrat.fallbackStrategy)) {
+        nextStrat.fallbackStrategy = existingStrat.fallbackStrategy || 'priority';
+      }
+
+      if (nextStrat.stickyLimit !== undefined) {
+        const parsedSticky = Math.round(Number(nextStrat.stickyLimit));
+        nextStrat.stickyLimit = Number.isFinite(parsedSticky)
+          ? Math.max(1, Math.min(20, parsedSticky))
+          : (existingStrat.stickyLimit || 3);
+      }
+
+      mergedStrategies[canonicalKey] = nextStrat;
+    }
+    delete body.providerStrategies;
+  }
+
+  const newConfig = {
+    ...config,
+    ...body,
+    providerStrategies: mergedStrategies
+  };
   db.prepare("UPDATE settings SET value = ? WHERE key = 'app_config'").run(JSON.stringify(newConfig));
   res.json(newConfig);
 });

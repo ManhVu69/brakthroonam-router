@@ -1,46 +1,332 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  Settings, Save, Check, RefreshCw, Sun, Moon, Zap, Shield,
-  HardDrive, Trash2, Database, Wifi, Sliders, CheckCircle2,
-  Terminal, Sparkles, AlertCircle, RotateCcw, Globe, ShieldCheck, Power, Radio
+  Settings, Save, Check, RefreshCw, Zap, Shield,
+  HardDrive, Trash2, Wifi, Sliders, Terminal,
+  AlertTriangle, RotateCcw, Globe, ShieldCheck, Power,
+  Radio, KeyRound, Plus, Copy, Eye, EyeOff, ArrowUpRight,
+  CheckCircle2, Sparkles
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
 
+const PROVIDERS = [
+  {
+    id: 'gemini',
+    title: 'Google Gemini & Antigravity',
+    subtitle: 'Pool tài khoản Google OAuth / API Key dùng chung cho Gemini & Antigravity'
+  },
+  {
+    id: 'codex',
+    title: 'OpenAI Codex',
+    subtitle: 'Pool tài khoản ChatGPT / Codex Backend'
+  },
+  {
+    id: 'claude',
+    title: 'Anthropic Claude',
+    subtitle: 'Pool tài khoản Claude OAuth / API Key'
+  }
+];
+
+const STRATEGY_HINTS = {
+  priority: 'Ưu tiên tài khoản xếp hạng Priority nhỏ nhất, chỉ chuyển khi lỗi hoặc cạn quota',
+  'round-robin': 'Xoay tua đều giữa các tài khoản sau mỗi Sticky Cache request',
+  'least-quota': 'Luôn ưu tiên tài khoản còn tỷ lệ phần trăm quota cao nhất'
+};
+
+function clampSticky(value, fallback = 3) {
+  if (value === '' || value === null || value === undefined) return fallback;
+  const num = Math.round(Number(value));
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(1, Math.min(20, num));
+}
+
+function normalizeStrategies(rawStrategies = {}) {
+  const source = rawStrategies && typeof rawStrategies === 'object' ? rawStrategies : {};
+  const normalized = {};
+
+  for (const p of PROVIDERS) {
+    const raw = source[p.id] || (p.id === 'gemini' ? source.antigravity : null) || {};
+    let fallbackStrategy = raw.fallbackStrategy || 'priority';
+    if (fallbackStrategy === 'fill-first') {
+      fallbackStrategy = 'priority';
+    }
+    if (!['priority', 'round-robin', 'least-quota'].includes(fallbackStrategy)) {
+      fallbackStrategy = 'priority';
+    }
+    normalized[p.id] = {
+      ...raw,
+      fallbackStrategy,
+      stickyLimit: clampSticky(raw.stickyLimit, 3)
+    };
+  }
+
+  return normalized;
+}
+
+function normalizeConfigSnapshot(data = {}) {
+  return {
+    ...data,
+    port: Number(data.port) || 20129,
+    host: data.host === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0',
+    requireApiKey: Boolean(data.requireApiKey),
+    mitmFailoverPolicy: data.mitmFailoverPolicy === 'strict' ? 'strict' : 'smart_downgrade',
+    mitmRespectRouterPriority: data.mitmRespectRouterPriority !== false,
+    mitmFallbackCombo: typeof data.mitmFallbackCombo === 'string' ? data.mitmFallbackCombo : '',
+    providerStrategies: normalizeStrategies(data.providerStrategies)
+  };
+}
+
+function maskApiKey(key) {
+  const str = String(key || '');
+  if (str.length <= 14) return '••••••••••••';
+  return `${str.slice(0, 11)}••••••••${str.slice(-4)}`;
+}
+
 export default function SettingsView({ status, onStatusChange }) {
+  const [activeSection, setActiveSection] = useState('all');
   const [config, setConfig] = useState(null);
+  const [savedConfig, setSavedConfig] = useState(null);
+  const [portInput, setPortInput] = useState('20129');
   const [loading, setLoading] = useState(true);
-  const [saved, setSaved] = useState(false);
-  const [toastMessage, setToastMessage] = useState(null);
-  const [syncingSkills, setSyncingSkills] = useState(false);
-  const [clearingLogs, setClearingLogs] = useState(false);
-  const [currentTheme, setCurrentTheme] = useState(() => {
-    return localStorage.getItem('ai_router_theme') || 'dark';
-  });
+  const [saving, setSaving] = useState(false);
+  const [savedFlash, setSavedFlash] = useState(false);
+
+  const [toast, setToast] = useState(null);
   const [mitmStatus, setMitmStatus] = useState(null);
   const [mitmLoading, setMitmLoading] = useState(false);
+  const [clientsStatus, setClientsStatus] = useState(null);
+  const [codexLoading, setCodexLoading] = useState(false);
   const [combos, setCombos] = useState([]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchSettings();
-      fetchMitmStatus();
-      fetch('/api/combos')
-        .then((r) => (r.ok ? r.json() : []))
-        .then((d) => setCombos(Array.isArray(d) ? d : []))
-        .catch(() => {});
-    }, 0);
-    return () => clearTimeout(timer);
+  const [apiKeys, setApiKeys] = useState([]);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [revealedKeys, setRevealedKeys] = useState({});
+  const [copiedId, setCopiedId] = useState(null);
+  const [confirmDeleteKeyId, setConfirmDeleteKeyId] = useState(null);
+
+  const [syncingSkills, setSyncingSkills] = useState(false);
+  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
+
+  const toastTimerRef = useRef(null);
+  const copyTimerRef = useRef(null);
+  const savedTimerRef = useRef(null);
+  const mitmPollRef = useRef(null);
+
+  const showToast = useCallback((message, type = 'success') => {
+    setToast({ message, type });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
   }, []);
 
-  const fetchMitmStatus = async () => {
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+      if (mitmPollRef.current) clearInterval(mitmPollRef.current);
+    };
+  }, []);
+
+  const fetchMitmStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/antigravity/mitm/status');
       if (res.ok) {
         const data = await res.json();
         setMitmStatus(data);
       }
-    } catch (e) {
-      console.warn('Error fetching mitm status:', e);
+    } catch {
+      // ignore background status polling failure
+    }
+  }, []);
+
+  const fetchClientsStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/clients/status');
+      if (res.ok) {
+        const data = await res.json();
+        setClientsStatus(data);
+      }
+    } catch {
+      // ignore client status check failure
+    }
+  }, []);
+
+  const fetchApiKeys = useCallback(async () => {
+    try {
+      const res = await fetch('/api/keys');
+      if (res.ok) {
+        const data = await res.json();
+        setApiKeys(Array.isArray(data) ? data : []);
+      }
+    } catch {
+      // ignore keys fetch failure
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [settingsRes, mitmRes, clientsRes, combosRes, keysRes] = await Promise.allSettled([
+          fetch('/api/settings'),
+          fetch('/api/antigravity/mitm/status'),
+          fetch('/api/clients/status'),
+          fetch('/api/combos'),
+          fetch('/api/keys')
+        ]);
+
+        if (!active) return;
+
+        if (settingsRes.status === 'fulfilled' && settingsRes.value.ok) {
+          const raw = await settingsRes.value.json();
+          const normalized = normalizeConfigSnapshot(raw);
+          setConfig(normalized);
+          setSavedConfig(normalized);
+          setPortInput(String(normalized.port));
+        } else {
+          const fallback = normalizeConfigSnapshot({});
+          setConfig(fallback);
+          setSavedConfig(fallback);
+          setPortInput(String(fallback.port));
+        }
+
+        if (mitmRes.status === 'fulfilled' && mitmRes.value.ok) {
+          setMitmStatus(await mitmRes.value.json());
+        }
+        if (clientsRes.status === 'fulfilled' && clientsRes.value.ok) {
+          setClientsStatus(await clientsRes.value.json());
+        }
+        if (combosRes.status === 'fulfilled' && combosRes.value.ok) {
+          const comboList = await combosRes.value.json();
+          if (active) setCombos(Array.isArray(comboList) ? comboList : []);
+        }
+        if (keysRes.status === 'fulfilled' && keysRes.value.ok) {
+          const keyList = await keysRes.value.json();
+          if (active) setApiKeys(Array.isArray(keyList) ? keyList : []);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const trimmedPort = portInput.trim();
+  const parsedPort = Number(trimmedPort);
+  const portValid =
+    trimmedPort !== '' &&
+    /^\d+$/.test(trimmedPort) &&
+    Number.isInteger(parsedPort) &&
+    parsedPort >= 1024 &&
+    parsedPort <= 65535;
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!config || !savedConfig) return false;
+    if (trimmedPort !== String(savedConfig.port || 20129)) return true;
+    if ((config.host || '0.0.0.0') !== (savedConfig.host || '0.0.0.0')) return true;
+    if (Boolean(config.requireApiKey) !== Boolean(savedConfig.requireApiKey)) return true;
+
+    for (const p of PROVIDERS) {
+      const cur = config.providerStrategies?.[p.id] || {};
+      const orig = savedConfig.providerStrategies?.[p.id] || {};
+      if ((cur.fallbackStrategy || 'priority') !== (orig.fallbackStrategy || 'priority')) return true;
+      if (clampSticky(cur.stickyLimit, 3) !== clampSticky(orig.stickyLimit, 3)) return true;
+    }
+
+    return false;
+  }, [config, savedConfig, trimmedPort]);
+
+  const handleCopyText = (text, id, label = 'Đã sao chép vào clipboard') => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setCopiedId(id);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedId(null), 1800);
+    showToast(label);
+  };
+
+  const handleStrategyChange = (providerId, field, value) => {
+    setConfig((prev) => {
+      const currentStrat = prev?.providerStrategies?.[providerId] || {
+        fallbackStrategy: 'priority',
+        stickyLimit: 3
+      };
+      return {
+        ...prev,
+        providerStrategies: {
+          ...(prev?.providerStrategies || {}),
+          [providerId]: {
+            ...currentStrat,
+            [field]: value
+          }
+        }
+      };
+    });
+  };
+
+  const handleRevert = () => {
+    if (!savedConfig) return;
+    setConfig(normalizeConfigSnapshot(savedConfig));
+    setPortInput(String(savedConfig.port || 20129));
+    showToast('Đã hoàn tác các thay đổi chưa lưu.');
+  };
+
+  const handleSave = async (e) => {
+    if (e) e.preventDefault();
+    if (!config) return;
+    if (!portValid) {
+      showToast('Cổng Gateway phải là số nguyên từ 1024 đến 65535.', 'error');
+      return;
+    }
+
+    try {
+      setSaving(true);
+      const strategiesPayload = {};
+      for (const p of PROVIDERS) {
+        const current = config.providerStrategies?.[p.id] || {};
+        strategiesPayload[p.id] = {
+          ...current,
+          fallbackStrategy: current.fallbackStrategy || 'priority',
+          stickyLimit: clampSticky(current.stickyLimit, 3)
+        };
+      }
+
+      const payload = {
+        port: parsedPort,
+        host: config.host === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0',
+        requireApiKey: Boolean(config.requireApiKey),
+        providerStrategies: strategiesPayload
+      };
+
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể lưu cấu hình');
+      }
+
+      const nextSnapshot = normalizeConfigSnapshot(data);
+      setConfig(nextSnapshot);
+      setSavedConfig(nextSnapshot);
+      setPortInput(String(nextSnapshot.port));
+      setSavedFlash(true);
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = setTimeout(() => setSavedFlash(false), 2500);
+      showToast('Đã lưu cài đặt hệ thống thành công!');
+      if (onStatusChange) onStatusChange();
+      fetchClientsStatus();
+    } catch (err) {
+      showToast('Lỗi lưu cài đặt: ' + err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -56,1062 +342,1102 @@ export default function SettingsView({ status, onStatusChange }) {
       const data = await res.json();
       setMitmStatus((prev) => ({ ...(prev || {}), ...data }));
       if (data.success) {
-        showToast(data.message || (needsHostsChange
-          ? '👉 Hãy bấm "Mở Brakthroonam Router" trên trình duyệt và chọn "Yes" trên hộp thoại UAC!'
-          : '✅ Đã cập nhật trạng thái MITM Proxy!'));
+        showToast(
+          data.message || (
+            needsHostsChange
+              ? 'Hãy bấm "Mở Brakthroonam Router" trên trình duyệt và chọn "Yes" trên hộp thoại UAC!'
+              : 'Đã cập nhật trạng thái MITM Proxy!'
+          )
+        );
+        if (mitmPollRef.current) clearInterval(mitmPollRef.current);
         let attempts = 0;
-        const intervalId = setInterval(async () => {
-          attempts++;
-          const st = await fetch('/api/antigravity/mitm/status').then(r => r.json()).catch(() => null);
+        mitmPollRef.current = setInterval(async () => {
+          attempts += 1;
+          const st = await fetch('/api/antigravity/mitm/status').then((r) => r.json()).catch(() => null);
           if (st) {
             setMitmStatus(st);
             if ((enable && st.hostsConfigured && st.isRunning) || (!enable && !st.hostsConfigured) || attempts >= 20) {
-              clearInterval(intervalId);
+              clearInterval(mitmPollRef.current);
+              mitmPollRef.current = null;
             }
           }
         }, 1500);
       } else {
         throw new Error(data.error || data.message || 'Thao tác thất bại');
       }
-    } catch (e) {
-      showToast('Lỗi cấu hình MITM: ' + e.message);
+    } catch (err) {
+      showToast('Lỗi cấu hình MITM: ' + err.message, 'error');
     } finally {
       setMitmLoading(false);
     }
   };
 
-  const showToast = (msg) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
-  };
-
-  const fetchSettings = async () => {
-    try {
-      setLoading(true);
-      const res = await fetch('/api/settings');
-      const data = await res.json();
-      setConfig(data);
-      if (data.theme) {
-        setCurrentTheme(data.theme);
-        document.documentElement.setAttribute('data-theme', data.theme);
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleThemeChange = (newTheme) => {
-    setCurrentTheme(newTheme);
-    document.documentElement.setAttribute('data-theme', newTheme);
-    localStorage.setItem('ai_router_theme', newTheme);
-    setConfig(prev => ({
-      ...prev,
-      theme: newTheme
-    }));
-    showToast(`Đã chuyển sang giao diện: ${newTheme === 'light' ? 'Clean Light' : newTheme === 'cyberpunk' ? 'Cyberpunk Neon' : 'Midnight Obsidian'}`);
-  };
-
-  const handleStrategyChange = (provider, field, value) => {
-    setConfig(prev => ({
-      ...prev,
-      providerStrategies: {
-        ...prev.providerStrategies,
-        [provider]: {
-          ...prev.providerStrategies?.[provider],
-          [field]: value
-        }
-      }
-    }));
-  };
-
   const handleSaveMitmPolicy = async (patch) => {
-    const updated = { ...config, ...patch };
-    setConfig(updated);
+    setConfig((prev) => ({ ...prev, ...patch }));
+    setSavedConfig((prev) => (prev ? { ...prev, ...patch } : prev));
     try {
-      await fetch('/api/settings', {
+      const res = await fetch('/api/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch)
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Cập nhật thất bại');
+      }
       fetchMitmStatus();
       showToast('Đã cập nhật chính sách điều phối MITM!');
-    } catch (e) {
-      showToast('Lỗi cập nhật chính sách MITM: ' + e.message);
+    } catch (err) {
+      showToast('Lỗi cập nhật chính sách MITM: ' + err.message, 'error');
     }
   };
 
-  const handleSave = async (e) => {
+  const handleConfigureCodex = async () => {
+    try {
+      setCodexLoading(true);
+      const res = await fetch('/api/clients/codex/configure', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Cấu hình Codex thất bại');
+      }
+      showToast(data.message || 'Đã cấu hình Codex 1-Click thành công!');
+      await Promise.all([fetchClientsStatus(), fetchApiKeys()]);
+    } catch (err) {
+      showToast('Lỗi cấu hình Codex: ' + err.message, 'error');
+    } finally {
+      setCodexLoading(false);
+    }
+  };
+
+  const handleCreateKey = async (e) => {
     if (e) e.preventDefault();
     try {
-      const payload = {
-        ...config,
-        theme: currentTheme
-      };
-      await fetch('/api/settings', {
-        method: 'PATCH',
+      setCreatingKey(true);
+      const res = await fetch('/api/keys', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({ name: newKeyName.trim() || 'Client Key' })
       });
-      setSaved(true);
-      showToast('Đã lưu cài đặt thành công!');
-      setTimeout(() => setSaved(false), 2500);
-      if (onStatusChange) onStatusChange();
-    } catch (e) {
-      showToast('Lỗi lưu cài đặt: ' + e.message);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể tạo API Key');
+      }
+      setNewKeyName('');
+      setRevealedKeys((prev) => ({ ...prev, [data.id]: true }));
+      await fetchApiKeys();
+      showToast(`Đã tạo API Key "${data.name}"!`);
+    } catch (err) {
+      showToast('Lỗi tạo key: ' + err.message, 'error');
+    } finally {
+      setCreatingKey(false);
     }
   };
 
-  const handleSyncSkills = async (target = 'all') => {
+  const handleToggleKey = async (id) => {
+    try {
+      const res = await fetch(`/api/keys/${id}/toggle`, { method: 'PATCH' });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể đổi trạng thái key');
+      }
+      setApiKeys((prev) => prev.map((k) => (k.id === id ? { ...k, is_active: data.is_active } : k)));
+      showToast(data.is_active ? 'Đã bật API Key.' : 'Đã tạm tắt API Key.');
+    } catch (err) {
+      showToast('Lỗi cập nhật key: ' + err.message, 'error');
+    }
+  };
+
+  const handleDeleteKey = async (id) => {
+    try {
+      const res = await fetch(`/api/keys/${id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        throw new Error('Không thể xóa key');
+      }
+      setConfirmDeleteKeyId(null);
+      setApiKeys((prev) => prev.filter((k) => k.id !== id));
+      showToast('Đã xóa API Key.');
+    } catch (err) {
+      showToast('Lỗi xóa key: ' + err.message, 'error');
+    }
+  };
+
+  const handleSyncSkills = async () => {
     try {
       setSyncingSkills(true);
       const res = await fetch('/api/skills/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target })
+        body: JSON.stringify({ target: 'all' })
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        showToast(data.message);
+        showToast(data.message || 'Đã đồng bộ 4 Core Skills cho tất cả nền tảng!');
       } else {
-        throw new Error(data.error || 'Sync failed');
+        throw new Error(data.error || 'Đồng bộ skills thất bại');
       }
     } catch (err) {
-      showToast('Lỗi đồng bộ skills: ' + err.message);
+      showToast('Lỗi đồng bộ skills: ' + err.message, 'error');
     } finally {
       setSyncingSkills(false);
     }
   };
 
   const handleClearLogs = async () => {
-    if (!window.confirm('Bạn có chắc chắn muốn xóa toàn bộ lịch sử Request Logs trong Database không?')) return;
     try {
       setClearingLogs(true);
       const res = await fetch('/api/usage/clear-logs', { method: 'POST' });
-      if (res.ok) {
-        showToast('Đã dọn dẹp sạch toàn bộ lịch sử Request Logs!');
+      if (!res.ok) {
+        throw new Error('Không thể xóa logs');
       }
+      setConfirmClearLogs(false);
+      if (onStatusChange) onStatusChange();
+      showToast('Đã dọn dẹp sạch toàn bộ lịch sử Request Logs!');
     } catch (err) {
-      showToast('Lỗi dọn dẹp logs: ' + err.message);
+      showToast('Lỗi dọn dẹp logs: ' + err.message, 'error');
     } finally {
       setClearingLogs(false);
     }
   };
 
   if (loading || !config) {
-    return <div style={{ color: 'var(--text-dim)', textAlign: 'center', padding: '60px' }}>Đang tải cài đặt hệ thống...</div>;
+    return (
+      <div className="settings-shell">
+        <div className="settings-loading-card">
+          <RefreshCw size={16} className="settings-spin" />
+          <span>Đang tải cấu hình hệ thống...</span>
+        </div>
+      </div>
+    );
   }
 
-  const providers = ['gemini', 'codex', 'antigravity'];
+  const isMitmFullyActive = Boolean(mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
+  const isMitmBroken = Boolean(mitmStatus?.hostsConfigured && !mitmStatus?.isRunning);
+  const codexInfo = clientsStatus?.codex || null;
+  const activeKeysCount = apiKeys.filter((k) => Number(k.is_active) === 1).length;
+  const effectivePort = status?.port || config.port || 20129;
+  const endpointUrl = `http://localhost:${effectivePort}/v1`;
+  const dbPathDisplay = status?.dbPath || 'data.sqlite';
+  const skillsDirDisplay = status?.skillsDir || '~/.gemini/config/skills';
+
+  const showSection = (id) => activeSection === 'all' || activeSection === id;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', maxWidth: '1200px', margin: '0 auto' }}>
+    <div className="settings-shell">
       {/* Toast Notification */}
-      {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          bottom: '28px',
-          right: '28px',
-          background: 'linear-gradient(135deg, #10b981, #059669)',
-          color: '#fff',
-          padding: '12px 20px',
-          borderRadius: '10px',
-          boxShadow: '0 10px 25px rgba(16, 185, 129, 0.4)',
-          fontSize: '13.5px',
-          fontWeight: '600',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          zIndex: 9999
-        }}>
-          <Check size={18} />
-          {toastMessage}
+      {toast && (
+        <div className={`settings-toast ${toast.type === 'error' ? 'is-error' : ''}`} role="status">
+          {toast.type === 'error' ? <AlertTriangle size={16} /> : <Check size={16} />}
+          <span>{toast.message}</span>
         </div>
       )}
 
-      {/* Header Bar */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '16px'
-      }}>
-        <div className="page-header" style={{ margin: 0 }}>
-          <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <Settings size={26} style={{ color: 'var(--accent)' }} />
-            Cài Đặt Hệ Thống & Gateway (Settings)
-          </h1>
-          <p className="page-subtitle" style={{ marginTop: '4px' }}>
-            Tùy biến chủ đề hiển thị (Theme), cổng mạng LAN, chiến lược xoay tua tài khoản và bảo trì dữ liệu tập trung.
-          </p>
+      {/* Page Header */}
+      <header className="settings-page-header">
+        <div className="settings-title-group">
+          <div className="settings-title-badge">
+            <Settings size={20} />
+          </div>
+          <div>
+            <h1 className="settings-page-title">Settings</h1>
+            <p className="settings-page-subtitle">
+              Cấu hình kết nối IDE 1-Click, Gateway Network, Master API Keys và chiến lược xoay vòng tài khoản.
+            </p>
+          </div>
         </div>
+
+        <div className="settings-header-actions">
+          {hasUnsavedChanges ? (
+            <span className="settings-badge is-peach">Chưa lưu thay đổi</span>
+          ) : (
+            <span className="settings-badge is-mint">
+              <CheckCircle2 size={12} />
+              Đã đồng bộ
+            </span>
+          )}
+
+          {hasUnsavedChanges && (
+            <button
+              type="button"
+              className="settings-btn-pill is-sm"
+              onClick={handleRevert}
+              disabled={saving}
+            >
+              <RotateCcw size={13} />
+              <span>Hoàn tác</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`settings-btn-pill ${hasUnsavedChanges || savedFlash ? 'is-primary' : ''}`}
+            onClick={handleSave}
+            disabled={saving || !portValid}
+          >
+            {savedFlash ? <Check size={14} /> : <Save size={14} />}
+            <span>{saving ? 'Đang lưu...' : savedFlash ? 'Đã lưu' : 'Lưu thay đổi'}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Category Filter Pills */}
+      <nav className="settings-tabs-bar" aria-label="Phân nhóm cài đặt">
+        <button
+          type="button"
+          className={`settings-tab-pill ${activeSection === 'all' ? 'is-active' : ''}`}
+          onClick={() => setActiveSection('all')}
+        >
+          <span>Tất cả</span>
+          <span className="settings-tab-count">4</span>
+        </button>
 
         <button
           type="button"
-          onClick={handleSave}
-          className="btn btn-primary"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '10px 20px',
-            fontSize: '13.5px',
-            boxShadow: '0 4px 14px rgba(99, 102, 241, 0.4)'
-          }}
+          className={`settings-tab-pill ${activeSection === 'ide' ? 'is-active' : ''}`}
+          onClick={() => setActiveSection('ide')}
         >
-          {saved ? <Check size={16} /> : <Save size={16} />}
-          {saved ? 'Đã Lưu Thành Công!' : 'Lưu Thay Đổi (Save)'}
+          <span
+            className={`settings-status-dot ${
+              isMitmBroken ? 'is-danger' : isMitmFullyActive ? 'is-live' : 'is-idle'
+            }`}
+          />
+          <span>Kết nối IDE</span>
         </button>
-      </div>
 
-      {/* 1. THEME & APPEARANCE CARD */}
-      <div className="card" style={{ padding: '22px 26px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', borderBottom: '1px solid var(--border)', paddingBottom: '14px' }}>
-          <Sparkles size={18} style={{ color: 'var(--accent)' }} />
-          <div>
-            <div style={{ fontSize: '16px', fontWeight: '800', color: 'var(--text-main)' }}>Giao Diện & Chủ Đề (Appearance & Theme)</div>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Lựa chọn giao diện trực quan phù hợp với môi trường làm việc của bạn.</div>
-          </div>
-        </div>
+        <button
+          type="button"
+          className={`settings-tab-pill ${activeSection === 'network' ? 'is-active' : ''}`}
+          onClick={() => setActiveSection('network')}
+        >
+          <span>Gateway &amp; API Keys</span>
+          <span className="settings-tab-count">{apiKeys.length}</span>
+        </button>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '18px' }}>
-          {/* Theme 1: Dark Obsidian */}
-          <div
-            onClick={() => handleThemeChange('dark')}
-            style={{
-              background: currentTheme === 'dark' ? 'rgba(99, 102, 241, 0.08)' : 'var(--bg-input)',
-              border: currentTheme === 'dark' ? '2px solid #6366f1' : '1px solid var(--border)',
-              borderRadius: '14px',
-              padding: '16px',
-              cursor: 'pointer',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-              transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-              boxShadow: currentTheme === 'dark' ? '0 8px 30px rgba(99, 102, 241, 0.22)' : 'none',
-              position: 'relative',
-              overflow: 'hidden'
-            }}
-          >
-            {/* Miniature Mockup UI Preview */}
-            <div style={{
-              height: '92px',
-              borderRadius: '8px',
-              background: '#090d16',
-              border: '1px solid rgba(255,255,255,0.1)',
-              padding: '6px 8px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '6px',
-              position: 'relative'
-            }}>
-              {/* Window Header */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#ef4444' }} />
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#f59e0b' }} />
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
-                <span style={{ fontSize: '8px', color: '#64748b', marginLeft: '6px', fontFamily: 'var(--font-mono)' }}>ai-router: dark</span>
-              </div>
-              {/* Mock body */}
-              <div style={{ display: 'flex', gap: '6px', flex: 1 }}>
-                <div style={{ width: '40px', background: '#0b101c', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.06)' }} />
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ height: '22px', background: 'rgba(99, 102, 241, 0.2)', borderRadius: '4px', border: '1px solid #6366f1' }} />
-                  <div style={{ display: 'flex', gap: '4px', flex: 1 }}>
-                    <div style={{ flex: 1, background: 'rgba(15, 23, 42, 0.7)', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.06)' }} />
-                    <div style={{ flex: 1, background: 'rgba(15, 23, 42, 0.7)', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.06)' }} />
+        <button
+          type="button"
+          className={`settings-tab-pill ${activeSection === 'routing' ? 'is-active' : ''}`}
+          onClick={() => setActiveSection('routing')}
+        >
+          <span>Điều phối</span>
+          <span className="settings-tab-count">{PROVIDERS.length}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`settings-tab-pill ${activeSection === 'system' ? 'is-active' : ''}`}
+          onClick={() => setActiveSection('system')}
+        >
+          <span>Hệ thống</span>
+        </button>
+      </nav>
+
+      <div className="settings-section-stack">
+        {/* SECTION 1: IDE CONNECTIONS & AUTO-SWITCH */}
+        {showSection('ide') && (
+          <>
+            {/* 1A. Antigravity MITM Proxy */}
+            <section className={`settings-card ${isMitmBroken ? 'is-danger' : 'is-mint'}`}>
+              <div className="settings-card-head">
+                <div className="settings-card-head-left">
+                  <div className={`settings-card-icon ${isMitmBroken ? 'is-danger' : 'is-mint'}`}>
+                    <Globe size={18} />
                   </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Header info */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Moon size={17} style={{ color: '#818cf8' }} />
-                <span style={{ fontSize: '14.5px', fontWeight: '800', color: 'var(--text-main)' }}>Midnight Obsidian</span>
-              </div>
-              {currentTheme === 'dark' ? (
-                <span style={{
-                  fontSize: '10px',
-                  fontWeight: 800,
-                  padding: '2px 8px',
-                  borderRadius: '6px',
-                  background: '#6366f1',
-                  color: '#ffffff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px'
-                }}>
-                  <Check size={11} strokeWidth={3} /> ĐANG DÙNG
-                </span>
-              ) : (
-                <span style={{ fontSize: '10px', color: 'var(--text-dim)', padding: '2px 6px' }}>MẶC ĐỊNH</span>
-              )}
-            </div>
-
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0, lineHeight: 1.5 }}>
-              Tone đen huyền ảo. Tối ưu bảo vệ mắt khi lập trình ban đêm, độ tương phản cao chuẩn Linear & Vercel.
-            </p>
-
-            {/* Palette swatch strip */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-              <span style={{ fontSize: '10px', color: 'var(--text-dim)', marginRight: '2px' }}>Màu sắc:</span>
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#090d16', border: '1px solid #334155' }} title="Nền chính #090d16" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#0f172a', border: '1px solid #334155' }} title="Thẻ card #0f172a" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#6366f1' }} title="Màu nhấn #6366f1" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#f8fafc' }} title="Văn bản #f8fafc" />
-            </div>
-          </div>
-
-          {/* Theme 2: Clean Light */}
-          <div
-            onClick={() => handleThemeChange('light')}
-            style={{
-              background: currentTheme === 'light' ? 'rgba(37, 99, 235, 0.08)' : 'var(--bg-input)',
-              border: currentTheme === 'light' ? '2px solid #2563eb' : '1px solid var(--border)',
-              borderRadius: '14px',
-              padding: '16px',
-              cursor: 'pointer',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-              transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-              boxShadow: currentTheme === 'light' ? '0 8px 30px rgba(37, 99, 235, 0.2)' : 'none',
-              position: 'relative',
-              overflow: 'hidden'
-            }}
-          >
-            {/* Miniature Mockup UI Preview */}
-            <div style={{
-              height: '92px',
-              borderRadius: '8px',
-              background: '#f8fafc',
-              border: '1px solid #cbd5e1',
-              padding: '6px 8px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '6px',
-              position: 'relative'
-            }}>
-              {/* Window Header */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#ef4444' }} />
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#f59e0b' }} />
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }} />
-                <span style={{ fontSize: '8px', color: '#64748b', marginLeft: '6px', fontFamily: 'var(--font-mono)' }}>ai-router: light</span>
-              </div>
-              {/* Mock body */}
-              <div style={{ display: 'flex', gap: '6px', flex: 1 }}>
-                <div style={{ width: '40px', background: '#f1f5f9', borderRadius: '4px', border: '1px solid #cbd5e1' }} />
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ height: '22px', background: 'rgba(37, 99, 235, 0.15)', borderRadius: '4px', border: '1px solid #2563eb' }} />
-                  <div style={{ display: 'flex', gap: '4px', flex: 1 }}>
-                    <div style={{ flex: 1, background: '#ffffff', borderRadius: '4px', border: '1px solid #cbd5e1' }} />
-                    <div style={{ flex: 1, background: '#ffffff', borderRadius: '4px', border: '1px solid #cbd5e1' }} />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Header info */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Sun size={17} style={{ color: '#f59e0b' }} />
-                <span style={{ fontSize: '14.5px', fontWeight: '800', color: 'var(--text-main)' }}>Clean Light</span>
-              </div>
-              {currentTheme === 'light' ? (
-                <span style={{
-                  fontSize: '10px',
-                  fontWeight: 800,
-                  padding: '2px 8px',
-                  borderRadius: '6px',
-                  background: '#2563eb',
-                  color: '#ffffff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px'
-                }}>
-                  <Check size={11} strokeWidth={3} /> ĐANG DÙNG
-                </span>
-              ) : (
-                <span style={{ fontSize: '10px', color: 'var(--text-dim)', padding: '2px 6px' }}>VĂN PHÒNG</span>
-              )}
-            </div>
-
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0, lineHeight: 1.5 }}>
-              Tone sáng tinh gọn, sang trọng. Phù hợp cho môi trường văn phòng ban ngày hoặc phòng họp nhiều ánh sáng.
-            </p>
-
-            {/* Palette swatch strip */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-              <span style={{ fontSize: '10px', color: 'var(--text-dim)', marginRight: '2px' }}>Màu sắc:</span>
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#f8fafc', border: '1px solid #cbd5e1' }} title="Nền #f8fafc" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#ffffff', border: '1px solid #cbd5e1' }} title="Thẻ #ffffff" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#2563eb' }} title="Màu nhấn #2563eb" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#0f172a' }} title="Văn bản #0f172a" />
-            </div>
-          </div>
-
-          {/* Theme 3: Cyberpunk Neon */}
-          <div
-            onClick={() => handleThemeChange('cyberpunk')}
-            style={{
-              background: currentTheme === 'cyberpunk' ? 'rgba(168, 85, 247, 0.12)' : 'var(--bg-input)',
-              border: currentTheme === 'cyberpunk' ? '2px solid #a855f7' : '1px solid var(--border)',
-              borderRadius: '14px',
-              padding: '16px',
-              cursor: 'pointer',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-              transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-              boxShadow: currentTheme === 'cyberpunk' ? '0 8px 30px rgba(168, 85, 247, 0.35)' : 'none',
-              position: 'relative',
-              overflow: 'hidden'
-            }}
-          >
-            {/* Miniature Mockup UI Preview */}
-            <div style={{
-              height: '92px',
-              borderRadius: '8px',
-              background: '#060714',
-              border: '1px solid rgba(168, 85, 247, 0.3)',
-              padding: '6px 8px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '6px',
-              position: 'relative'
-            }}>
-              {/* Window Header */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#ec4899', boxShadow: '0 0 6px #ec4899' }} />
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#06b6d4', boxShadow: '0 0 6px #06b6d4' }} />
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#a855f7', boxShadow: '0 0 6px #a855f7' }} />
-                <span style={{ fontSize: '8px', color: '#c084fc', marginLeft: '6px', fontFamily: 'var(--font-mono)' }}>ai-router: sci-fi</span>
-              </div>
-              {/* Mock body */}
-              <div style={{ display: 'flex', gap: '6px', flex: 1 }}>
-                <div style={{ width: '40px', background: '#090a1f', borderRadius: '4px', border: '1px solid rgba(168, 85, 247, 0.2)' }} />
-                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <div style={{ height: '22px', background: 'rgba(168, 85, 247, 0.25)', borderRadius: '4px', border: '1px solid #a855f7' }} />
-                  <div style={{ display: 'flex', gap: '4px', flex: 1 }}>
-                    <div style={{ flex: 1, background: 'rgba(18, 16, 44, 0.85)', borderRadius: '4px', border: '1px solid rgba(168, 85, 247, 0.2)' }} />
-                    <div style={{ flex: 1, background: 'rgba(18, 16, 44, 0.85)', borderRadius: '4px', border: '1px solid rgba(236, 72, 153, 0.2)' }} />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Header info */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Zap size={17} style={{ color: '#a855f7' }} />
-                <span style={{ fontSize: '14.5px', fontWeight: '800', color: 'var(--text-main)' }}>Cyberpunk Neon</span>
-              </div>
-              {currentTheme === 'cyberpunk' ? (
-                <span style={{
-                  fontSize: '10px',
-                  fontWeight: 800,
-                  padding: '2px 8px',
-                  borderRadius: '6px',
-                  background: '#a855f7',
-                  color: '#ffffff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  boxShadow: '0 0 10px rgba(168, 85, 247, 0.5)'
-                }}>
-                  <Check size={11} strokeWidth={3} /> ĐANG DÙNG
-                </span>
-              ) : (
-                <span style={{ fontSize: '10px', color: '#c084fc', padding: '2px 6px' }}>RETRO SCI-FI</span>
-              )}
-            </div>
-
-            <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0, lineHeight: 1.5 }}>
-              Tone Neon Tím & Hồng Cyberpunk rực rỡ phong cách Sci-Fi, viền phát sáng tràn đầy năng lượng sáng tạo.
-            </p>
-
-            {/* Palette swatch strip */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-              <span style={{ fontSize: '10px', color: 'var(--text-dim)', marginRight: '2px' }}>Màu sắc:</span>
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#060714', border: '1px solid #a855f7' }} title="Nền #060714" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#151138', border: '1px solid #a855f7' }} title="Thẻ #151138" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#a855f7' }} title="Màu nhấn #a855f7" />
-              <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: '#ec4899' }} title="Màu ấm #ec4899" />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. NETWORKING & GATEWAY PORT */}
-      <div className="card" style={{ padding: '22px 26px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', borderBottom: '1px solid var(--border)', paddingBottom: '14px' }}>
-          <Wifi size={18} style={{ color: '#38bdf8' }} />
-          <div>
-            <div style={{ fontSize: '16px', fontWeight: '800', color: 'var(--text-main)' }}>Cấu Hình Cổng Mạng & Gateway (Network)</div>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Cổng lắng nghe OpenAI Proxy và chính sách bảo mật xác thực.</div>
-          </div>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
-          <div style={{ background: 'var(--bg-input)', padding: '14px 18px', borderRadius: '10px', border: '1px solid var(--border)' }}>
-            <label style={{ fontSize: '11px', fontWeight: '700', color: '#cbd5e1', textTransform: 'uppercase', marginBottom: '8px', display: 'block' }}>
-              Cổng Lắng Nghe (Gateway Port)
-            </label>
-            <input
-              type="number"
-              className="form-input"
-              value={config.port || 20129}
-              onChange={(e) => setConfig({ ...config, port: parseInt(e.target.value) || 20129 })}
-              style={{ width: '100%', fontFamily: 'JetBrains Mono', fontSize: '13px' }}
-            />
-            <span style={{ fontSize: '11px', color: 'var(--text-dim)', marginTop: '4px', display: 'block' }}>
-              Mặc định: 20129 (Cần khởi động lại server nếu đổi cổng)
-            </span>
-          </div>
-
-          <div style={{ background: 'var(--bg-input)', padding: '14px 18px', borderRadius: '10px', border: '1px solid var(--border)' }}>
-            <label style={{ fontSize: '11px', fontWeight: '700', color: '#cbd5e1', textTransform: 'uppercase', marginBottom: '8px', display: 'block' }}>
-              Phạm Vi Kết Nối (Host Binding)
-            </label>
-            <CustomSelect
-              ariaLabel="Phạm Vi Kết Nối"
-              value={config.host || '0.0.0.0'}
-              onChange={(val) => setConfig({ ...config, host: val })}
-              options={[
-                { value: '0.0.0.0', label: '0.0.0.0 — Mở cho toàn mạng LAN (cho điện thoại, máy phụ gọi API)' },
-                { value: '127.0.0.1', label: '127.0.0.1 — Chỉ giới hạn trên máy tính này (Localhost Only)' }
-              ]}
-            />
-          </div>
-
-          <div style={{ background: 'var(--bg-input)', padding: '14px 18px', borderRadius: '10px', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div>
-              <div style={{ fontSize: '13px', fontWeight: '700', color: 'var(--text-main)' }}>Yêu Cầu Xác Thực API Key</div>
-              <div style={{ fontSize: '11.5px', color: 'var(--text-dim)', marginTop: '2px' }}>
-                Bắt buộc client gửi Bearer Token khi gọi /v1/chat/completions
-              </div>
-            </div>
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={!!config.requireApiKey}
-                onChange={(e) => setConfig({ ...config, requireApiKey: e.target.checked })}
-              />
-              <span className="slider"></span>
-            </label>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. PROVIDER ROTATION STRATEGIES */}
-      <div className="card" style={{ padding: '22px 26px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', borderBottom: '1px solid var(--border)', paddingBottom: '14px' }}>
-          <Sliders size={18} style={{ color: '#10b981' }} />
-          <div>
-            <div style={{ fontSize: '16px', fontWeight: '800', color: 'var(--text-main)' }}>Chiến Lược Xoay Vòng Tài Khoản (Rotation & Prompt Caching)</div>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Quy định cách Brakthroonam Router luân chuyển giữa các Gmail kết nối để không bị chạm hạn mức 429.</div>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {providers.map((p) => {
-            const strat = config.providerStrategies?.[p]?.fallbackStrategy || 'round-robin';
-            const sticky = config.providerStrategies?.[p]?.stickyLimit || 3;
-
-            return (
-              <div
-                key={p}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: '16px',
-                  padding: '16px 20px',
-                  borderRadius: '10px',
-                  background: 'var(--bg-input)',
-                  border: '1px solid var(--border)'
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '14.5px', fontWeight: '700', textTransform: 'capitalize', color: 'var(--text-main)' }}>
-                    {p === 'antigravity' ? 'Google Antigravity Accounts' : p === 'gemini' ? 'Google Gemini OAuth Accounts' : 'OpenAI Codex Accounts'}
-                  </div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '2px' }}>
-                    {strat === 'round-robin' ? 'Xoay tua tuần tự giữa các Gmail' : 'Dùng cạn tài khoản chính rồi mới chuyển tiếp'}
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <label style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: '600' }}>Chiến Lược:</label>
-                    <CustomSelect
-                      size="sm"
-                      ariaLabel={`Chiến lược cho ${p}`}
-                      value={strat}
-                      onChange={(val) => handleStrategyChange(p, 'fallbackStrategy', val)}
-                      options={[
-                        { value: 'round-robin', label: 'Round-Robin (Xoay tua đều)' },
-                        { value: 'fill-first', label: 'Fill-First (Dùng cạn từng tài khoản)' }
-                      ]}
-                    />
-                  </div>
-
-                  {strat === 'round-robin' && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <label style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: '600' }}>Sticky Cache:</label>
-                      <input
-                        type="number"
-                        className="form-input"
-                        style={{ width: '65px', padding: '6px 8px', fontSize: '12.5px', textAlign: 'center' }}
-                        min="1"
-                        max="20"
-                        value={sticky}
-                        onChange={(e) => handleStrategyChange(p, 'stickyLimit', Number(e.target.value))}
-                        title="Số request liên tiếp trên cùng 1 account để giữ prompt cache"
-                      />
-                      <span style={{ fontSize: '11px', color: 'var(--text-dim)' }}>reqs</span>
+                  <div>
+                    <div className="settings-card-title-row">
+                      <h2 className="settings-card-title">Antigravity Native Auto-Switch (MITM Proxy)</h2>
+                      <span
+                        className={`settings-badge ${
+                          isMitmBroken ? 'is-danger' : isMitmFullyActive ? 'is-mint' : 'is-muted'
+                        }`}
+                      >
+                        {isMitmBroken
+                          ? 'Lỗi lệch Hosts / Cổng 443'
+                          : isMitmFullyActive
+                            ? 'Đang bật • :443'
+                            : 'Chưa kích hoạt'}
+                      </span>
+                      <span className="settings-badge is-muted">Tự động lưu</span>
                     </div>
+                    <p className="settings-card-desc">
+                      Tự động bắt lỗi 429 Quota trong Antigravity IDE và thay token tài khoản dự phòng trong Pool tức thì.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="settings-card-actions">
+                  {isMitmBroken && (
+                    <button
+                      type="button"
+                      className="settings-btn-pill is-primary"
+                      onClick={() => handleToggleMitm(true)}
+                      disabled={mitmLoading}
+                    >
+                      <Zap size={14} />
+                      <span>{mitmLoading ? 'Đang bật...' : 'Bật lại cổng 443'}</span>
+                    </button>
+                  )}
+
+                  {mitmStatus?.hostsConfigured ? (
+                    <button
+                      type="button"
+                      className="settings-btn-pill is-danger"
+                      onClick={() => handleToggleMitm(false)}
+                      disabled={mitmLoading}
+                    >
+                      <Power size={14} />
+                      <span>{mitmLoading ? 'Đang xử lý...' : 'Tắt Proxy & Trả mạng gốc'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="settings-btn-pill is-primary"
+                      onClick={() => handleToggleMitm(true)}
+                      disabled={mitmLoading}
+                    >
+                      <Zap size={14} />
+                      <span>{mitmLoading ? 'Đang cấu hình...' : 'Kích hoạt 1-Click'}</span>
+                    </button>
                   )}
                 </div>
               </div>
-            );
-          })}
-        </div>
+
+              {isMitmBroken && (
+                <div className="settings-alert is-danger">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>
+                    File hosts đang trỏ cloudcode-pa về 127.0.0.1 nhưng cổng 443 chưa lắng nghe — Antigravity sẽ báo lỗi mạng. Hãy bấm &ldquo;Bật lại cổng 443&rdquo; hoặc &ldquo;Tắt Proxy &amp; Trả mạng gốc&rdquo;.
+                  </span>
+                </div>
+              )}
+
+              {/* Telemetry Ribbon */}
+              <div className="settings-metric-ribbon">
+                <div className="settings-metric-cell">
+                  <span className="settings-metric-label">Cổng 443</span>
+                  <div className={`settings-metric-value mono-text ${mitmStatus?.isRunning ? '' : 'is-danger'}`}>
+                    <Radio size={14} />
+                    <span>{mitmStatus?.isRunning ? '127.0.0.1:443' : 'Đã dừng'}</span>
+                  </div>
+                </div>
+
+                <div className="settings-metric-cell">
+                  <span className="settings-metric-label">DNS Hosts</span>
+                  <div className="settings-metric-value mono-text">
+                    <span>{mitmStatus?.hostsConfigured ? 'cloudcode-pa → 127.0.0.1' : 'Chưa định tuyến'}</span>
+                  </div>
+                </div>
+
+                <div className="settings-metric-cell">
+                  <span className="settings-metric-label">Chứng chỉ Root CA</span>
+                  <div className="settings-metric-value">
+                    <ShieldCheck size={14} />
+                    <span>{mitmStatus?.caInstalled ? 'Brakthroonam CA (Trusted)' : 'Tự động cài khi bật'}</span>
+                  </div>
+                </div>
+
+                <div className="settings-metric-cell">
+                  <span className="settings-metric-label">Pool xoay tua</span>
+                  <div className="settings-metric-value settings-tnum">
+                    <span>{mitmStatus?.totalActiveAccounts || 0} tài khoản Gemini sẵn sàng</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* MITM Policies (Auto-saved) */}
+              <div className="settings-grid-3">
+                <div className="settings-subcard">
+                  <div>
+                    <div className="settings-field-title">Chính sách khi hết acc Ultra/Pro</div>
+                    <div className="settings-field-help">
+                      Xử lý khi acc Ultra cạn quota và chỉ còn acc Pro/Free:
+                    </div>
+                  </div>
+                  <div className="settings-segmented">
+                    <button
+                      type="button"
+                      className={`settings-seg-btn is-peach ${
+                        (config.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? 'is-active' : ''
+                      }`}
+                      onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'smart_downgrade' })}
+                    >
+                      <Sliders size={13} />
+                      <span>Smart Downgrade</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`settings-seg-btn ${config.mitmFailoverPolicy === 'strict' ? 'is-active' : ''}`}
+                      onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'strict' })}
+                    >
+                      <Shield size={13} />
+                      <span>Strict Mode</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="settings-subcard">
+                  <div>
+                    <div className="settings-field-title">Ưu tiên Priority #1 trên Router</div>
+                    <div className="settings-field-help">
+                      Luôn điều hướng lệnh từ Antigravity IDE qua tài khoản #1 (kể cả khác tài khoản login IDE).
+                    </div>
+                  </div>
+                  <div className="settings-toggle-row">
+                    <span className="settings-badge is-mono is-nav">
+                      {config.mitmRespectRouterPriority !== false
+                        ? 'Đang bật Override #1'
+                        : 'Chỉ xoay khi lỗi 429'}
+                    </span>
+                    <label className="settings-toggle" aria-label="Ưu tiên Priority #1 trên Router">
+                      <input
+                        type="checkbox"
+                        className="settings-toggle-input"
+                        checked={config.mitmRespectRouterPriority !== false}
+                        onChange={(e) => handleSaveMitmPolicy({ mitmRespectRouterPriority: e.target.checked })}
+                      />
+                      <span className="settings-toggle-track">
+                        <span className="settings-toggle-thumb" />
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="settings-subcard">
+                  <div>
+                    <div className="settings-field-title">Combo Fallback cho MITM</div>
+                    <div className="settings-field-help">
+                      Khi Smart Downgrade kích hoạt, ưu tiên trượt qua chuỗi model trong Combo này trước.
+                    </div>
+                  </div>
+                  <CustomSelect
+                    size="sm"
+                    className="mono-text"
+                    ariaLabel="Combo Fallback cho Antigravity MITM"
+                    value={config.mitmFallbackCombo || ''}
+                    onChange={(val) => handleSaveMitmPolicy({ mitmFallbackCombo: val })}
+                    options={[
+                      { value: '', label: 'Tự động (Smart Downgrade)' },
+                      ...combos
+                        .filter((c) => c.is_active !== 0)
+                        .map((c) => ({
+                          value: c.name,
+                          label: `${c.name} (${c.models?.length || 0} models)`
+                        }))
+                    ]}
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* 1B. OpenAI Codex CLI / Desktop 1-Click */}
+            <section className="settings-card is-gray">
+              <div className="settings-card-head">
+                <div className="settings-card-head-left">
+                  <div className="settings-card-icon is-sky">
+                    <Terminal size={18} />
+                  </div>
+                  <div>
+                    <div className="settings-card-title-row">
+                      <h2 className="settings-card-title">OpenAI Codex CLI &amp; Desktop (1-Click)</h2>
+                      <span
+                        className={`settings-badge ${
+                          codexInfo?.isConfigured
+                            ? 'is-mint'
+                            : codexInfo?.installed
+                              ? 'is-peach'
+                              : 'is-muted'
+                        }`}
+                      >
+                        {codexInfo?.isConfigured
+                          ? 'Đã cấu hình'
+                          : codexInfo?.installed
+                            ? 'Chưa trỏ về Router'
+                            : 'Chưa thấy ~/.codex'}
+                      </span>
+                      <span className="settings-badge is-muted">Tự động lưu</span>
+                    </div>
+                    <p className="settings-card-desc">
+                      Tự động cập nhật <code className="mono-text">~/.codex/config.toml</code> và{' '}
+                      <code className="mono-text">auth.json</code> để Codex CLI / Desktop đi qua Brakthroonam Router.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="settings-card-actions">
+                  <button
+                    type="button"
+                    className={`settings-btn-pill ${codexInfo?.isConfigured ? '' : 'is-primary'}`}
+                    onClick={handleConfigureCodex}
+                    disabled={codexLoading}
+                  >
+                    <Terminal size={14} />
+                    <span>
+                      {codexLoading
+                        ? 'Đang cấu hình...'
+                        : codexInfo?.isConfigured
+                          ? 'Đồng bộ lại Codex'
+                          : 'Cấu hình Codex 1-Click'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-grid-2">
+                <div className="settings-subcard">
+                  <span className="settings-field-label">Đường dẫn config.toml</span>
+                  <code className="settings-diag-code">{codexInfo?.configPath || '~/.codex/config.toml'}</code>
+                  <span className="settings-field-help">
+                    {codexInfo?.hasBrakthroonam
+                      ? 'Provider model_provider = "brakthroonam" đã được thiết lập.'
+                      : 'Chưa gắn provider brakthroonam (tự động sao lưu .bak trước khi ghi).'}
+                  </span>
+                </div>
+
+                <div className="settings-subcard">
+                  <span className="settings-field-label">Target Endpoint &amp; Auth</span>
+                  <code className="settings-diag-code">{`http://127.0.0.1:${clientsStatus?.port || effectivePort}/v1`}</code>
+                  <span className="settings-field-help">
+                    {codexInfo?.authClean
+                      ? 'auth.json đang dùng Master Client Key hợp lệ.'
+                      : 'Khi bấm 1-Click sẽ tự tạo và gắn Brakthroonam Master Client Key.'}
+                  </span>
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+
+        {/* SECTION 2: GATEWAY NETWORK & MASTER API KEYS */}
+        {showSection('network') && (
+          <section className="settings-card is-sky">
+            <div className="settings-card-head">
+              <div className="settings-card-head-left">
+                <div className="settings-card-icon is-sky">
+                  <Wifi size={18} />
+                </div>
+                <div>
+                  <div className="settings-card-title-row">
+                    <h2 className="settings-card-title">Cổng Mạng Gateway &amp; Master API Keys</h2>
+                    <span className="settings-badge is-mono is-sky">:{effectivePort}</span>
+                  </div>
+                  <p className="settings-card-desc">
+                    Thiết lập cổng lắng nghe OpenAI/Anthropic Proxy, phạm vi truy cập mạng LAN và quản lý khóa xác thực client.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {status?.restartRequired && (
+              <div className="settings-alert is-peach">
+                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                <span>
+                  Cấu hình mạng đang chờ áp dụng: Server hiện chạy tại{' '}
+                  <code className="mono-text">{status.host || '0.0.0.0'}:{status.port}</code>, cấu hình đã lưu là{' '}
+                  <code className="mono-text">{status.configuredHost}:{status.configuredPort}</code>. Hãy khởi động lại Router để áp dụng.
+                </span>
+              </div>
+            )}
+
+            <div className="settings-grid-2">
+              <div className="settings-subcard">
+                <label htmlFor="gateway-port-input" className="settings-field-label">
+                  Cổng Lắng Nghe (Gateway Port)
+                </label>
+                <input
+                  id="gateway-port-input"
+                  type="text"
+                  inputMode="numeric"
+                  className={`settings-input mono-text settings-tnum ${portValid ? '' : 'is-error'}`}
+                  value={portInput}
+                  onChange={(e) => setPortInput(e.target.value)}
+                  placeholder="20129"
+                />
+                {!portValid ? (
+                  <span className="settings-field-error">
+                    Cổng phải là số nguyên hợp lệ từ 1024 đến 65535.
+                  </span>
+                ) : (
+                  <span className="settings-field-help">
+                    Mặc định: 20129. Lưu xong cần khởi động lại server để lắng nghe cổng mới.
+                  </span>
+                )}
+              </div>
+
+              <div className="settings-subcard">
+                <label className="settings-field-label">Phạm Vi Kết Nối (Host Binding)</label>
+                <CustomSelect
+                  ariaLabel="Phạm Vi Kết Nối (Host Binding)"
+                  value={config.host || '0.0.0.0'}
+                  onChange={(val) => setConfig((prev) => ({ ...prev, host: val }))}
+                  options={[
+                    {
+                      value: '0.0.0.0',
+                      label: '0.0.0.0 — Toàn mạng LAN',
+                      description: 'Cho phép điện thoại và máy phụ trong mạng nội bộ gọi API'
+                    },
+                    {
+                      value: '127.0.0.1',
+                      label: '127.0.0.1 — Chỉ máy này (Localhost)',
+                      description: 'Chỉ chấp nhận kết nối trực tiếp từ máy tính đang chạy Router'
+                    }
+                  ]}
+                />
+                <span className="settings-field-help">
+                  Chọn 127.0.0.1 nếu chỉ chạy nội bộ trên máy cá nhân để tăng bảo mật.
+                </span>
+              </div>
+            </div>
+
+            <div className="settings-divider" />
+
+            {/* API Key Enforcement Toggle */}
+            <div className="settings-subcard">
+              <div className="settings-toggle-row">
+                <div>
+                  <div className="settings-field-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <KeyRound size={15} />
+                    <span>Yêu Cầu Xác Thực API Key (/v1/*)</span>
+                    <span className={`settings-badge ${config.requireApiKey ? 'is-mint' : 'is-muted'}`}>
+                      {config.requireApiKey ? 'Đang bật' : 'Đang tắt'}
+                    </span>
+                  </div>
+                  <div className="settings-field-help" style={{ marginTop: '3px' }}>
+                    Khi bật, mọi request gửi tới <code className="mono-text">/v1/chat/completions</code>,{' '}
+                    <code className="mono-text">/v1/responses</code>, <code className="mono-text">/v1/messages</code> phải kèm header{' '}
+                    <code className="mono-text">Authorization: Bearer &lt;key&gt;</code> hoặc <code className="mono-text">x-api-key</code>.
+                  </div>
+                </div>
+
+                <label className="settings-toggle" aria-label="Yêu cầu xác thực API Key">
+                  <input
+                    type="checkbox"
+                    className="settings-toggle-input"
+                    checked={Boolean(config.requireApiKey)}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, requireApiKey: e.target.checked }))}
+                  />
+                  <span className="settings-toggle-track">
+                    <span className="settings-toggle-thumb" />
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            {config.requireApiKey && activeKeysCount === 0 && (
+              <div className="settings-alert is-peach">
+                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                <span>
+                  Bạn đang bật xác thực API Key nhưng chưa có key nào ở trạng thái Hoạt động. Hãy tạo hoặc bật ít nhất 1 key bên dưới trước khi gọi API.
+                </span>
+              </div>
+            )}
+
+            {/* Create Key Inline Form */}
+            <form className="settings-key-create-row" onSubmit={handleCreateKey}>
+              <input
+                type="text"
+                className="settings-input settings-key-create-input"
+                value={newKeyName}
+                onChange={(e) => setNewKeyName(e.target.value)}
+                placeholder="Tên key mới (vd: Cursor IDE, Claude Code, Mobile)..."
+                aria-label="Tên API Key mới"
+              />
+              <button
+                type="submit"
+                className="settings-btn-pill is-primary"
+                disabled={creatingKey}
+              >
+                <Plus size={14} />
+                <span>{creatingKey ? 'Đang tạo...' : 'Tạo Key Mới'}</span>
+              </button>
+            </form>
+
+            {/* API Keys Table */}
+            <div className="settings-table-wrap">
+              <table className="settings-table">
+                <thead>
+                  <tr>
+                    <th>Tên Key</th>
+                    <th>Mã Bí Mật</th>
+                    <th>Trạng Thái</th>
+                    <th style={{ textAlign: 'right' }}>Thao Tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {apiKeys.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} style={{ textAlign: 'center', padding: '18px', color: 'var(--ink-secondary)' }}>
+                        Chưa có Master API Key nào. Nhập tên ở trên và bấm &ldquo;Tạo Key Mới&rdquo;.
+                      </td>
+                    </tr>
+                  ) : (
+                    apiKeys.map((k) => {
+                      const isActive = Number(k.is_active) === 1;
+                      const isRevealed = Boolean(revealedKeys[k.id]);
+                      const isConfirming = confirmDeleteKeyId === k.id;
+                      return (
+                        <tr key={k.id}>
+                          <td style={{ fontWeight: 700 }}>{k.name}</td>
+                          <td>
+                            <div className="settings-key-cell">
+                              <code className="settings-key-code">
+                                {isRevealed ? k.key : maskApiKey(k.key)}
+                              </code>
+                              <button
+                                type="button"
+                                className="settings-btn-icon"
+                                onClick={() =>
+                                  setRevealedKeys((prev) => ({ ...prev, [k.id]: !prev[k.id] }))
+                                }
+                                title={isRevealed ? 'Ẩn key' : 'Hiện đầy đủ key'}
+                                aria-label={isRevealed ? `Ẩn key ${k.name}` : `Hiện key ${k.name}`}
+                              >
+                                {isRevealed ? <EyeOff size={13} /> : <Eye size={13} />}
+                              </button>
+                              <button
+                                type="button"
+                                className="settings-btn-icon"
+                                onClick={() => handleCopyText(k.key, `key_${k.id}`, `Đã sao chép key "${k.name}"`)}
+                                title="Sao chép key"
+                                aria-label={`Sao chép key ${k.name}`}
+                              >
+                                {copiedId === `key_${k.id}` ? <Check size={13} /> : <Copy size={13} />}
+                              </button>
+                            </div>
+                          </td>
+                          <td>
+                            <span className={`settings-badge ${isActive ? 'is-mint' : 'is-muted'}`}>
+                              {isActive ? 'Hoạt động' : 'Đang tắt'}
+                            </span>
+                          </td>
+                          <td>
+                            <div className="settings-table-actions">
+                              <button
+                                type="button"
+                                className="settings-btn-pill is-xs"
+                                onClick={() => handleToggleKey(k.id)}
+                              >
+                                {isActive ? 'Tắt' : 'Bật'}
+                              </button>
+
+                              {isConfirming ? (
+                                <span className="settings-confirm-inline">
+                                  <span>Xóa?</span>
+                                  <button
+                                    type="button"
+                                    className="settings-btn-pill is-xs is-danger"
+                                    onClick={() => handleDeleteKey(k.id)}
+                                  >
+                                    Xác nhận
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="settings-btn-pill is-xs"
+                                    onClick={() => setConfirmDeleteKeyId(null)}
+                                  >
+                                    Hủy
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="settings-btn-pill is-xs is-danger"
+                                  onClick={() => setConfirmDeleteKeyId(k.id)}
+                                >
+                                  <Trash2 size={12} />
+                                  <span>Xóa</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* SECTION 3: PROVIDER ACCOUNT ROUTING STRATEGIES */}
+        {showSection('routing') && (
+          <section className="settings-card is-peach">
+            <div className="settings-card-head">
+              <div className="settings-card-head-left">
+                <div className="settings-card-icon is-peach">
+                  <Sliders size={18} />
+                </div>
+                <div>
+                  <div className="settings-card-title-row">
+                    <h2 className="settings-card-title">Chiến Lược Điều Phối &amp; Xoay Vòng Tài Khoản</h2>
+                    <span className="settings-badge is-peach">{PROVIDERS.length} Providers</span>
+                  </div>
+                  <p className="settings-card-desc">
+                    Đồng bộ trực tiếp với cấu hình trong Provider Console. Quyết định thứ tự chọn tài khoản khi gọi qua Proxy <code className="mono-text">/v1/*</code>.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-routing-list">
+              {PROVIDERS.map((p) => {
+                const strat = config.providerStrategies?.[p.id]?.fallbackStrategy || 'priority';
+                const sticky = config.providerStrategies?.[p.id]?.stickyLimit ?? 3;
+
+                return (
+                  <div key={p.id} className="settings-routing-row">
+                    <div className="settings-routing-info">
+                      <div className="settings-routing-title-line">
+                        <span className="settings-field-title">{p.title}</span>
+                        <button
+                          type="button"
+                          className="settings-btn-pill is-xs"
+                          onClick={() => {
+                            window.location.hash = `#provider/${p.id}`;
+                          }}
+                        >
+                          <span>Quản lý pool</span>
+                          <ArrowUpRight size={12} />
+                        </button>
+                      </div>
+                      <span className="settings-field-help">{STRATEGY_HINTS[strat] || p.subtitle}</span>
+                    </div>
+
+                    <div className="settings-routing-controls">
+                      <div className="settings-routing-select-wrap">
+                        <CustomSelect
+                          size="sm"
+                          ariaLabel={`Chiến lược điều phối cho ${p.title}`}
+                          value={strat}
+                          onChange={(val) => handleStrategyChange(p.id, 'fallbackStrategy', val)}
+                          options={[
+                            { value: 'priority', label: '#1 Priority Waterfall (Mặc định)' },
+                            { value: 'round-robin', label: 'Round-Robin (Xoay tua đều)' },
+                            { value: 'least-quota', label: 'Least Quota Usage (Quota cao nhất)' }
+                          ]}
+                        />
+                      </div>
+
+                      {strat === 'round-robin' && (
+                        <div className="settings-sticky-input-wrap">
+                          <label htmlFor={`sticky-${p.id}`} className="settings-field-help" style={{ fontWeight: 700 }}>
+                            Sticky Cache:
+                          </label>
+                          <input
+                            id={`sticky-${p.id}`}
+                            type="number"
+                            className="settings-input is-sm mono-text settings-tnum settings-sticky-input"
+                            min={1}
+                            max={20}
+                            value={sticky}
+                            onChange={(e) => handleStrategyChange(p.id, 'stickyLimit', e.target.value)}
+                            onBlur={(e) => handleStrategyChange(p.id, 'stickyLimit', clampSticky(e.target.value, 3))}
+                            title="Số request liên tiếp giữ trên cùng 1 tài khoản trước khi xoay tua"
+                          />
+                          <span className="settings-field-help mono-text">reqs</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* SECTION 4: MAINTENANCE & DIAGNOSTICS */}
+        {showSection('system') && (
+          <section className="settings-card is-gray">
+            <div className="settings-card-head">
+              <div className="settings-card-head-left">
+                <div className="settings-card-icon">
+                  <HardDrive size={18} />
+                </div>
+                <div>
+                  <div className="settings-card-title-row">
+                    <h2 className="settings-card-title">Bảo Trì Dữ Liệu &amp; Chẩn Đoán Hệ Thống</h2>
+                  </div>
+                  <p className="settings-card-desc">
+                    Đồng bộ nhanh 4 Core Slash Commands toàn cục, dọn dẹp dữ liệu SQLite và kiểm tra thông số runtime.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="settings-grid-2">
+              <div className="settings-subcard">
+                <div>
+                  <div className="settings-field-title" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Sparkles size={15} />
+                    <span>Global Agent Skills</span>
+                  </div>
+                  <p className="settings-field-help" style={{ marginTop: '4px' }}>
+                    Đồng bộ nhanh 4 lệnh chuẩn hóa (<code className="mono-text">/todo</code>,{' '}
+                    <code className="mono-text">/fix</code>, <code className="mono-text">/planning</code>,{' '}
+                    <code className="mono-text">/ask</code>) cho Antigravity, Codex và Claude Code.
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                  <button
+                    type="button"
+                    className="settings-btn-pill is-primary is-sm"
+                    onClick={handleSyncSkills}
+                    disabled={syncingSkills}
+                  >
+                    <RefreshCw size={13} className={syncingSkills ? 'settings-spin' : ''} />
+                    <span>{syncingSkills ? 'Đang đồng bộ...' : 'Đồng bộ tất cả'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="settings-btn-pill is-sm"
+                    onClick={() => {
+                      window.location.hash = '#skills';
+                    }}
+                  >
+                    <span>Mở Skills Hub</span>
+                    <ArrowUpRight size={13} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-subcard is-danger">
+                <div>
+                  <div className="settings-field-title" style={{ color: 'var(--status-danger)' }}>
+                    Xóa Lịch Sử Request Logs (Danger Zone)
+                  </div>
+                  <p className="settings-field-help" style={{ marginTop: '4px' }}>
+                    Xóa toàn bộ lịch sử request &amp; thống kê token đã ghi nhận trong cơ sở dữ liệu{' '}
+                    <code className="mono-text">data.sqlite</code>. Hành động này không thể hoàn tác.
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                  {confirmClearLogs ? (
+                    <span className="settings-confirm-inline">
+                      <span>Xác nhận xóa?</span>
+                      <button
+                        type="button"
+                        className="settings-btn-pill is-xs is-danger"
+                        onClick={handleClearLogs}
+                        disabled={clearingLogs}
+                      >
+                        {clearingLogs ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
+                      </button>
+                      <button
+                        type="button"
+                        className="settings-btn-pill is-xs"
+                        onClick={() => setConfirmClearLogs(false)}
+                        disabled={clearingLogs}
+                      >
+                        Hủy
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="settings-btn-pill is-sm is-danger"
+                      onClick={() => setConfirmClearLogs(true)}
+                    >
+                      <Trash2 size={13} />
+                      <span>Dọn dẹp Logs</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* System Diagnostics Strip */}
+            <div className="settings-diag-strip">
+              <div className="settings-diag-item">
+                <span className="settings-field-label">Gateway Endpoint</span>
+                <div className="settings-diag-value-row">
+                  <code className="settings-diag-code" title={endpointUrl}>
+                    {endpointUrl}
+                  </code>
+                  <button
+                    type="button"
+                    className="settings-btn-icon"
+                    onClick={() => handleCopyText(endpointUrl, 'diag_endpoint', 'Đã sao chép Gateway Endpoint')}
+                    title="Sao chép Endpoint URL"
+                    aria-label="Sao chép Gateway Endpoint"
+                  >
+                    {copiedId === 'diag_endpoint' ? <Check size={12} /> : <Copy size={12} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-diag-item">
+                <span className="settings-field-label">Phiên Bản</span>
+                <div className="settings-diag-value-row">
+                  <code className="settings-diag-code">
+                    Brakthroonam Router v{status?.version || '1.0.2'}
+                  </code>
+                </div>
+              </div>
+
+              <div className="settings-diag-item">
+                <span className="settings-field-label">Cơ Sở Dữ Liệu</span>
+                <div className="settings-diag-value-row">
+                  <code className="settings-diag-code" title={dbPathDisplay}>
+                    {dbPathDisplay}
+                  </code>
+                  {status?.dbPath && (
+                    <button
+                      type="button"
+                      className="settings-btn-icon"
+                      onClick={() => handleCopyText(status.dbPath, 'diag_db', 'Đã sao chép đường dẫn DB')}
+                      title="Sao chép đường dẫn DB"
+                      aria-label="Sao chép đường dẫn cơ sở dữ liệu"
+                    >
+                      {copiedId === 'diag_db' ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="settings-diag-item">
+                <span className="settings-field-label">Thư Mục Skills</span>
+                <div className="settings-diag-value-row">
+                  <code className="settings-diag-code" title={skillsDirDisplay}>
+                    {skillsDirDisplay}
+                  </code>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
       </div>
 
-      {/* 4. MAINTENANCE & GLOBAL SKILLS ACTIONS */}
-      <div className="card" style={{ padding: '22px 26px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', borderBottom: '1px solid var(--border)', paddingBottom: '14px' }}>
-          <HardDrive size={18} style={{ color: '#f59e0b' }} />
-          <div>
-            <div style={{ fontSize: '16px', fontWeight: '800', color: 'var(--text-main)' }}>Bảo Trì Dữ Liệu & Đồng Bộ Toàn Cục</div>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Các tác vụ dọn dẹp bộ nhớ đệm và cập nhật lại file kỹ năng SKILL.md.</div>
-          </div>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '14px' }}>
-          <div style={{ background: 'var(--bg-input)', padding: '16px', borderRadius: '10px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' }}>
-            <div>
-              <div style={{ fontSize: '13.5px', fontWeight: '700', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Zap size={15} color="#38bdf8" /> Cài Đặt Skills Cho AI Agent
-              </div>
-              <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '4px' }}>
-                Đồng bộ 4 Slash Commands (/todo, /fix, /planning, /ask) vào ứng dụng AI tương ứng:
-              </div>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => handleSyncSkills('antigravity')}
-                disabled={syncingSkills}
-                style={{ fontSize: '11px', padding: '7px 8px', borderColor: 'rgba(56, 189, 248, 0.3)', color: '#38bdf8' }}
-                title="Cài vào ~/.gemini/config/skills/"
-              >
-                🌐 Antigravity
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => handleSyncSkills('codex')}
-                disabled={syncingSkills}
-                style={{ fontSize: '11px', padding: '7px 8px', borderColor: 'rgba(16, 185, 129, 0.3)', color: '#10b981' }}
-                title="Cài vào ~/.codex/skills/ & ~/.codex/AGENTS_RULES.md"
-              >
-                🟢 Codex / GPT
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => handleSyncSkills('claude')}
-                disabled={syncingSkills}
-                style={{ fontSize: '11px', padding: '7px 8px', borderColor: 'rgba(217, 119, 87, 0.3)', color: '#D97757' }}
-                title="Cài vào ~/.claude/skills/"
-              >
-                🟠 Claude Code
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => handleSyncSkills('all')}
-                disabled={syncingSkills}
-                style={{ fontSize: '11px', padding: '7px 8px' }}
-                title="Cài đặt cho tất cả nền tảng"
-              >
-                ⚡ Tất Cả
-              </button>
-            </div>
+      {/* Sticky Unsaved Changes Bar */}
+      {hasUnsavedChanges && (
+        <div className="settings-sticky-bar" role="region" aria-label="Thay đổi chưa lưu">
+          <div className="settings-sticky-msg">
+            <AlertTriangle size={16} />
+            <span>Bạn có thay đổi chưa lưu ở cấu hình Gateway / Điều phối.</span>
           </div>
 
-          <div style={{ background: 'var(--bg-input)', padding: '16px', borderRadius: '10px', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' }}>
-            <div>
-              <div style={{ fontSize: '13.5px', fontWeight: '700', color: 'var(--text-main)' }}>Xóa Lịch Sử Request Logs</div>
-              <div style={{ fontSize: '12px', color: 'var(--text-dim)', marginTop: '4px' }}>
-                Dọn sạch các bản ghi request cũ trong SQLite để giảm kích thước tệp dữ liệu gateway.db.
-              </div>
-            </div>
+          <div className="settings-header-actions">
             <button
               type="button"
-              className="btn"
-              onClick={handleClearLogs}
-              disabled={clearingLogs}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-                fontSize: '12.5px',
-                background: 'rgba(239, 68, 68, 0.12)',
-                border: '1px solid rgba(239, 68, 68, 0.3)',
-                color: '#f87171'
-              }}
+              className="settings-btn-pill is-sm"
+              onClick={handleRevert}
+              disabled={saving}
             >
-              <Trash2 size={14} />
-              {clearingLogs ? 'Đang dọn dẹp...' : 'Dọn Dẹp Logs'}
+              <RotateCcw size={13} />
+              <span>Hoàn tác</span>
+            </button>
+            <button
+              type="button"
+              className="settings-btn-pill is-primary is-sm"
+              onClick={handleSave}
+              disabled={saving || !portValid}
+            >
+              <Save size={13} />
+              <span>{saving ? 'Đang lưu...' : 'Lưu thay đổi'}</span>
             </button>
           </div>
         </div>
-      </div>
-
-      {/* 4.5. ANTIGRAVITY AUTO-SWITCH (MITM PROXY 1-CLICK) */}
-      {(() => {
-        const isMitmFullyActive = Boolean(mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
-        const isMitmBroken = Boolean(mitmStatus?.hostsConfigured && !mitmStatus?.isRunning);
-        const borderColor = isMitmBroken
-          ? '1.5px solid rgba(239, 68, 68, 0.55)'
-          : isMitmFullyActive
-            ? '1.5px solid rgba(16, 185, 129, 0.5)'
-            : '1px solid var(--border)';
-        const accentBg = isMitmBroken
-          ? 'rgba(239, 68, 68, 0.15)'
-          : isMitmFullyActive
-            ? 'rgba(16, 185, 129, 0.15)'
-            : 'rgba(99, 102, 241, 0.1)';
-        const iconBg = isMitmBroken
-          ? 'rgba(239, 68, 68, 0.15)'
-          : isMitmFullyActive
-            ? 'rgba(16, 185, 129, 0.15)'
-            : 'rgba(99, 102, 241, 0.15)';
-        const iconColor = isMitmBroken ? '#ef4444' : isMitmFullyActive ? '#10b981' : '#6366f1';
-
-        return (
-      <div style={{
-        background: 'linear-gradient(135deg, rgba(99, 102, 241, 0.05) 0%, rgba(249, 115, 22, 0.03) 100%)',
-        border: borderColor,
-        borderRadius: 'var(--radius-lg)',
-        padding: '24px',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '18px',
-        position: 'relative',
-        overflow: 'hidden'
-      }}>
-        {/* Glow corner accent */}
-        <div style={{
-          position: 'absolute',
-          top: '-40px',
-          right: '-40px',
-          width: '120px',
-          height: '120px',
-          borderRadius: '50%',
-          background: accentBg,
-          filter: 'blur(30px)',
-          pointerEvents: 'none'
-        }} />
-
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div style={{
-              width: '38px',
-              height: '38px',
-              borderRadius: '10px',
-              background: iconBg,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: iconColor
-            }}>
-              <Globe size={20} />
-            </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <span style={{ fontSize: '16px', fontWeight: '800', color: 'var(--text-main)' }}>
-                  Antigravity Native Auto-Switch (MITM Proxy)
-                </span>
-                <span style={{
-                  fontSize: '11px',
-                  fontWeight: '800',
-                  padding: '2px 8px',
-                  borderRadius: '12px',
-                  background: isMitmBroken
-                    ? 'rgba(239, 68, 68, 0.2)'
-                    : isMitmFullyActive
-                      ? 'rgba(16, 185, 129, 0.2)'
-                      : 'rgba(100, 116, 139, 0.2)',
-                  color: isMitmBroken ? '#fca5a5' : isMitmFullyActive ? '#34d399' : '#94a3b8',
-                  border: isMitmBroken
-                    ? '1px solid rgba(239, 68, 68, 0.45)'
-                    : isMitmFullyActive
-                      ? '1px solid rgba(16, 185, 129, 0.4)'
-                      : '1px solid rgba(100, 116, 139, 0.3)'
-                }}>
-                  {isMitmBroken
-                    ? '⚠ HOSTS ĐANG TRỎ 127.0.0.1 NHƯNG CỔNG 443 ĐÃ DỪNG'
-                    : isMitmFullyActive
-                      ? '● ĐANG BẬT & ĐÁNH CHẶN NGẦM'
-                      : '○ CHƯA KÍCH HOẠT'}
-                </span>
-              </div>
-              <p style={{ fontSize: '12.5px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-                {isMitmBroken
-                  ? 'Cảnh báo: File hosts đang chuyển hướng cloudcode-pa về 127.0.0.1 nhưng cổng 443 không lắng nghe — Antigravity sẽ báo lỗi mạng. Hãy bấm "Bật lại cổng 443" hoặc "Tắt Proxy & Trả Mạng Gốc".'
-                  : 'Tự động bắt lỗi 429 Quota trong App Antigravity và thay token của tài khoản dự phòng trong Pool tức thì. Bạn không bao giờ phải đăng xuất / đăng nhập thủ công!'}
-              </p>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {isMitmBroken && (
-              <button
-                type="button"
-                onClick={() => handleToggleMitm(true)}
-                disabled={mitmLoading}
-                className="btn"
-                style={{
-                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                  border: 'none',
-                  color: '#ffffff',
-                  fontWeight: '800',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Zap size={14} />
-                {mitmLoading ? 'Đang bật...' : 'Bật lại cổng 443'}
-              </button>
-            )}
-            {mitmStatus?.hostsConfigured ? (
-              <button
-                type="button"
-                onClick={() => handleToggleMitm(false)}
-                disabled={mitmLoading}
-                className="btn"
-                style={{
-                  background: 'rgba(239, 68, 68, 0.15)',
-                  border: '1px solid rgba(239, 68, 68, 0.4)',
-                  color: '#f87171',
-                  fontWeight: '700',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px'
-                }}
-              >
-                <Power size={14} />
-                {mitmLoading ? 'Đang xử lý...' : 'Tắt Proxy & Trả Mạng Gốc'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleToggleMitm(true)}
-                disabled={mitmLoading}
-                className="btn"
-                style={{
-                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                  border: 'none',
-                  color: '#ffffff',
-                  fontWeight: '800',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  boxShadow: '0 4px 14px rgba(16, 185, 129, 0.3)'
-                }}
-              >
-                <Zap size={15} />
-                {mitmLoading ? 'Đang cấu hình 1-Click...' : '⚡ Bấm 1-Click Kích Hoạt Ngay'}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Telemetry info row */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-          gap: '12px',
-          background: 'var(--bg-input)',
-          padding: '14px 18px',
-          borderRadius: '12px',
-          border: '1px solid var(--border)'
-        }}>
-          <div>
-            <div style={{ fontSize: '11px', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Trạng Thái Cổng 443</div>
-            <div style={{ fontSize: '13px', fontWeight: '700', color: mitmStatus?.isRunning ? '#34d399' : '#f87171', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <Radio size={13} className={mitmStatus?.isRunning ? 'animate-pulse' : ''} />
-              {mitmStatus?.isRunning ? 'Đang lắng nghe 127.0.0.1:443' : 'Đã dừng'}
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontSize: '11px', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>DNS Chuyển Hướng Hosts</div>
-            <div style={{ fontSize: '13px', fontWeight: '700', color: mitmStatus?.hostsConfigured ? '#38bdf8' : '#94a3b8', marginTop: '2px' }}>
-              {mitmStatus?.hostsConfigured ? '✅ cloudcode-pa -> 127.0.0.1' : 'Chưa định tuyến'}
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontSize: '11px', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Chứng Chỉ Root CA</div>
-            <div style={{ fontSize: '13px', fontWeight: '700', color: mitmStatus?.caInstalled ? '#a855f7' : '#f59e0b', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <ShieldCheck size={13} />
-              {mitmStatus?.caInstalled ? 'Brakthroonam Root CA (Trusted)' : 'Tự động tạo & cài khi bật'}
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontSize: '11px', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Pool Tài Khoản Xoay Tua</div>
-            <div style={{ fontSize: '13px', fontWeight: '700', color: '#fbbf24', marginTop: '2px' }}>
-              {mitmStatus?.totalActiveAccounts || 0} tài khoản Gemini sẵn sàng
-            </div>
-          </div>
-        </div>
-
-        {/* MITM Failover & Priority #1 Policies */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-          gap: '14px',
-          background: 'rgba(255, 255, 255, 0.02)',
-          padding: '16px 18px',
-          borderRadius: '12px',
-          border: '1px solid var(--border)'
-        }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <div style={{ fontSize: '12.5px', fontWeight: '700', color: 'var(--text-main)' }}>
-              Chính sách khi hết acc Ultra/Pro
-            </div>
-            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-              Xử lý khi acc Ultra cạn quota và chỉ còn acc Pro/Free (không có Neon/Carbon/Opus 5.5):
-            </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '2px' }}>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'smart_downgrade' })}
-                style={{
-                  fontSize: '12px',
-                  padding: '6px 12px',
-                  fontWeight: 700,
-                  background: (config?.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? 'rgba(245, 158, 11, 0.18)' : 'var(--bg-input)',
-                  color: (config?.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? '#fbbf24' : 'var(--text-muted)',
-                  border: (config?.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? '1px solid rgba(245, 158, 11, 0.5)' : '1px solid var(--border)'
-                }}
-              >
-                ⚠️ Smart Downgrade (Mặc định)
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'strict' })}
-                style={{
-                  fontSize: '12px',
-                  padding: '6px 12px',
-                  fontWeight: 700,
-                  background: config?.mitmFailoverPolicy === 'strict' ? 'rgba(168, 85, 247, 0.18)' : 'var(--bg-input)',
-                  color: config?.mitmFailoverPolicy === 'strict' ? '#d8b4fe' : 'var(--text-muted)',
-                  border: config?.mitmFailoverPolicy === 'strict' ? '1px solid rgba(168, 85, 247, 0.5)' : '1px solid var(--border)'
-                }}
-              >
-                🛡️ Strict Mode (Giữ nguyên Model)
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}>
-            <div>
-              <div style={{ fontSize: '12.5px', fontWeight: '700', color: 'var(--text-main)' }}>
-                Luôn ưu tiên định tuyến theo Priority #1 trên Router
-              </div>
-              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                Khi bật, mọi lệnh từ Antigravity IDE sẽ ưu tiên chạy qua tài khoản đang xếp #1 trong Router (kể cả khác tài khoản login trong IDE).
-              </div>
-            </div>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', cursor: 'pointer', marginTop: '4px' }}>
-              <input
-                type="checkbox"
-                checked={config?.mitmRespectRouterPriority !== false}
-                onChange={(e) => handleSaveMitmPolicy({ mitmRespectRouterPriority: e.target.checked })}
-                style={{ width: '16px', height: '16px', accentColor: '#10b981' }}
-              />
-              <span style={{ fontSize: '12.5px', fontWeight: 700, color: config?.mitmRespectRouterPriority !== false ? '#34d399' : 'var(--text-dim)' }}>
-                {config?.mitmRespectRouterPriority !== false ? '● Đang bật Priority #1 Override' : '○ Đang tắt (Chỉ xoay khi IDE lỗi 429)'}
-              </span>
-            </label>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}>
-            <div>
-              <div style={{ fontSize: '12.5px', fontWeight: '700', color: 'var(--text-main)' }}>
-                Combo Fallback cho Antigravity MITM
-              </div>
-              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                Khi Smart Downgrade kích hoạt, ưu tiên trượt qua chuỗi model Gemini trong Combo này trước khi dùng bảng mặc định.
-              </div>
-            </div>
-            <CustomSelect
-              size="sm"
-              className="mono-text"
-              ariaLabel="Combo Fallback cho Antigravity MITM"
-              value={config?.mitmFallbackCombo || ''}
-              onChange={(val) => handleSaveMitmPolicy({ mitmFallbackCombo: val })}
-              options={[
-                { value: '', label: 'Tự động (Smart Downgrade mặc định)' },
-                ...combos
-                  .filter((c) => c.is_active !== 0)
-                  .map((c) => ({ value: c.name, label: `${c.name} (${c.models?.length || 0} models)` }))
-              ]}
-            />
-          </div>
-        </div>
-      </div>
-        );
-      })()}
-
-      {/* 5. SYSTEM DIAGNOSTICS & PATHS */}
-      <div style={{
-        background: 'rgba(255, 255, 255, 0.02)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius-lg)',
-        padding: '18px 24px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '16px',
-        fontSize: '12.5px',
-        color: 'var(--text-dim)'
-      }}>
-        <div>
-          <span>Gateway URL: </span>
-          <code style={{ color: '#38bdf8', fontFamily: 'JetBrains Mono' }}>http://localhost:{config.port || 20129}/v1</code>
-        </div>
-        <div>
-          <span>Phiên bản: </span>
-          <strong style={{ color: '#cbd5e1' }}>Brakthroonam Router PRO v{status?.version || '1.0.0'}</strong>
-        </div>
-        <div>
-          <span>Thư mục Skills Toàn Cục: </span>
-          <code style={{ color: '#a855f7', fontFamily: 'JetBrains Mono' }}>~/.gemini/config/skills</code>
-        </div>
-      </div>
+      )}
     </div>
   );
 }
