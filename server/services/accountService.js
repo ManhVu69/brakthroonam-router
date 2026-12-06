@@ -157,8 +157,169 @@ function hasVerifiedProbedModel(acc, cleanModel) {
   }
 }
 
+function getProviderStrategyConfig(db, provider) {
+  const canonicalKey = provider === 'antigravity' ? 'gemini' : provider;
+  let cfg = {};
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
+    if (row && row.value) {
+      cfg = JSON.parse(row.value);
+    }
+  } catch (_) {}
+
+  const strategies = (cfg && typeof cfg.providerStrategies === 'object' && cfg.providerStrategies) || {};
+  const raw = strategies[canonicalKey] || (canonicalKey === 'gemini' ? strategies.antigravity : null) || {};
+
+  let fallbackStrategy = raw.fallbackStrategy || 'priority';
+  if (fallbackStrategy === 'fill-first') {
+    fallbackStrategy = 'priority';
+  }
+  if (!['priority', 'round-robin', 'least-quota'].includes(fallbackStrategy)) {
+    fallbackStrategy = 'priority';
+  }
+
+  let stickyLimit = 3;
+  if (raw.stickyLimit !== undefined && raw.stickyLimit !== null) {
+    const parsed = Math.round(Number(raw.stickyLimit));
+    if (Number.isFinite(parsed)) {
+      stickyLimit = Math.max(1, Math.min(20, parsed));
+    }
+  }
+
+  return { fallbackStrategy, stickyLimit };
+}
+
+function getAccountQuotaScore(acc) {
+  if (!acc || !acc.quotas) return 100;
+  try {
+    const parsed = typeof acc.quotas === 'string' ? JSON.parse(acc.quotas) : acc.quotas;
+    if (!Array.isArray(parsed) || parsed.length === 0) return 100;
+    const vals = [];
+    for (const q of parsed) {
+      if (q && q.remainingPercentage !== null && q.remainingPercentage !== undefined && q.remainingPercentage !== '') {
+        const num = Number(q.remainingPercentage);
+        if (Number.isFinite(num)) {
+          vals.push(num);
+        }
+      }
+    }
+    return vals.length > 0 ? Math.min(...vals) : 100;
+  } catch (_) {
+    return 100;
+  }
+}
+
+function compareByLru(a, b) {
+  if (!a.last_used_at && b.last_used_at) return -1;
+  if (a.last_used_at && !b.last_used_at) return 1;
+  const cmp = String(a.last_used_at || '').localeCompare(String(b.last_used_at || ''));
+  if (cmp !== 0) return cmp;
+  const prioDiff = (a.priority || 1) - (b.priority || 1);
+  if (prioDiff !== 0) return prioDiff;
+  return String(a.id || '').localeCompare(String(b.id || ''));
+}
+
+function sortBucketByStrategy(bucket, fallbackStrategy, stickyLimit) {
+  const list = [...bucket];
+  if (list.length <= 1) return list;
+
+  if (fallbackStrategy === 'least-quota') {
+    return list.sort((a, b) => {
+      const quotaDiff = getAccountQuotaScore(b) - getAccountQuotaScore(a);
+      if (quotaDiff !== 0) return quotaDiff;
+      const prioDiff = (a.priority || 1) - (b.priority || 1);
+      if (prioDiff !== 0) return prioDiff;
+      return compareByLru(a, b);
+    });
+  }
+
+  if (fallbackStrategy === 'round-robin') {
+    const stickyCandidates = list.filter((acc) => (acc.consecutive_uses || 0) > 0);
+    let mru = null;
+    if (stickyCandidates.length > 0) {
+      stickyCandidates.sort((a, b) => {
+        const tsCmp = String(b.last_used_at || '').localeCompare(String(a.last_used_at || ''));
+        if (tsCmp !== 0) return tsCmp;
+        return (a.priority || 1) - (b.priority || 1);
+      });
+      mru = stickyCandidates[0];
+    }
+
+    if (mru && (mru.consecutive_uses || 0) > 0 && (mru.consecutive_uses || 0) < stickyLimit) {
+      const rest = list.filter((acc) => acc.id !== mru.id).sort(compareByLru);
+      return [mru, ...rest];
+    }
+
+    if (mru && (mru.consecutive_uses || 0) >= stickyLimit) {
+      const rest = list.filter((acc) => acc.id !== mru.id).sort(compareByLru);
+      return [...rest, mru];
+    }
+
+    return list.sort(compareByLru);
+  }
+
+  // Default: 'priority'
+  return list.sort((a, b) => {
+    const prioDiff = (a.priority || 1) - (b.priority || 1);
+    if (prioDiff !== 0) return prioDiff;
+    return compareByLru(a, b);
+  });
+}
+
+const DB_COOLDOWN_RECOVERY_MS = 15 * 60 * 1000;
+
+function parseSqliteUtcMs(val) {
+  if (!val) return 0;
+  const s = String(val).trim();
+  const iso = s.includes('T') ? (s.endsWith('Z') ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function formatSqliteUtcMs(ms) {
+  return new Date(ms).toISOString().slice(0, 23).replace('T', ' ');
+}
+
+function recoverStaleDemotedAccountsForProvider(db = getDb(), provider = null) {
+  const isGeminiGroup = !provider || provider === 'gemini' || provider === 'antigravity';
+  if (isGeminiGroup) {
+    try {
+      const { recoverStaleDemotedAccountsInDb } = require('./antigravityMitmService');
+      if (typeof recoverStaleDemotedAccountsInDb === 'function') {
+        recoverStaleDemotedAccountsInDb(db);
+      }
+    } catch (_) {}
+  }
+
+  if (!provider || (provider !== 'gemini' && provider !== 'antigravity')) {
+    try {
+      const demoted = provider
+        ? db.prepare("SELECT id, provider, email, priority, last_error_at FROM provider_accounts WHERE provider = ? AND priority >= 90").all(provider)
+        : db.prepare("SELECT id, provider, email, priority, last_error_at FROM provider_accounts WHERE provider NOT IN ('gemini', 'antigravity') AND priority >= 90").all();
+      const nowMs = Date.now();
+      const restoreStmt = db.prepare(`
+        UPDATE provider_accounts
+        SET priority = 2,
+            last_error = CASE WHEN last_error LIKE '429%' OR last_error LIKE 'Quota exhausted%' OR last_error LIKE '403%' THEN NULL ELSE last_error END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `);
+      for (const row of demoted) {
+        if (!row.last_error_at) {
+          restoreStmt.run(row.id);
+          continue;
+        }
+        const errMs = parseSqliteUtcMs(row.last_error_at);
+        if (!errMs || (nowMs - errMs) >= DB_COOLDOWN_RECOVERY_MS) {
+          restoreStmt.run(row.id);
+        }
+      }
+    } catch (_) {}
+  }
+}
+
 /**
- * Get all healthy active accounts for a given provider, ordered by verified model support, priority, and LRU
+ * Get all healthy active accounts for a given provider, ordered by verified model support and configured routing strategy
  */
 function getActiveAccountsForProvider(provider, model = null) {
   const db = getDb();
@@ -168,14 +329,11 @@ function getActiveAccountsForProvider(provider, model = null) {
     : `('${provider}')`;
 
   let isAccountExhausted = () => false;
-  let recoverStaleDemotedAccountsInDb = null;
   try {
-    ({ isAccountExhausted, recoverStaleDemotedAccountsInDb } = require('./antigravityMitmService'));
+    ({ isAccountExhausted } = require('./antigravityMitmService'));
   } catch (_) {}
 
-  if (isGeminiGroup && typeof recoverStaleDemotedAccountsInDb === 'function') {
-    recoverStaleDemotedAccountsInDb(db);
-  }
+  recoverStaleDemotedAccountsForProvider(db, provider);
 
   const accounts = db.prepare(`
     SELECT * FROM provider_accounts 
@@ -185,27 +343,33 @@ function getActiveAccountsForProvider(provider, model = null) {
 
   const healthy = accounts.filter((acc) => {
     if ((acc.priority || 1) >= 90) return false;
-    if (acc.email && isAccountExhausted(acc.email)) return false;
+    if (isGeminiGroup && acc.email && isAccountExhausted(acc.email)) return false;
     return true;
   });
 
   if (healthy.length === 0) return [];
-  if (!model) return healthy;
+
+  const { fallbackStrategy, stickyLimit } = getProviderStrategyConfig(db, provider);
+  if (!model) {
+    return sortBucketByStrategy(healthy, fallbackStrategy, stickyLimit);
+  }
 
   const cleanModel = model.replace(/^(cx|oc|gm|antigravity)\//, '').toLowerCase();
+  const verifiedBucket = [];
+  const otherBucket = [];
 
-  return healthy.sort((a, b) => {
-    const aVerified = hasVerifiedProbedModel(a, cleanModel);
-    const bVerified = hasVerifiedProbedModel(b, cleanModel);
-    if (aVerified !== bVerified) return aVerified ? -1 : 1;
+  for (const acc of healthy) {
+    if (hasVerifiedProbedModel(acc, cleanModel)) {
+      verifiedBucket.push(acc);
+    } else {
+      otherBucket.push(acc);
+    }
+  }
 
-    const prioDiff = (a.priority || 1) - (b.priority || 1);
-    if (prioDiff !== 0) return prioDiff;
-
-    if (!a.last_used_at && b.last_used_at) return -1;
-    if (a.last_used_at && !b.last_used_at) return 1;
-    return String(a.last_used_at || '').localeCompare(String(b.last_used_at || ''));
-  });
+  return [
+    ...sortBucketByStrategy(verifiedBucket, fallbackStrategy, stickyLimit),
+    ...sortBucketByStrategy(otherBucket, fallbackStrategy, stickyLimit)
+  ];
 }
 
 /**
@@ -213,11 +377,43 @@ function getActiveAccountsForProvider(provider, model = null) {
  */
 function recordAccountSuccess(id) {
   const db = getDb();
-  db.prepare(`
-    UPDATE provider_accounts 
-    SET last_used_at = CURRENT_TIMESTAMP, consecutive_uses = consecutive_uses + 1
-    WHERE id = ?
-  `).run(id);
+  const target = db.prepare('SELECT id, provider FROM provider_accounts WHERE id = ?').get(id);
+  if (!target) return;
+
+  const isGeminiGroup = target.provider === 'gemini' || target.provider === 'antigravity';
+  const providerFilter = isGeminiGroup
+    ? "('gemini', 'antigravity')"
+    : `('${target.provider}')`;
+
+  const groupRows = db.prepare(`
+    SELECT id, last_used_at FROM provider_accounts
+    WHERE provider IN ${providerFilter}
+  `).all();
+
+  let maxMs = 0;
+  for (const row of groupRows) {
+    const ms = parseSqliteUtcMs(row.last_used_at);
+    if (ms > maxMs) maxMs = ms;
+  }
+
+  const nextMs = Math.max(Date.now(), maxMs + 1);
+  const nextTs = formatSqliteUtcMs(nextMs);
+
+  const tx = db.transaction(() => {
+    db.prepare(`
+      UPDATE provider_accounts
+      SET consecutive_uses = 0
+      WHERE provider IN ${providerFilter} AND id != ?
+    `).run(id);
+
+    db.prepare(`
+      UPDATE provider_accounts
+      SET last_used_at = ?, consecutive_uses = COALESCE(consecutive_uses, 0) + 1
+      WHERE id = ?
+    `).run(nextTs, id);
+  });
+
+  tx();
 }
 
 function recordAccountError(id, errorMessage) {
@@ -238,6 +434,9 @@ module.exports = {
   testAndSaveAccountStatus,
   deleteAccount,
   getActiveAccountsForProvider,
+  recoverStaleDemotedAccountsForProvider,
   recordAccountSuccess,
-  recordAccountError
+  recordAccountError,
+  getProviderStrategyConfig,
+  getAccountQuotaScore
 };

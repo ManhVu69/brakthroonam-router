@@ -77,14 +77,57 @@ function createApp() {
   return app;
 }
 
-function startServer(port = 20129, host = '0.0.0.0') {
+let runtimeNetwork = { port: null, host: null };
+
+function resolveServerConfig({ cliPort = null, cliHost = null } = {}) {
+  let savedPort = null;
+  let savedHost = null;
+  try {
+    const db = getDb();
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
+    if (row && row.value) {
+      const cfg = JSON.parse(row.value);
+      const parsedPort = Number(cfg.port);
+      if (Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535) {
+        savedPort = parsedPort;
+      }
+      if (cfg.host === '0.0.0.0' || cfg.host === '127.0.0.1') {
+        savedHost = cfg.host;
+      }
+    }
+  } catch (_) {}
+
+  const parsedCliPort = (cliPort !== null && cliPort !== undefined) ? Number(cliPort) : null;
+  const effectivePort = (parsedCliPort !== null && Number.isInteger(parsedCliPort) && parsedCliPort >= 0 && parsedCliPort <= 65535)
+    ? parsedCliPort
+    : (savedPort ?? 20129);
+  const effectiveHost = (cliHost === '0.0.0.0' || cliHost === '127.0.0.1' || (typeof cliHost === 'string' && cliHost.trim()))
+    ? cliHost.trim()
+    : (savedHost ?? '0.0.0.0');
+
+  return { port: effectivePort, host: effectiveHost };
+}
+
+function getRuntimeNetwork() {
+  return { ...runtimeNetwork };
+}
+
+function startServer(port, host) {
+  const resolved = resolveServerConfig({
+    cliPort: port !== undefined ? port : null,
+    cliHost: host !== undefined ? host : null
+  });
+  const effectivePort = port !== undefined ? port : resolved.port;
+  const effectiveHost = host !== undefined ? host : resolved.host;
   const app = createApp();
   return new Promise((resolve, reject) => {
-    const listenArgs = host === '0.0.0.0' ? [port] : [port, host];
+    const listenArgs = effectiveHost === '0.0.0.0' ? [effectivePort] : [effectivePort, effectiveHost];
     const server = app.listen(...listenArgs, () => {
-      console.log(`\n🚀 Brakthroonam Router is running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
-      console.log(`📡 OpenAI-Compatible API: http://localhost:${port}/v1`);
-      console.log(`🌐 Dashboard: http://localhost:${port}\n`);
+      const actualPort = server.address()?.port || effectivePort;
+      runtimeNetwork = { port: actualPort, host: effectiveHost };
+      console.log(`\n🚀 Brakthroonam Router is running at http://${effectiveHost === '0.0.0.0' ? 'localhost' : effectiveHost}:${actualPort}`);
+      console.log(`📡 OpenAI-Compatible API: http://localhost:${actualPort}/v1`);
+      console.log(`🌐 Dashboard: http://localhost:${actualPort}\n`);
 
       // Khoi dong MITM Proxy cong 443 neu da duoc nguoi dung cau hinh hosts truoc do
       try {
@@ -105,5 +148,7 @@ function startServer(port = 20129, host = '0.0.0.0') {
 
 module.exports = {
   createApp,
-  startServer
+  startServer,
+  resolveServerConfig,
+  getRuntimeNetwork
 };

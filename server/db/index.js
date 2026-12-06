@@ -189,25 +189,25 @@ function initTables(db) {
         id: 'combo_plan',
         name: 'combo-plan',
         strategy: 'fallback',
-        models: JSON.stringify(['claude-3-7-sonnet', 'gemini-3.8-flash-high', 'o3-mini', 'gemini-2.5-pro'])
+        models: JSON.stringify(['claude-opus-5-5-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high', 'gemini-3-flash'])
       },
       {
         id: 'combo_code',
         name: 'combo-code',
         strategy: 'fallback',
-        models: JSON.stringify(['gemini-3.8-flash-high', 'gpt-4o', 'claude-3-5-sonnet-latest', 'gemini-2.5-flash'])
+        models: JSON.stringify(['gemini-4-hydrogen-high', 'claude-sonnet-5-5-high', 'gemini-4-hydrogen-medium', 'gemini-3-flash'])
       },
       {
         id: 'combo_test',
         name: 'combo-test',
         strategy: 'fallback',
-        models: JSON.stringify(['gemini-2.5-flash', 'gpt-4o-mini', 'claude-3-5-haiku-latest'])
+        models: JSON.stringify(['gemini-3-flash', 'gemini-2.5-flash', 'gemini-4-hydrogen-low', 'gemini-3.5-flash-lite'])
       },
       {
         id: 'combo_review',
         name: 'combo-review',
         strategy: 'fallback',
-        models: JSON.stringify(['claude-3-7-sonnet', 'o1', 'gemini-3.8-flash-high', 'gemini-2.5-pro'])
+        models: JSON.stringify(['claude-opus-5-5-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'gemini-3-flash'])
       }
     ];
 
@@ -216,6 +216,65 @@ function initTables(db) {
       insertCombo.run(c);
     }
   }
+
+  // Migrate retired Claude 4.6, Gemini 3.8 Flash, & Gemini 4 Argon model IDs in existing combos -> live equivalents
+  try {
+    const LEGACY_MODEL_MAP = {
+      'claude-opus-4.6': 'claude-opus-5-5-high',
+      'claude-opus-4-6-thinking': 'claude-opus-5-5-high',
+      'claude-sonnet-4.6': 'claude-sonnet-5-5-high',
+      'claude-sonnet-4-6': 'claude-sonnet-5-5-high',
+      'gemini-4-argon': 'gemini-4-neon-high',
+      'gemini-3.8-flash-high': 'gemini-4-hydrogen-high',
+      'gemini-3.8-flash-medium': 'gemini-4-hydrogen-medium',
+      'gemini-3.8-flash': 'gemini-3-flash',
+      'gemini-3.8-flash-low': 'gemini-4-hydrogen-low'
+    };
+    const comboRows = db.prepare("SELECT id, models FROM combos").all();
+    const updateComboModelsStmt = db.prepare("UPDATE combos SET models = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?");
+    for (const row of comboRows) {
+      let models = [];
+      try {
+        models = JSON.parse(row.models || '[]');
+      } catch {
+        models = [];
+      }
+      if (!Array.isArray(models) || models.length === 0) continue;
+      let changed = false;
+      const seen = new Set();
+      const migrated = [];
+      for (const rawId of models) {
+        const key = String(rawId || '').trim();
+        if (!key) continue;
+        const mapped = LEGACY_MODEL_MAP[key] || key;
+        if (mapped !== key) changed = true;
+        if (seen.has(mapped)) {
+          changed = true;
+          continue;
+        }
+        seen.add(mapped);
+        migrated.push(mapped);
+      }
+      if (changed && migrated.length > 0) {
+        updateComboModelsStmt.run(JSON.stringify(migrated), row.id);
+      }
+    }
+  } catch {}
+
+  // Clean up stale disabled or retired Claude 4.6 / Gemini 3.8 Flash / Gemini 4 Argon rows from discovered_models
+  try {
+    db.exec(`
+      UPDATE discovered_models
+      SET is_verified = 0
+      WHERE lower(id) LIKE '%-disabled'
+         OR lower(id) LIKE 'claude-opus-4.6%'
+         OR lower(id) LIKE 'claude-opus-4-6%'
+         OR lower(id) LIKE 'claude-sonnet-4.6%'
+         OR lower(id) LIKE 'claude-sonnet-4-6%'
+         OR lower(id) LIKE 'gemini-3.8-flash%'
+         OR lower(id) = 'gemini-4-argon'
+    `);
+  } catch {}
 
   // Initialize default Master API key if none exists
   const existingKey = db.prepare("SELECT COUNT(*) as count FROM api_keys").get();
@@ -241,9 +300,9 @@ function initTables(db) {
         mitmRespectRouterPriority: true,
         mitmFallbackCombo: '',
         providerStrategies: {
-          gemini: { fallbackStrategy: 'round-robin', stickyLimit: 3 },
-          codex: { fallbackStrategy: 'round-robin', stickyLimit: 3 },
-          antigravity: { fallbackStrategy: 'round-robin', stickyLimit: 3 }
+          gemini: { fallbackStrategy: 'priority', stickyLimit: 3 },
+          codex: { fallbackStrategy: 'priority', stickyLimit: 3 },
+          claude: { fallbackStrategy: 'priority', stickyLimit: 3 }
         }
       })
     );
@@ -262,6 +321,30 @@ function initTables(db) {
       if (cfg.mitmFallbackCombo === undefined) {
         cfg.mitmFallbackCombo = '';
         changed = true;
+      }
+      if (!cfg.providerStrategies || typeof cfg.providerStrategies !== 'object') {
+        cfg.providerStrategies = {};
+        changed = true;
+      }
+      if (!cfg.providerStrategies.gemini && cfg.providerStrategies.antigravity) {
+        cfg.providerStrategies.gemini = { ...cfg.providerStrategies.antigravity };
+        changed = true;
+      }
+      for (const prov of ['gemini', 'codex', 'claude']) {
+        const existingProv = cfg.providerStrategies[prov];
+        if (!existingProv || typeof existingProv !== 'object') {
+          cfg.providerStrategies[prov] = { fallbackStrategy: 'priority', stickyLimit: 3 };
+          changed = true;
+        } else {
+          if (existingProv.fallbackStrategy === 'fill-first' || !existingProv.fallbackStrategy) {
+            existingProv.fallbackStrategy = 'priority';
+            changed = true;
+          }
+          if (existingProv.stickyLimit === undefined) {
+            existingProv.stickyLimit = 3;
+            changed = true;
+          }
+        }
       }
       if (changed) {
         db.prepare("UPDATE settings SET value = ? WHERE key = 'app_config'").run(JSON.stringify(cfg));

@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 
 const { exec, execSync } = require('child_process');
-const { startServer } = require('../server');
+const { startServer, resolveServerConfig } = require('../server');
 
 const args = process.argv.slice(2);
 
-let port = 20129;
-let host = '0.0.0.0';
+let cliPort = null;
+let cliHost = null;
 let noBrowser = false;
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--port' || args[i] === '-p') {
-    port = parseInt(args[i + 1], 10) || 20129;
+    const parsed = parseInt(args[i + 1], 10);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+      cliPort = parsed;
+    }
     i++;
   } else if (args[i] === '--host' || args[i] === '-H') {
-    host = args[i + 1] || '0.0.0.0';
+    if (args[i + 1]) {
+      cliHost = args[i + 1];
+    }
     i++;
   } else if (args[i] === '--no-browser' || args[i] === '-n') {
     noBrowser = true;
@@ -62,6 +67,7 @@ function openBrowser(url) {
 }
 
 async function main() {
+  const { port, host } = resolveServerConfig({ cliPort, cliHost });
   try {
     const server = await startServer(port, host);
     const dashboardUrl = `http://localhost:${port}`;
