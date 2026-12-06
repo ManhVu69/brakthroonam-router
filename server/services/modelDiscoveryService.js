@@ -32,11 +32,15 @@ const HEURISTIC_CANDIDATES = {
     'gemini-2.5-flash'
   ],
   codex: [
+    'gpt-6.2-sol',
+    'gpt-6.2-astra',
+    'gpt-6.1-terra',
+    'gpt-6.1-sol',
+    'gpt-6-astra',
+    'gpt-6-sol',
+    'gpt-6-luna',
+    'gpt-5.6-luna',
     'gpt-5.6-sol',
-    'gpt-5.5',
-    'gpt-5',
-    'gpt-5-mini',
-    'gpt-4.5-preview',
     'gpt-4.1',
     'gpt-4.1-mini',
     'gpt-4o',
@@ -47,10 +51,7 @@ const HEURISTIC_CANDIDATES = {
     'o3-mini',
     'o1-pro',
     'o1',
-    'codex-mini-latest',
-    'astra',
-    'sol',
-    'terra'
+    'codex-mini-latest'
   ],
   claude: [
     'claude-sonnet-4-6',
@@ -124,7 +125,8 @@ function isValidCandidateModelId(modelId) {
   if (trimmed.length < 2 || trimmed.length > 100) return false;
   const lower = trimmed.toLowerCase();
   if (lower.startsWith('combo-') || lower.startsWith('model_placeholder')) return false;
-  if (lower === 'auto' || lower === 'default') return false;
+  if (lower === 'auto' || lower === 'default' || lower === 'research') return false;
+  if (/-wm$/i.test(lower) || /^chatgpt_alpha_model_/i.test(lower)) return false;
   if (/\.(json|js|ts|jsx|tsx|md|txt|db|sqlite|png|jpg|svg|html|css|log)$/i.test(lower)) return false;
   // Must not contain spaces or invalid URL chars
   if (/[\s{}<>]/.test(trimmed)) return false;

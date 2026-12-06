@@ -228,7 +228,12 @@ function initTables(db) {
       'gemini-3.8-flash-high': 'gemini-4-hydrogen-high',
       'gemini-3.8-flash-medium': 'gemini-4-hydrogen-medium',
       'gemini-3.8-flash': 'gemini-3-flash',
-      'gemini-3.8-flash-low': 'gemini-4-hydrogen-low'
+      'gemini-3.8-flash-low': 'gemini-4-hydrogen-low',
+      'gpt-6.2-sol-wm': 'gpt-6.2-sol',
+      'gpt-6.2-astra-wm': 'gpt-6.2-astra',
+      'gpt-6-sol-wm': 'gpt-6-sol',
+      'gpt-5.6-sol-wm': 'gpt-6.2-sol',
+      'gpt-6-2': 'gpt-6.2-sol'
     };
     const comboRows = db.prepare("SELECT id, models FROM combos").all();
     const updateComboModelsStmt = db.prepare("UPDATE combos SET models = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?");
@@ -261,7 +266,7 @@ function initTables(db) {
     }
   } catch {}
 
-  // Clean up stale disabled or retired Claude 4.6 / Gemini 3.8 Flash / Gemini 4 Argon rows from discovered_models
+  // Clean up stale disabled or retired Claude 4.6 / Gemini 3.8 Flash / Gemini 4 Argon / ChatGPT Web rows from discovered_models
   try {
     db.exec(`
       UPDATE discovered_models
@@ -273,7 +278,48 @@ function initTables(db) {
          OR lower(id) LIKE 'claude-sonnet-4-6%'
          OR lower(id) LIKE 'gemini-3.8-flash%'
          OR lower(id) = 'gemini-4-argon'
+         OR lower(id) LIKE '%-wm'
+         OR lower(id) LIKE 'chatgpt_alpha_model_%'
+         OR lower(id) = 'research'
+         OR lower(id) LIKE 'gpt-5-6%'
+         OR lower(id) IN (
+           'gpt-6', 'gpt-6-instant', 'gpt-6-thinking', 'gpt-6-mini', 'gpt-6-t-mini',
+           'gpt-6-2', 'gpt-6-2-instant', 'gpt-6-2-thinking'
+         )
     `);
+  } catch {}
+
+  // Clear legacy fake 'in 14d' Codex placeholder quotas & backfill missing Codex account tiers from JWT
+  try {
+    db.exec(`
+      UPDATE provider_accounts
+      SET quotas = NULL
+      WHERE provider = 'codex' AND quotas LIKE '%in 14d%'
+    `);
+
+    const missingCodexTiers = db.prepare(`
+      SELECT id, auth_type, credentials
+      FROM provider_accounts
+      WHERE provider = 'codex' AND (account_tier IS NULL OR account_tier = '')
+    `).all();
+    if (missingCodexTiers.length > 0) {
+      const { extractCodexAccountMeta } = require('../services/openAiAuthService');
+      const updateTierStmt = db.prepare(`
+        UPDATE provider_accounts
+        SET account_tier = ?, account_tier_label = ?
+        WHERE id = ?
+      `);
+      for (const row of missingCodexTiers) {
+        if (row.auth_type === 'oauth') {
+          const meta = extractCodexAccountMeta(row.credentials);
+          if (meta.tier) {
+            updateTierStmt.run(meta.tier, meta.tierLabel, row.id);
+          }
+        } else {
+          updateTierStmt.run('api', 'OpenAI API Key', row.id);
+        }
+      }
+    }
   } catch {}
 
   // Initialize default Master API key if none exists

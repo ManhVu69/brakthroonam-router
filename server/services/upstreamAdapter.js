@@ -2,6 +2,7 @@ const https = require('https');
 const http = require('http');
 const dns = require('dns').promises;
 const googleAuthService = require('./googleAuthService');
+const openAiAuthService = require('./openAiAuthService');
 const { getDb } = require('../db');
 
 const CLAUDE_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
@@ -198,27 +199,7 @@ function openAiToGemini(body) {
  * Refresh OpenAI / Codex OAuth Access Token
  */
 async function refreshOpenAIAccessToken(refreshToken) {
-  if (!refreshToken) return null;
-  try {
-    const res = await fetch('https://auth.openai.com/oauth/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: 'app_EMoamEEZ73f0CkXaXp7hrann',
-        refresh_token: refreshToken,
-        grant_type: 'refresh_token'
-      })
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return {
-      accessToken: data.access_token,
-      expiresAt: Date.now() + (data.expires_in * 1000)
-    };
-  } catch (err) {
-    console.error('[TokenRefresh] Failed to refresh OpenAI token:', err.message);
-    return null;
-  }
+  return openAiAuthService.refreshOpenAIAccessToken(refreshToken);
 }
 
 /**
@@ -274,6 +255,10 @@ async function resolveAccountToken(account) {
           const renewed = await refreshOpenAIAccessToken(creds.refreshToken);
           if (renewed) {
             creds.accessToken = renewed.accessToken;
+            creds.refreshToken = renewed.refreshToken || creds.refreshToken;
+            if (renewed.idToken) {
+              creds.idToken = renewed.idToken;
+            }
             creds.expiresAt = renewed.expiresAt;
             const db = getDb();
             db.prepare("UPDATE provider_accounts SET credentials = ? WHERE id = ?").run(JSON.stringify(creds), account.id);

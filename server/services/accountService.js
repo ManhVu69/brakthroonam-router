@@ -2,6 +2,49 @@ const { getDb } = require('../db');
 const { verifyAccountConnection } = require('./connectionVerifier');
 const googleAuthService = require('./googleAuthService');
 
+function backfillCodexTiers(db, rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return rows;
+  let extractCodexAccountMeta = null;
+  let updateStmt = null;
+  let credsStmt = null;
+
+  for (const row of rows) {
+    if (!row || row.provider !== 'codex' || row.account_tier) continue;
+    if (!updateStmt) {
+      updateStmt = db.prepare(`
+        UPDATE provider_accounts
+        SET account_tier = ?, account_tier_label = ?
+        WHERE id = ?
+      `);
+    }
+    if (row.auth_type === 'oauth') {
+      if (!extractCodexAccountMeta) {
+        ({ extractCodexAccountMeta } = require('./openAiAuthService'));
+      }
+      let rawCreds = row.credentials;
+      if (!rawCreds) {
+        if (!credsStmt) {
+          credsStmt = db.prepare('SELECT credentials FROM provider_accounts WHERE id = ?');
+        }
+        try {
+          rawCreds = credsStmt.get(row.id)?.credentials;
+        } catch (_) {}
+      }
+      const meta = extractCodexAccountMeta(rawCreds);
+      if (meta.tier) {
+        try { updateStmt.run(meta.tier, meta.tierLabel, row.id); } catch (_) {}
+        row.account_tier = meta.tier;
+        row.account_tier_label = meta.tierLabel;
+      }
+    } else {
+      try { updateStmt.run('api', 'OpenAI API Key', row.id); } catch (_) {}
+      row.account_tier = 'api';
+      row.account_tier_label = 'OpenAI API Key';
+    }
+  }
+  return rows;
+}
+
 function listAccountsByProvider(provider) {
   const db = getDb();
   // Support 'gemini' and 'antigravity' interoperability
@@ -9,7 +52,7 @@ function listAccountsByProvider(provider) {
     ? "('gemini', 'antigravity')" 
     : `('${provider}')`;
 
-  return db.prepare(`
+  const rows = db.prepare(`
     SELECT id, provider, name, email, auth_type, priority, is_active, role,
            account_tier, account_tier_label,
            consecutive_uses, test_status, test_message, models_count, quotas, probed_models,
@@ -22,11 +65,16 @@ function listAccountsByProvider(provider) {
     WHERE provider IN ${providerFilter}
     ORDER BY priority ASC, created_at ASC
   `).all();
+
+  if (provider === 'codex') {
+    backfillCodexTiers(db, rows);
+  }
+  return rows;
 }
 
 function getAllActiveAccounts() {
   const db = getDb();
-  return db.prepare(`
+  const rows = db.prepare(`
     SELECT id, provider, name, email, auth_type, priority, is_active, role,
            account_tier, account_tier_label,
            consecutive_uses, test_status, test_message, models_count, quotas, probed_models,
@@ -35,6 +83,8 @@ function getAllActiveAccounts() {
     WHERE is_active = 1
     ORDER BY provider ASC, priority ASC
   `).all();
+
+  return backfillCodexTiers(db, rows);
 }
 
 function getAccountById(id) {
@@ -112,6 +162,10 @@ async function testAndSaveAccountStatus(id) {
     updates.push("quotas = ?");
     params.push(testResult.quotas);
   }
+  if (testResult.probedModels !== undefined) {
+    updates.push("probed_models = ?");
+    params.push(testResult.probedModels);
+  }
   if (testResult.accountTier) {
     updates.push("account_tier = ?");
     params.push(testResult.accountTier);
@@ -123,6 +177,12 @@ async function testAndSaveAccountStatus(id) {
   if (testResult.updatedCredentials) {
     updates.push("credentials = ?");
     params.push(testResult.updatedCredentials);
+  }
+  if (testResult.status === 'verified') {
+    updates.push("last_error = NULL");
+  } else if (testResult.status === 'failed' && testResult.message) {
+    updates.push("last_error = ?");
+    params.push(testResult.message);
   }
 
   params.push(id);

@@ -44,22 +44,23 @@ const PROVIDERS = {
     id: 'codex',
     name: 'OpenAI Codex',
     badge: 'GPT & Reasoning',
-    description: 'GPT-6.2 Sol, GPT-6.2 Astra, GPT-4o, o1, o3-mini via OpenAI API hoặc Codex Session',
+    description: 'GPT-6.2 Sol, GPT-6.2 Astra, GPT-6.1 Terra, GPT-6.1 Sol, GPT-4o, o3 via ChatGPT Codex hoặc OpenAI API',
     defaultBaseUrl: 'https://api.openai.com/v1',
     authTypes: ['api_key', 'oauth'],
     models: [
-      { id: 'gpt-6.2-sol-wm', name: 'GPT-6.2 Sol (Deep Thinking & Speed)', tier: 1, ctx: '262K' },
-      { id: 'gpt-6.2-astra-wm', name: 'GPT-6.2 Astra (Heavy Research & Reasoning)', tier: 1, ctx: '262K' },
-      { id: 'gpt-6-2', name: 'GPT-6.2 (Next-Gen Multimodal)', tier: 1, ctx: '262K' },
-      { id: 'gpt-6-sol-wm', name: 'GPT-6 Sol (High-speed Reasoning)', tier: 1, ctx: '262K' },
-      { id: 'gpt-5.6-sol-wm', name: 'GPT-5.6 Sol (Balanced Coding)', tier: 2, ctx: '262K' },
-      { id: 'o1', name: 'o1 (Deep STEM & coding reasoning)', tier: 1, ctx: '200K' },
-      { id: 'o3-mini', name: 'o3-mini (High-speed reasoning)', tier: 1, ctx: '200K' },
-      { id: 'gpt-4o', name: 'GPT-4o (High intelligence multimodal)', tier: 1, ctx: '128K' },
-      { id: 'gpt-4.5-preview', name: 'GPT-4.5 Preview (Large capacity)', tier: 1, ctx: '128K' },
-      { id: 'gpt-4o-mini', name: 'GPT-4o Mini (Fast & economical)', tier: 2, ctx: '128K' },
-      { id: 'o1-mini', name: 'o1 Mini (Fast STEM reasoning)', tier: 2, ctx: '128K' },
-      { id: 'gpt-4-turbo', name: 'GPT-4 Turbo', tier: 3, ctx: '128K' }
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol (Fast Coding Flagship)', tier: 1, ctx: '500K' },
+      { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra (Complex Coding & Research)', tier: 1, ctx: '272K' },
+      { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra (Visual & Computer Use)', tier: 1, ctx: '500K' },
+      { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol (Coding & Everyday Work)', tier: 1, ctx: '500K' },
+      { id: 'gpt-6-astra', name: 'GPT-6 Astra (Complex Reasoning)', tier: 1, ctx: '272K' },
+      { id: 'gpt-6-sol', name: 'GPT-6 Sol (Coding Legacy)', tier: 2, ctx: '272K' },
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna (Fast & Affordable)', tier: 3, ctx: '272K' },
+      { id: 'gpt-5.6-luna', name: 'GPT-5.6 Luna (Fast Legacy)', tier: 3, ctx: '272K' },
+      { id: 'o3', name: 'o3 (Deep STEM & coding reasoning)', tier: 1, ctx: '200K' },
+      { id: 'o4-mini', name: 'o4-mini (High-speed reasoning)', tier: 2, ctx: '200K' },
+      { id: 'gpt-4.1', name: 'GPT-4.1 (Coding & instruction following)', tier: 2, ctx: '1.0M' },
+      { id: 'gpt-4o', name: 'GPT-4o (High intelligence multimodal)', tier: 2, ctx: '128K' },
+      { id: 'gpt-4o-mini', name: 'GPT-4o Mini (Fast & economical)', tier: 3, ctx: '128K' }
     ]
   },
   claude: {
@@ -92,11 +93,12 @@ const { getDb } = require('../db');
 
 function inferModelTier(modelId) {
   const m = String(modelId || '').toLowerCase();
+  if (m.includes('luna')) return 3;
   // Tier 1: Flagships, deep thinking, heavy reasoning, ultra/pro/opus/sonnet/xhigh/high
   if (m.includes('thinking') || m.includes('xhigh') || m.includes('high') || m.includes('opus') || m.includes('sonnet') ||
       m.includes('o1') || m.includes('o3') || m.includes('o4') || m.includes('pro') || m.includes('argon') ||
       m.includes('hydrogen') || m.includes('carbon') || m.includes('neon') ||
-      m.includes('sol') || m.includes('astra')) {
+      m.includes('sol') || m.includes('astra') || m.includes('terra')) {
     if (m.includes('hydrogen-low')) return 3;
     if (m.includes('hydrogen-medium')) return 2;
     return 1;
@@ -116,11 +118,36 @@ function inferModelContext(modelId) {
       m.includes('argon') || m.includes('hydrogen') || m.includes('carbon') || m.includes('neon')) {
     return '2.0M';
   }
-  if (m.includes('gemini')) return '1.0M';
-  if (m.includes('sol') || m.includes('astra') || m.includes('gpt-6') || m.includes('gpt-5')) return '262K';
-  if (m.includes('claude') || m.includes('o1') || m.includes('o3')) return '200K';
+  if (m.includes('gemini') || m.includes('gpt-4.1')) return '1.0M';
+  if (m.includes('gpt-6.2-sol') || m.includes('gpt-6.1-sol') || m.includes('gpt-6.1-terra')) return '500K';
+  if (m.includes('sol') || m.includes('astra') || m.includes('terra') || m.includes('luna') || m.includes('gpt-6') || m.includes('gpt-5')) return '272K';
+  if (m.includes('claude') || m.includes('o1') || m.includes('o3') || m.includes('o4')) return '200K';
   if (m.includes('gpt-4')) return '128K';
   return '128K';
+}
+
+function isStaleWebCodexSlug(id) {
+  const lower = String(id || '').trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    /-wm$/i.test(lower) ||
+    /^chatgpt_alpha_model_/i.test(lower) ||
+    lower === 'research' ||
+    /^gpt-5-6(?:-|$)/i.test(lower) ||
+    /^gpt-6(?:-2)?(?:-(?:instant|thinking|mini|t-mini))?$/i.test(lower)
+  );
+}
+
+function formatContextBadge(rawCtx, fallbackId) {
+  const n = Number(rawCtx);
+  if (Number.isFinite(n) && n > 0) {
+    if (n >= 1000000) {
+      const m = n / 1000000;
+      return `${Number.isInteger(m) ? `${m}.0` : m.toFixed(1)}M`;
+    }
+    return `${Math.round(n / 1000)}K`;
+  }
+  return inferModelContext(fallbackId);
 }
 
 function formatModelDisplayName(modelId) {
@@ -168,7 +195,7 @@ function getAllCatalogModels() {
       for (const item of probedList) {
         if (item.statusCode !== 200 || item.entitlement === 'disabled' || item.isInternal === true) continue;
         const modelId = item.modelId || item.id;
-        if (!modelId) continue;
+        if (!modelId || isStaleWebCodexSlug(modelId)) continue;
 
         const accTag = acc.email || acc.name;
 
@@ -188,8 +215,8 @@ function getAllCatalogModels() {
           modelsMap.set(modelId, {
             id: modelId,
             name: item.displayName || item.name || formatModelDisplayName(modelId),
-            tier: inferModelTier(modelId),
-            ctx: inferModelContext(modelId),
+            tier: item.tier || inferModelTier(modelId),
+            ctx: formatContextBadge(item.maxTokens, modelId),
             provider: provId,
             providerName: provName,
             isDiscovered: true,
@@ -215,7 +242,8 @@ function getAllCatalogModels() {
         /-disabled$/i.test(row.id) ||
         /^claude-(opus|sonnet)-4[.-]6/i.test(row.id) ||
         /^gemini-3\.8-flash/i.test(row.id) ||
-        /^gemini-4-argon$/i.test(row.id)
+        /^gemini-4-argon$/i.test(row.id) ||
+        isStaleWebCodexSlug(row.id)
       ) {
         continue;
       }
@@ -231,7 +259,7 @@ function getAllCatalogModels() {
           id: row.id,
           name: row.display_name || formatModelDisplayName(row.id),
           tier: row.tier || inferModelTier(row.id),
-          ctx: row.context_window || inferModelContext(row.id),
+          ctx: formatContextBadge(row.context_window, row.id),
           provider: provId,
           providerName: provName,
           isDiscovered: true,
@@ -391,6 +419,7 @@ function buildCandidateRouteChain(requestedModel) {
 module.exports = {
   PROVIDERS,
   inferModelTier,
+  isStaleWebCodexSlug,
   getAllProviders,
   getProviderById,
   getAllCatalogModels,

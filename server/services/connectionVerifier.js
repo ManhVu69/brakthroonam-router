@@ -2,8 +2,15 @@ const https = require('https');
 const http = require('http');
 const fs = require('fs');
 const googleAuthService = require('./googleAuthService');
+const openAiAuthService = require('./openAiAuthService');
+const { formatRelativeTime, invalidateAccountQuotaCache } = require('./liveQuotaService');
 const { getDb } = require('../db');
 const { resolveDirectHost } = require('./googleDnsHelper');
+
+let testOverrides = null;
+function _setTestOverrides(overrides) {
+  testOverrides = overrides || null;
+}
 
 async function pingSingleModel(modelId, key, accessToken, projectId = 'aicode-consumers') {
   const t0 = Date.now();
@@ -152,6 +159,228 @@ async function pingSingleClaudeModel(modelId, key, accessToken) {
   });
 }
 
+async function evaluateCodexOAuthAccount(account, db, fetchImpl = fetch) {
+  let { creds, accessToken, refreshFailed, meta } = await openAiAuthService.ensureFreshOpenAiCredentials(
+    account,
+    db,
+    { fetchImpl }
+  );
+
+  if (!accessToken) {
+    const errMsg = refreshFailed
+      ? 'OAuth Token hết hạn và refresh thất bại — Vui lòng đăng nhập lại OpenAI OAuth'
+      : 'Không có OpenAI OAuth Access Token hợp lệ (vui lòng đăng nhập lại)';
+    return {
+      ok: false,
+      status: 'failed',
+      message: errMsg,
+      error: errMsg,
+      tier: meta.tier || account.account_tier || null,
+      tierLabel: meta.tierLabel || account.account_tier_label || null,
+      quotas: null,
+      creds,
+      probeResults: [],
+      readyPublic: [],
+      readyAll: [],
+      readyCount: 0,
+      cappedCount: 0,
+      lockedCount: 0,
+      totalCatalog: 0,
+      avgLatency: 0
+    };
+  }
+
+  let [usageRes, modelsRes] = await Promise.all([
+    openAiAuthService.fetchCodexUsage(accessToken, meta.chatgptAccountId, fetchImpl),
+    openAiAuthService.fetchCodexModelsDetailed(accessToken, meta.chatgptAccountId, fetchImpl)
+  ]);
+
+  if ((usageRes.status === 401 || modelsRes.status === 401) && creds.refreshToken && !refreshFailed) {
+    const retried = await openAiAuthService.ensureFreshOpenAiCredentials(
+      account,
+      db,
+      { forceRefresh: true, fetchImpl }
+    );
+    if (retried.accessToken && !retried.refreshFailed) {
+      creds = retried.creds;
+      accessToken = retried.accessToken;
+      meta = retried.meta;
+      [usageRes, modelsRes] = await Promise.all([
+        usageRes.status === 401
+          ? openAiAuthService.fetchCodexUsage(accessToken, meta.chatgptAccountId, fetchImpl)
+          : Promise.resolve(usageRes),
+        modelsRes.status === 401
+          ? openAiAuthService.fetchCodexModelsDetailed(accessToken, meta.chatgptAccountId, fetchImpl)
+          : Promise.resolve(modelsRes)
+      ]);
+    } else {
+      refreshFailed = true;
+    }
+  }
+
+  const usageParsed = (usageRes.ok && usageRes.data)
+    ? openAiAuthService.parseCodexUsagePayload(usageRes.data, formatRelativeTime)
+    : null;
+
+  const resolvedTier = usageParsed?.tier || meta.tier || 'free';
+  const resolvedTierLabel = usageParsed?.tierLabel || meta.tierLabel || 'ChatGPT Free';
+  const quotasArray = (usageParsed?.quotas && usageParsed.quotas.length > 0)
+    ? usageParsed.quotas
+    : null;
+
+  if (!modelsRes.ok) {
+    let errMsg = modelsRes.error || `OpenAI Codex API HTTP ${modelsRes.status}`;
+    if (modelsRes.status === 401) {
+      errMsg = refreshFailed
+        ? 'OAuth Token hết hạn và refresh thất bại (HTTP 401) — Vui lòng đăng nhập lại OpenAI OAuth'
+        : 'OAuth Token hết hạn hoặc bị thu hồi (HTTP 401) — Vui lòng đăng nhập lại OpenAI OAuth';
+    } else if (modelsRes.status === 403) {
+      errMsg = 'Không có quyền truy cập Codex API (HTTP 403) — Kiểm tra lại gói ChatGPT';
+    }
+
+    return {
+      ok: false,
+      status: 'failed',
+      message: errMsg,
+      error: errMsg,
+      tier: resolvedTier,
+      tierLabel: resolvedTierLabel,
+      quotas: quotasArray,
+      creds,
+      probeResults: [],
+      readyPublic: [],
+      readyAll: [],
+      readyCount: 0,
+      cappedCount: 0,
+      lockedCount: 0,
+      totalCatalog: 0,
+      avgLatency: modelsRes.latencyMs || 0
+    };
+  }
+
+  const { inferModelTier } = require('./providerService');
+  const effectivePlan = (usageParsed?.planType || meta.rawPlanType || resolvedTier || '').toLowerCase();
+  const globalCapped = Boolean(
+    usageParsed && (
+      !usageParsed.allowed ||
+      usageParsed.limitReached ||
+      (usageParsed.quotas.length > 0 && usageParsed.quotas.some(q => q.remainingPercentage <= 0))
+    )
+  );
+  const lowestRemPct = (usageParsed && usageParsed.quotas.length > 0)
+    ? Math.min(...usageParsed.quotas.map(q => q.remainingPercentage))
+    : null;
+  const lowestRemainingFraction = lowestRemPct !== null
+    ? Math.max(0, Math.min(1, lowestRemPct / 100))
+    : null;
+  const primaryResetTime = usageParsed?.quotas?.[0]?.resetTime || null;
+  const latencyMs = modelsRes.latencyMs || 120;
+
+  const probeResults = modelsRes.models.map(m => {
+    const tierNum = inferModelTier(m.id);
+    const allowedPlans = m.availableInPlans;
+    let planAllowed = true;
+    if (Array.isArray(allowedPlans) && allowedPlans.length > 0 && effectivePlan) {
+      if (effectivePlan === 'free' || effectivePlan === 'free_workspace') {
+        planAllowed = allowedPlans.includes('free') || allowedPlans.includes('free_workspace');
+      } else {
+        planAllowed = allowedPlans.includes(effectivePlan);
+      }
+    }
+
+    if (!planAllowed) {
+      const requiredTag = allowedPlans.includes('plus') ? 'Plus/Pro' : 'Pro/Team';
+      return {
+        modelId: m.id,
+        displayName: m.name,
+        tier: tierNum,
+        statusCode: 403,
+        entitlement: 'disabled',
+        isSuccess: false,
+        statusText: `Khóa theo gói (${requiredTag})`,
+        channel: 'OpenAI Codex',
+        latencyMs: 0,
+        remainingFraction: null,
+        resetTime: null,
+        isInternal: Boolean(m.isInternal),
+        maxTokens: m.contextWindow,
+        tagTitle: requiredTag,
+        responseSnippet: m.description || m.name,
+        verifiedBy: 'codex_entitlement'
+      };
+    }
+
+    const modelUsageEntry = usageParsed?.modelUsage?.[m.id];
+    const modelUnavailable = modelUsageEntry && modelUsageEntry.available === false;
+    if (globalCapped || modelUnavailable) {
+      return {
+        modelId: m.id,
+        displayName: m.name,
+        tier: tierNum,
+        statusCode: 429,
+        entitlement: 'enabled',
+        isSuccess: false,
+        statusText: '429 Hết hạn mức Codex (0% còn lại)',
+        channel: 'OpenAI Codex',
+        latencyMs,
+        remainingFraction: 0,
+        resetTime: modelUsageEntry?.available_at || primaryResetTime,
+        isInternal: Boolean(m.isInternal),
+        maxTokens: m.contextWindow,
+        responseSnippet: m.description || m.name,
+        verifiedBy: 'codex_entitlement'
+      };
+    }
+
+    return {
+      modelId: m.id,
+      displayName: m.name,
+      tier: tierNum,
+      statusCode: 200,
+      entitlement: 'enabled',
+      isSuccess: true,
+      statusText: `200 OK (${m.name} • Codex)`,
+      channel: 'OpenAI Codex',
+      latencyMs,
+      remainingFraction: lowestRemainingFraction,
+      resetTime: primaryResetTime,
+      isInternal: Boolean(m.isInternal),
+      maxTokens: m.contextWindow,
+      responseSnippet: m.description || m.name,
+      verifiedBy: 'codex_entitlement'
+    };
+  });
+
+  const readyPublic = probeResults.filter(r => r.statusCode === 200 && !r.isInternal);
+  const readyAll = probeResults.filter(r => r.statusCode === 200);
+  const readyCount = readyPublic.length > 0 ? readyPublic.length : readyAll.length;
+  const cappedCount = probeResults.filter(r => r.statusCode === 429 && !r.isInternal).length;
+  const lockedCount = probeResults.filter(r => r.entitlement === 'disabled' && !r.isInternal).length;
+  const newStatus = readyCount > 0 ? 'verified' : (cappedCount > 0 ? 'warning' : 'failed');
+  const message = readyCount > 0
+    ? `${readyCount} models sẵn sàng (${resolvedTierLabel}) • ${latencyMs}ms`
+    : (cappedCount > 0 ? `Hết hạn mức Codex (${resolvedTierLabel})` : `Không có model khả dụng (${resolvedTierLabel})`);
+
+  return {
+    ok: readyCount > 0,
+    status: newStatus,
+    message,
+    error: null,
+    tier: resolvedTier,
+    tierLabel: resolvedTierLabel,
+    quotas: quotasArray,
+    creds,
+    probeResults,
+    readyPublic,
+    readyAll,
+    readyCount,
+    cappedCount,
+    lockedCount,
+    totalCatalog: probeResults.length,
+    avgLatency: latencyMs
+  };
+}
+
 /**
  * Perform a real-time live probe on all candidate models with raw HTTP evidence
  * and persist the verified result to SQLite
@@ -173,114 +402,226 @@ async function probeAccountModels(accountId, options = {}) {
 
   // Dedicated live probe flow for OpenAI Codex / ChatGPT accounts
   if (account.provider === 'codex') {
-    let creds = {};
-    try {
-      creds = typeof account.credentials === 'string' ? JSON.parse(account.credentials) : (account.credentials || {});
-    } catch (e) {}
+    const fetchImpl = (testOverrides && testOverrides.fetch) || fetch;
 
-    let token = creds.accessToken;
-    if (creds.refreshToken && (!token || (creds.expiresAt && creds.expiresAt < Date.now() + 60000))) {
-      try {
-        const { refreshOpenAIAccessToken } = require('./liveQuotaService');
-        const refreshed = await refreshOpenAIAccessToken(creds.refreshToken);
-        if (refreshed) {
-          token = refreshed.accessToken;
-          creds.accessToken = refreshed.accessToken;
-          creds.expiresAt = refreshed.expiresAt;
-          db.prepare("UPDATE provider_accounts SET credentials = ? WHERE id = ?").run(JSON.stringify(creds), account.id);
+    if (account.auth_type === 'oauth') {
+      const res = await evaluateCodexOAuthAccount(account, db, fetchImpl);
+
+      if (res.status === 'failed') {
+        db.prepare(`
+          UPDATE provider_accounts
+          SET test_status = 'failed',
+              test_message = ?,
+              last_error = ?,
+              models_count = 0,
+              probed_models = '[]',
+              account_tier = COALESCE(?, account_tier),
+              account_tier_label = COALESCE(?, account_tier_label),
+              credentials = ?,
+              quotas = COALESCE(?, quotas),
+              updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(
+          res.error,
+          res.error,
+          res.tier,
+          res.tierLabel,
+          JSON.stringify(res.creds),
+          res.quotas ? JSON.stringify(res.quotas) : null,
+          account.id
+        );
+        invalidateAccountQuotaCache(account.id, account.email);
+
+        return {
+          accountId: account.id,
+          email: account.email || account.name,
+          tier: res.tier,
+          tierLabel: res.tierLabel,
+          readyCount: 0,
+          cappedCount: 0,
+          lockedCount: 0,
+          unsupportedCount: 0,
+          totalCatalogFromGoogle: 0,
+          catalogSource: 'OpenAI Codex',
+          googleCatalogSample: [],
+          probeResults: [],
+          error: res.error,
+          probedAt: new Date().toISOString()
+        };
+      }
+
+      for (const r of res.probeResults) {
+        if (r.statusCode === 200 && !r.isInternal) {
+          recordDiscoveredModel(r.modelId, 'codex', 'api_scan', {
+            displayName: r.displayName,
+            isVerified: true,
+            latencyMs: r.latencyMs,
+            contextWindow: r.maxTokens || 272000
+          });
         }
-      } catch (rfErr) {}
+      }
+
+      const isHealthyScan = res.readyCount > 0 && res.cappedCount === 0;
+      db.prepare(`
+        UPDATE provider_accounts
+        SET test_status = ?,
+            test_message = ?,
+            models_count = ?,
+            probed_models = ?,
+            account_tier = ?,
+            account_tier_label = ?,
+            credentials = ?,
+            quotas = COALESCE(?, quotas),
+            last_error = CASE WHEN ? = 1 THEN NULL ELSE ? END,
+            priority = CASE WHEN ? = 1 AND priority >= 90 THEN 2 ELSE priority END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(
+        res.status,
+        res.message,
+        res.readyCount,
+        JSON.stringify(res.probeResults),
+        res.tier,
+        res.tierLabel,
+        JSON.stringify(res.creds),
+        res.quotas ? JSON.stringify(res.quotas) : null,
+        isHealthyScan ? 1 : 0,
+        res.cappedCount > 0 ? '429 Codex quota exhausted' : account.last_error,
+        isHealthyScan ? 1 : 0,
+        account.id
+      );
+      invalidateAccountQuotaCache(account.id, account.email);
+
+      return {
+        accountId: account.id,
+        email: account.email || account.name,
+        tier: res.tier,
+        tierLabel: res.tierLabel,
+        readyCount: res.readyCount,
+        cappedCount: res.cappedCount,
+        lockedCount: res.lockedCount,
+        unsupportedCount: 0,
+        totalCatalogFromGoogle: res.totalCatalog,
+        catalogSource: 'OpenAI Codex',
+        googleCatalogSample: res.readyAll.map(p => p.modelId).slice(0, 20),
+        probeResults: res.probeResults,
+        probedAt: new Date().toISOString()
+      };
+    }
+
+    // OpenAI API Key flow (no fake static 200 OK fallback on errors)
+    if (!account.api_key) {
+      const errMsg = 'Thiếu OpenAI API Key';
+      db.prepare(`
+        UPDATE provider_accounts
+        SET test_status = 'failed', test_message = ?, last_error = ?,
+            models_count = 0, probed_models = '[]',
+            account_tier = 'api', account_tier_label = 'OpenAI API Key',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(errMsg, errMsg, account.id);
+      return {
+        accountId: account.id,
+        email: account.email || account.name,
+        tier: 'api',
+        tierLabel: 'OpenAI API Key',
+        readyCount: 0,
+        cappedCount: 0,
+        lockedCount: 0,
+        unsupportedCount: 0,
+        totalCatalogFromGoogle: 0,
+        catalogSource: 'OpenAI API',
+        googleCatalogSample: [],
+        probeResults: [],
+        error: errMsg,
+        probedAt: new Date().toISOString()
+      };
     }
 
     const t0 = Date.now();
-    let probeResults = [];
-    let totalCatalog = 0;
+    const baseUrl = account.base_url || 'https://api.openai.com/v1';
+    const excludedRe = /(audio|realtime|tts|whisper|dall-e|embedding|moderation|image|transcribe|babbage|davinci)/i;
+    const includedRe = /^(gpt|o1|o3|o4|codex)/i;
 
-    // 1. Live scan from ChatGPT backend API for OAuth accounts
-    if (token) {
-      try {
-        const res = await fetch('https://chatgpt.com/backend-api/models', {
-          headers: {
-            'Authorization': 'Bearer ' + token,
-            'originator': 'codex_cli_rs',
-            'User-Agent': 'codex_cli_rs/0.1.0'
-          },
-          signal: AbortSignal.timeout(12000)
-        });
-        if (res.ok) {
-          const d = await res.json();
-          const latency = Date.now() - t0;
-          if (Array.isArray(d.models)) {
-            totalCatalog = d.models.length;
-            probeResults = d.models.map(m => ({
-              modelId: m.slug,
+    let apiProbeResults = [];
+    let totalCatalog = 0;
+    let apiError = null;
+    try {
+      const res = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/models`, {
+        headers: { 'Authorization': 'Bearer ' + account.api_key },
+        signal: AbortSignal.timeout(10000)
+      });
+      const latency = Date.now() - t0;
+      if (!res || !res.ok) {
+        apiError = `OpenAI API HTTP ${res ? res.status : 'ERR'}`;
+      } else {
+        const d = await res.json();
+        if (Array.isArray(d?.data)) {
+          totalCatalog = d.data.length;
+          const { inferModelTier } = require('./providerService');
+          apiProbeResults = d.data
+            .filter(m => m && m.id && includedRe.test(m.id) && !excludedRe.test(m.id))
+            .map(m => ({
+              modelId: m.id,
+              displayName: m.id,
+              tier: inferModelTier(m.id),
               statusCode: 200,
-              statusText: `200 OK (${m.title} • ${m.reasoning_type === 'reasoning' ? 'Deep Thinking' : 'Standard'})`,
-              channel: 'OpenAI ChatGPT / Codex',
+              entitlement: 'enabled',
+              statusText: `200 OK (OpenAI API • ${m.id})`,
+              channel: 'OpenAI API',
               isSuccess: true,
               latencyMs: latency,
-              responseSnippet: m.description ? `${m.title}: ${m.description}` : m.title
+              isInternal: false,
+              responseSnippet: `Model ID: ${m.id}`,
+              verifiedBy: 'openai_api'
             }));
+          if (apiProbeResults.length === 0) {
+            apiError = 'API Key hợp lệ nhưng không có model GPT/Codex khả dụng';
           }
+        } else {
+          apiError = 'Phản hồi /v1/models từ OpenAI không hợp lệ';
         }
-      } catch (err) {
-        console.warn('[Probe] Codex probe error:', err.message);
       }
+    } catch (err) {
+      apiError = `Lỗi kết nối OpenAI API: ${err.message}`;
     }
 
-    // 2. Fallback to OpenAI API Key models list
-    if (probeResults.length === 0 && account.api_key) {
-      try {
-        const baseUrl = account.base_url || 'https://api.openai.com/v1';
-        const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
-          headers: { 'Authorization': 'Bearer ' + account.api_key },
-          signal: AbortSignal.timeout(10000)
-        });
-        if (res.ok) {
-          const d = await res.json();
-          const latency = Date.now() - t0;
-          if (Array.isArray(d.data)) {
-            totalCatalog = d.data.length;
-            probeResults = d.data
-              .filter(m => m.id.includes('gpt') || m.id.includes('o1') || m.id.includes('o3') || m.id.includes('sol') || m.id.includes('astra'))
-              .map(m => ({
-                modelId: m.id,
-                statusCode: 200,
-                statusText: `200 OK (OpenAI API • ${m.id})`,
-                channel: 'OpenAI API',
-                isSuccess: true,
-                latencyMs: latency,
-                responseSnippet: `Model ID: ${m.id}`
-              }));
-          }
-        }
-      } catch (_) {}
+    if (apiError) {
+      db.prepare(`
+        UPDATE provider_accounts
+        SET test_status = 'failed',
+            test_message = ?,
+            last_error = ?,
+            models_count = 0,
+            probed_models = '[]',
+            account_tier = 'api',
+            account_tier_label = 'OpenAI API Key',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(apiError, apiError, account.id);
+
+      return {
+        accountId: account.id,
+        email: account.email || account.name,
+        tier: 'api',
+        tierLabel: 'OpenAI API Key',
+        readyCount: 0,
+        cappedCount: 0,
+        lockedCount: 0,
+        unsupportedCount: 0,
+        totalCatalogFromGoogle: totalCatalog,
+        catalogSource: 'OpenAI API',
+        googleCatalogSample: [],
+        probeResults: [],
+        error: apiError,
+        probedAt: new Date().toISOString()
+      };
     }
 
-    // 3. Fallback to predefined catalog
-    if (probeResults.length === 0) {
-      const { PROVIDERS } = require('./providerService');
-      probeResults = (PROVIDERS.codex.models || []).map(m => ({
-        modelId: m.id,
-        statusCode: 200,
-        statusText: `200 OK (${m.name})`,
-        channel: 'OpenAI Codex',
-        isSuccess: true,
-        latencyMs: 120,
-        responseSnippet: m.name
-      }));
-      totalCatalog = probeResults.length;
-    }
-
-    const readyResults = probeResults.filter(r => r.statusCode === 200);
-    const readyCount = readyResults.length;
-    const avgLatency = readyResults.length > 0
-      ? Math.round(readyResults.reduce((sum, r) => sum + (r.latencyMs || 0), 0) / readyResults.length)
-      : 120;
-    const statusMsg = `${readyCount} models sẵn sàng • ${avgLatency}ms`;
-
-    // Sync newly discovered OpenAI/ChatGPT models to global discovered_models registry
-    for (const r of readyResults) {
+    const readyCount = apiProbeResults.length;
+    const avgLatency = apiProbeResults[0]?.latencyMs || 120;
+    const statusMsg = `${readyCount} models sẵn sàng (API Key) • ${avgLatency}ms`;
+    for (const r of apiProbeResults) {
       recordDiscoveredModel(r.modelId, 'codex', 'api_scan', {
         isVerified: true,
         latencyMs: r.latencyMs
@@ -291,27 +632,28 @@ async function probeAccountModels(accountId, options = {}) {
       UPDATE provider_accounts
       SET test_status = 'verified',
           test_message = ?,
+          last_error = NULL,
           models_count = ?,
           probed_models = ?,
+          account_tier = 'api',
+          account_tier_label = 'OpenAI API Key',
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(
-      statusMsg,
-      readyCount,
-      JSON.stringify(probeResults),
-      account.id
-    );
+    `).run(statusMsg, readyCount, JSON.stringify(apiProbeResults), account.id);
 
     return {
       accountId: account.id,
       email: account.email || account.name,
+      tier: 'api',
+      tierLabel: 'OpenAI API Key',
       readyCount,
       cappedCount: 0,
+      lockedCount: 0,
       unsupportedCount: 0,
       totalCatalogFromGoogle: totalCatalog,
-      catalogSource: 'OpenAI ChatGPT',
-      googleCatalogSample: probeResults.map(p => p.modelId).slice(0, 20),
-      probeResults,
+      catalogSource: 'OpenAI API',
+      googleCatalogSample: apiProbeResults.map(p => p.modelId).slice(0, 20),
+      probeResults: apiProbeResults,
       probedAt: new Date().toISOString()
     };
   }
@@ -849,9 +1191,78 @@ function makeGet(urlStr, headers = {}) {
  */
 async function verifyAccountConnection(account) {
   const provider = account.provider;
+  const fetchImpl = (testOverrides && testOverrides.fetch) || fetch;
 
-  // 1. Handle OAuth Account (e.g. Google Antigravity / Gemini)
+  // 1. Handle OAuth Account
   if (account.auth_type === 'oauth') {
+    if (provider === 'codex' || provider === 'openai') {
+      try {
+        const db = getDb();
+        const res = await evaluateCodexOAuthAccount(account, db, fetchImpl);
+        invalidateAccountQuotaCache(account.id, account.email);
+
+        if (res.status === 'failed') {
+          return {
+            status: 'failed',
+            modelsCount: 0,
+            accountTier: res.tier,
+            accountTierLabel: res.tierLabel,
+            quotas: res.quotas ? JSON.stringify(res.quotas) : undefined,
+            probedModels: '[]',
+            updatedCredentials: JSON.stringify(res.creds),
+            message: res.error
+          };
+        }
+
+        const { recordDiscoveredModel } = require('./modelDiscoveryService');
+        for (const r of res.probeResults) {
+          if (r.statusCode === 200 && !r.isInternal) {
+            recordDiscoveredModel(r.modelId, 'codex', 'api_scan', {
+              displayName: r.displayName,
+              isVerified: true,
+              latencyMs: r.latencyMs,
+              contextWindow: r.maxTokens || 272000
+            });
+          }
+        }
+
+        return {
+          status: res.status === 'warning' ? 'warning' : 'verified',
+          modelsCount: res.readyCount,
+          accountTier: res.tier,
+          accountTierLabel: res.tierLabel,
+          quotas: res.quotas ? JSON.stringify(res.quotas) : undefined,
+          probedModels: JSON.stringify(res.probeResults),
+          updatedCredentials: JSON.stringify(res.creds),
+          message: `OAuth connected (${res.tierLabel} • ${res.readyCount} models sẵn sàng${res.lockedCount ? `, ${res.lockedCount} khóa gói` : ''})`
+        };
+      } catch (err) {
+        return { status: 'failed', message: `OpenAI OAuth verification error: ${err.message}` };
+      }
+    }
+
+    if (provider === 'claude' || provider === 'anthropic') {
+      try {
+        let creds = {};
+        try {
+          creds = typeof account.credentials === 'string' ? JSON.parse(account.credentials) : (account.credentials || {});
+        } catch {
+          return { status: 'failed', message: 'Invalid Claude OAuth credentials format' };
+        }
+        if (!creds.accessToken && !creds.refreshToken) {
+          return { status: 'failed', message: 'No Claude OAuth access token available' };
+        }
+        return {
+          status: 'verified',
+          modelsCount: account.models_count || 4,
+          message: 'Claude OAuth connected'
+        };
+      } catch (err) {
+        return { status: 'failed', message: `Claude OAuth verification error: ${err.message}` };
+      }
+    }
+
+    // Google Antigravity / Gemini OAuth
     try {
       let creds = {};
       try {
@@ -944,11 +1355,18 @@ async function verifyAccountConnection(account) {
         return {
           status: 'verified',
           modelsCount: res.data.data.length,
+          accountTier: 'api',
+          accountTierLabel: 'OpenAI API Key',
           message: `Connected successfully! (${res.data.data.length} models accessible)`
         };
       } else {
         const errMsg = res.data?.error?.message || `HTTP ${res.status}: Verification failed`;
-        return { status: 'failed', message: errMsg };
+        return {
+          status: 'failed',
+          accountTier: 'api',
+          accountTierLabel: 'OpenAI API Key',
+          message: errMsg
+        };
       }
     } else if (provider === 'claude' || provider === 'anthropic') {
       // For Claude, verify with a lightweight GET or headers check
@@ -974,5 +1392,6 @@ async function verifyAccountConnection(account) {
 
 module.exports = {
   verifyAccountConnection,
-  probeAccountModels
+  probeAccountModels,
+  _setTestOverrides
 };

@@ -9,6 +9,12 @@ const os = require('os');
 const fs = require('fs');
 const https = require('https');
 const { resolveDirectHost } = require('./googleDnsHelper');
+const {
+  refreshOpenAIAccessToken: refreshOpenAITokenViaService,
+  ensureFreshOpenAiCredentials,
+  parseCodexUsagePayload,
+  buildCodexHeaders
+} = require('./openAiAuthService');
 
 function requestDirectGoogle(urlStr, headers, bodyData) {
   return new Promise(async (resolve, reject) => {
@@ -195,29 +201,9 @@ async function refreshGoogleAccessToken(refreshToken) {
 }
 
 // Refresh OpenAI OAuth Access Token
-async function refreshOpenAIAccessToken(refreshToken) {
-  if (!refreshToken) return null;
-  const fetchFn = (testOverrides && testOverrides.fetch) || fetch;
-  try {
-    const res = await fetchFn('https://auth.openai.com/oauth/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: OPENAI_CLIENT_ID,
-        refresh_token: refreshToken,
-        grant_type: 'refresh_token'
-      })
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return {
-      accessToken: data.access_token,
-      expiresAt: Date.now() + (data.expires_in * 1000)
-    };
-  } catch (err) {
-    console.error('[LiveQuota] Failed to refresh OpenAI token:', err.message);
-    return null;
-  }
+async function refreshOpenAIAccessToken(refreshToken, fetchImpl = null) {
+  const fetchFn = fetchImpl || (testOverrides && testOverrides.fetch) || fetch;
+  return refreshOpenAITokenViaService(refreshToken, fetchFn);
 }
 
 // Get credentials for account
@@ -436,23 +422,8 @@ async function fetchAntigravityLiveQuota(account, aiDb, forceRefresh = false) {
 }
 
 async function performCodexLiveQuotaFetch(account, aiDb) {
-  let creds = getAccountCredentials(account, aiDb);
-  let accessToken = creds.accessToken;
-
-  if (creds.refreshToken && (!accessToken || (creds.expiresAt && creds.expiresAt < Date.now() + 60000))) {
-    const refreshed = await refreshOpenAIAccessToken(creds.refreshToken);
-    if (refreshed) {
-      accessToken = refreshed.accessToken;
-      creds.accessToken = refreshed.accessToken;
-      creds.expiresAt = refreshed.expiresAt;
-      if (aiDb && account.id) {
-        try {
-          aiDb.prepare('UPDATE provider_accounts SET credentials = ? WHERE id = ?')
-            .run(JSON.stringify(creds), account.id);
-        } catch {}
-      }
-    }
-  }
+  const fetchFn = (testOverrides && testOverrides.fetch) || fetch;
+  let { creds, accessToken, refreshFailed, meta } = await ensureFreshOpenAiCredentials(account, aiDb, { fetchImpl: fetchFn });
 
   if (!accessToken) {
     return {
@@ -462,13 +433,7 @@ async function performCodexLiveQuotaFetch(account, aiDb) {
   }
 
   const url = 'https://chatgpt.com/backend-api/wham/usage';
-  const headers = {
-    'Authorization': `Bearer ${accessToken}`,
-    'Accept': 'application/json',
-    'originator': 'codex_cli_rs',
-    'User-Agent': 'codex_cli_rs/0.1.0'
-  };
-  const fetchFn = (testOverrides && testOverrides.fetch) || fetch;
+  let headers = buildCodexHeaders(accessToken, meta.chatgptAccountId);
 
   let res = null;
   try {
@@ -480,19 +445,13 @@ async function performCodexLiveQuotaFetch(account, aiDb) {
     };
   }
 
-  if (res && res.status === 401 && creds.refreshToken) {
-    const refreshed = await refreshOpenAIAccessToken(creds.refreshToken);
-    if (refreshed) {
-      accessToken = refreshed.accessToken;
-      creds.accessToken = refreshed.accessToken;
-      creds.expiresAt = refreshed.expiresAt;
-      if (aiDb && account.id) {
-        try {
-          aiDb.prepare('UPDATE provider_accounts SET credentials = ? WHERE id = ?')
-            .run(JSON.stringify(creds), account.id);
-        } catch {}
-      }
-      headers.Authorization = `Bearer ${accessToken}`;
+  if (res && res.status === 401 && creds.refreshToken && !refreshFailed) {
+    const retried = await ensureFreshOpenAiCredentials(account, aiDb, { forceRefresh: true, fetchImpl: fetchFn });
+    if (retried.accessToken && !retried.refreshFailed) {
+      creds = retried.creds;
+      accessToken = retried.accessToken;
+      meta = retried.meta;
+      headers = buildCodexHeaders(accessToken, meta.chatgptAccountId);
       try {
         res = await fetchFn(url, { headers });
       } catch {}
@@ -516,25 +475,44 @@ async function performCodexLiveQuotaFetch(account, aiDb) {
     };
   }
 
-  const primary = json?.rate_limit?.primary_window;
-  const used = primary ? Number(primary.used_percent ?? 0) : 0;
-  const total = 100;
-  const remainingPercentage = Math.max(0, 100 - used);
-  const resetTime = formatRelativeTime(primary?.reset_at);
+  const parsed = parseCodexUsagePayload(json, formatRelativeTime);
+  const resolvedTier = parsed.tier || meta.tier || null;
+  const resolvedTierLabel = parsed.tierLabel || meta.tierLabel || null;
 
-  const quotas = [
-    {
-      name: '5h',
-      used,
-      total,
-      remainingPercentage,
-      resetTime
-    }
-  ];
+  if (aiDb && account?.id) {
+    try {
+      if (parsed.quotas.length > 0 && resolvedTier) {
+        aiDb.prepare(`
+          UPDATE provider_accounts
+          SET quotas = ?, account_tier = ?, account_tier_label = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(JSON.stringify(parsed.quotas), resolvedTier, resolvedTierLabel, account.id);
+      } else if (parsed.quotas.length > 0) {
+        aiDb.prepare(`
+          UPDATE provider_accounts
+          SET quotas = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(JSON.stringify(parsed.quotas), account.id);
+      } else if (resolvedTier) {
+        aiDb.prepare(`
+          UPDATE provider_accounts
+          SET account_tier = ?, account_tier_label = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(resolvedTier, resolvedTierLabel, account.id);
+      }
+    } catch (_) {}
+  }
 
   return {
     message: null,
-    quotas
+    planType: parsed.planType,
+    accountTier: resolvedTier,
+    accountTierLabel: resolvedTierLabel,
+    allowed: parsed.allowed,
+    limitReached: parsed.limitReached,
+    modelUsage: parsed.modelUsage,
+    credits: parsed.credits,
+    quotas: parsed.quotas
   };
 }
 
@@ -567,6 +545,7 @@ module.exports = {
   fetchAntigravityLiveQuota,
   evaluateAntigravityQuotaGroups,
   fetchCodexLiveQuota,
+  refreshOpenAIAccessToken,
   formatRelativeTime,
   clearQuotaCache,
   invalidateAccountQuotaCache,

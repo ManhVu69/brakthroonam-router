@@ -265,10 +265,8 @@ router.get('/auth/google/callback', async (req, res) => {
       quotas = await googleAuthService.fetchQuotaSummary(accessToken, projectId);
       modelsCount = 6;
     } else if (targetProvider === 'codex') {
-      quotas = [
-        { name: 'Codex (5h)', window: '5h', remainingPercentage: 92, resetTime: 'in 14d' }
-      ];
-      modelsCount = 5;
+      quotas = [];
+      modelsCount = 0;
     } else {
       quotas = [
         { name: 'Claude Messages (5h)', window: '5h', remainingPercentage: 96, resetTime: 'in 4h 23m' }
@@ -380,8 +378,32 @@ router.get('/providers', (req, res) => {
   res.json(result);
 });
 
-router.get('/providers/:provider/accounts', (req, res) => {
-  const accounts = listAccountsByProvider(req.params.provider);
+router.get('/providers/:provider/accounts', async (req, res) => {
+  const providerParam = req.params.provider;
+  if (providerParam === 'codex' && req.query.live !== 'false') {
+    try {
+      const db = getDb();
+      const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+      const codexAccounts = db.prepare(`
+        SELECT id, email, name, auth_type, credentials
+        FROM provider_accounts
+        WHERE provider = 'codex' AND auth_type = 'oauth'
+      `).all();
+
+      await Promise.all(codexAccounts.map(async (acc) => {
+        try {
+          let creds = {};
+          try { creds = JSON.parse(acc.credentials || '{}'); } catch (_) {}
+          const hasJwtToken = typeof creds.accessToken === 'string' && creds.accessToken.split('.').length === 3;
+          if (hasJwtToken || forceRefresh) {
+            await fetchCodexLiveQuota(acc, db, forceRefresh);
+          }
+        } catch (_) {}
+      }));
+    } catch (_) {}
+  }
+
+  const accounts = listAccountsByProvider(providerParam);
   res.json(accounts);
 });
 
@@ -443,6 +465,51 @@ router.post('/providers/:provider/accounts/:id/probe-and-sync', async (req, res)
   }
 });
 
+router.post('/providers/probe-all', async (req, res) => {
+  try {
+    const db = getDb();
+    const accounts = db.prepare(`
+      SELECT id, provider, email, name
+      FROM provider_accounts
+      WHERE is_active = 1
+      ORDER BY provider ASC, priority ASC
+    `).all();
+
+    const results = [];
+    for (const acc of accounts) {
+      try {
+        const probe = await probeAccountModels(acc.id);
+        results.push({
+          accountId: acc.id,
+          provider: acc.provider,
+          account: acc.email || acc.name,
+          tier: probe.tier || null,
+          tierLabel: probe.tierLabel || null,
+          readyCount: probe.readyCount || 0,
+          lockedCount: probe.lockedCount || 0,
+          error: probe.error || null
+        });
+      } catch (e) {
+        results.push({
+          accountId: acc.id,
+          provider: acc.provider,
+          account: acc.email || acc.name,
+          readyCount: 0,
+          error: e.message
+        });
+      }
+    }
+
+    res.json({
+      success: true,
+      total: accounts.length,
+      results
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.patch('/providers/:provider/accounts/:id', async (req, res) => {
   const updated = updateAccount(req.params.id, req.body);
   if (req.body.api_key) {
@@ -477,36 +544,57 @@ router.post('/models/deep-scan', async (req, res) => {
     let query = "SELECT id, provider, email, name FROM provider_accounts WHERE is_active = 1";
     const params = [];
     if (targetProvider) {
-      query += " AND provider = ?";
-      params.push(targetProvider);
+      if (targetProvider === 'gemini' || targetProvider === 'antigravity') {
+        query += " AND provider IN ('gemini', 'antigravity')";
+      } else {
+        query += " AND provider = ?";
+        params.push(targetProvider);
+      }
     }
     query += " ORDER BY priority ASC";
 
     const accounts = db.prepare(query).all(...params);
-    // Pick the top active account per provider for deep heuristic discovery
+    // When a specific provider is scanned, probe ALL active accounts (Plus/Free/Pro may expose different models);
+    // when scanning globally without provider filter, probe the top active account per provider.
     const seenProviders = new Set();
-    const targetAccounts = [];
-    for (const acc of accounts) {
-      if (!seenProviders.has(acc.provider)) {
-        seenProviders.add(acc.provider);
-        targetAccounts.push(acc);
-      }
-    }
+    const targetAccounts = targetProvider
+      ? accounts
+      : accounts.filter(acc => {
+          if (seenProviders.has(acc.provider)) return false;
+          seenProviders.add(acc.provider);
+          return true;
+        });
 
+    const scannedProviders = Array.from(new Set(targetAccounts.map(a => a.provider)));
     const results = [];
     for (const acc of targetAccounts) {
       try {
         const probe = await probeAccountModels(acc.id, { deepScan: true });
-        results.push({ provider: acc.provider, account: acc.email || acc.name, readyCount: probe.readyCount });
+        results.push({
+          accountId: acc.id,
+          provider: acc.provider,
+          account: acc.email || acc.name,
+          tier: probe.tier || null,
+          tierLabel: probe.tierLabel || null,
+          readyCount: probe.readyCount || 0,
+          lockedCount: probe.lockedCount || 0,
+          error: probe.error || undefined
+        });
       } catch (e) {
-        results.push({ provider: acc.provider, account: acc.email || acc.name, error: e.message });
+        results.push({
+          accountId: acc.id,
+          provider: acc.provider,
+          account: acc.email || acc.name,
+          readyCount: 0,
+          error: e.message
+        });
       }
     }
 
     const catalog = getAllCatalogModels();
     res.json({
       success: true,
-      scannedProviders: Array.from(seenProviders),
+      scannedProviders,
       results,
       totalCatalogModels: catalog.length
     });
@@ -880,7 +968,7 @@ router.get('/quotas', async (req, res) => {
 
   const db = getDb();
   const accounts = db.prepare(`
-    SELECT id, provider, name, email, auth_type, test_status, quotas, updated_at, last_error, last_error_at, credentials, is_active
+    SELECT id, provider, name, email, auth_type, account_tier, account_tier_label, test_status, quotas, updated_at, last_error, last_error_at, credentials, is_active
     FROM provider_accounts
     WHERE is_active = 1
     ORDER BY provider ASC, priority ASC
@@ -896,6 +984,8 @@ router.get('/quotas', async (req, res) => {
 
     let quotas = [];
     let message = null;
+    let accountTier = acc.account_tier || null;
+    let accountTierLabel = acc.account_tier_label || null;
 
     if (isGemini) {
       const live = await fetchAntigravityLiveQuota(acc, db, forceRefresh);
@@ -911,13 +1001,22 @@ router.get('/quotas', async (req, res) => {
     } else if (isCodex) {
       const live = await fetchCodexLiveQuota(acc, db, forceRefresh);
       quotas = (live.quotas || []).map(q => ({
-        name: 'Codex (5h)',
-        window: '5h',
+        name: q.name || (q.window === 'Weekly' ? 'Codex (Weekly)' : 'Codex (5h)'),
+        window: q.window || (String(q.name || '').toLowerCase().includes('weekly') ? 'Weekly' : '5h'),
         used: q.used,
         total: q.total,
         remainingPercentage: q.remainingPercentage,
         resetTime: q.resetTime
       }));
+      if (live.accountTier) accountTier = live.accountTier;
+      if (live.accountTierLabel) accountTierLabel = live.accountTierLabel;
+      if (!accountTier && acc.auth_type === 'oauth') {
+        const meta = openAiAuthService.extractCodexAccountMeta(acc.credentials);
+        if (meta.tier) {
+          accountTier = meta.tier;
+          accountTierLabel = meta.tierLabel;
+        }
+      }
       message = live.message;
     } else {
       quotas = [
@@ -931,6 +1030,8 @@ router.get('/quotas', async (req, res) => {
       name: acc.name,
       email: email,
       auth_type: acc.auth_type,
+      accountTier,
+      accountTierLabel,
       status: message ? 'warning' : (acc.test_status || 'active'),
       quotas,
       message
@@ -1025,7 +1126,8 @@ router.get('/quota-tracker', async (req, res) => {
   
   // 1. ONLY load accounts configured by the user in AI Router (provider_accounts)
   const localAccs = aiDb.prepare(`
-    SELECT id, name, email, provider, auth_type as authType, is_active as isActive, priority, test_status, test_message, last_error, last_error_at, credentials
+    SELECT id, name, email, provider, auth_type as authType, is_active as isActive, priority,
+           account_tier, account_tier_label, test_status, test_message, last_error, last_error_at, credentials
     FROM provider_accounts
     ORDER BY provider ASC, priority ASC
   `).all();
@@ -1043,6 +1145,8 @@ router.get('/quota-tracker', async (req, res) => {
 
     let quotas = [];
     let message = null;
+    let accountTier = acc.account_tier || null;
+    let accountTierLabel = acc.account_tier_label || null;
 
     if (isGemini) {
       const live = await fetchAntigravityLiveQuota(acc, aiDb, forceRefresh);
@@ -1052,6 +1156,15 @@ router.get('/quota-tracker', async (req, res) => {
       const live = await fetchCodexLiveQuota(acc, aiDb, forceRefresh);
       quotas = live.quotas || [];
       message = live.message;
+      if (live.accountTier) accountTier = live.accountTier;
+      if (live.accountTierLabel) accountTierLabel = live.accountTierLabel;
+      if (!accountTier && acc.authType === 'oauth') {
+        const meta = openAiAuthService.extractCodexAccountMeta(acc.credentials);
+        if (meta.tier) {
+          accountTier = meta.tier;
+          accountTierLabel = meta.tierLabel;
+        }
+      }
     } else if (isClaude) {
       quotas = [
         { name: 'Claude 3.7 Sonnet (5h)', used: 0, total: 1000, remainingPercentage: 100, resetTime: 'in 5h 0m' },
@@ -1070,6 +1183,9 @@ router.get('/quota-tracker', async (req, res) => {
       provider: isCodex ? 'codex' : (isClaude ? 'claude' : 'antigravity'),
       providerTitle: isCodex ? 'OpenAI Codex' : (isClaude ? 'Anthropic Claude' : 'Antigravity'),
       authType: acc.authType || 'oauth',
+      priority: acc.priority || 1,
+      accountTier,
+      accountTierLabel,
       isActive: isActive,
       quotasCount: quotas.length,
       quotas: quotas,
