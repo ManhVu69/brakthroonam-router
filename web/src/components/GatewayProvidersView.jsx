@@ -56,21 +56,6 @@ function ClaudeIcon({ size = 20, color = '#D97757' }) {
   );
 }
 
-// Format email cleanly for mono typography
-function formatEmail(email) {
-  if (!email) return 'Active session';
-  if (email.length <= 24) return email;
-  const parts = email.split('@');
-  if (parts.length === 2) {
-    const user = parts[0];
-    const domain = parts[1];
-    if (user.length > 8) {
-      return `${user.slice(0, 8)}…@${domain}`;
-    }
-  }
-  return email.slice(0, 20) + '…';
-}
-
 // Curate real flagship models per provider
 function getTopModelsForProvider(p) {
   if (!p || !p.models) return [];
@@ -139,7 +124,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
       await Promise.all(
         data.map(async (p) => {
           try {
-            const accRes = await fetch(`/api/providers/${p.id}/accounts`);
+            const accRes = await fetch(`/api/providers/${p.id}/accounts?live=false`);
             const accList = await accRes.json();
             accMap[p.id] = accList;
           } catch (err) {
@@ -380,48 +365,48 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
               <div className="card-accounts-block">
                 <div className="block-header-label">
                   <span>Tài Khoản Kết Nối ({accounts.length})</span>
-                  <span>Quota 5h</span>
+                  {accounts.length > 0 && <span>Gói</span>}
                 </div>
 
                 {accounts.length > 0 ? (
                   accounts.slice(0, 3).map((acc, idx) => {
-                    const email = acc.email || acc.name || 'Account';
+                    const email = acc.email || acc.name || 'Active session';
                     const initial = (email[0] || 'A').toUpperCase();
                     const accTier = (acc.account_tier || '').toLowerCase();
-                    let pct = null;
-                    try {
-                      const qs = typeof acc.quotas === 'string'
-                        ? JSON.parse(acc.quotas || '[]')
-                        : (Array.isArray(acc.quotas) ? acc.quotas : []);
-                      if (Array.isArray(qs) && qs.length > 0) {
-                        const w5 = qs.find(q => q.window === '5h' || String(q.name || '').toLowerCase().includes('5h')) || qs[0];
-                        if (w5 && w5.remainingPercentage !== undefined && w5.remainingPercentage !== null) {
-                          pct = Math.max(0, Math.min(100, Number(w5.remainingPercentage)));
-                        }
-                      }
-                    } catch (_) {}
+                    const displayTierText = accTier
+                      ? accTier.toUpperCase()
+                      : (acc.auth_type === 'oauth' ? 'OAUTH' : 'API');
+                    const displayTierClass = accTier || (acc.auth_type === 'oauth' ? 'free' : 'api');
+                    const isDisabled = acc.is_active === 0 || acc.is_active === false;
+                    const isFailed = acc.test_status === 'failed';
 
                     return (
-                      <div key={acc.id || idx} className="acc-row-v2">
+                      <div key={acc.id || idx} className={`acc-row-v2${isDisabled ? ' is-disabled' : ''}`}>
                         <div className="acc-user-info">
                           <div className="acc-avatar-v2">
                             {initial}
                           </div>
-                          <span className="acc-email-text">{formatEmail(email)}</span>
-                          {accTier && (
-                            <span
-                              className={`tier-badge-pill compact mono-text tier-${accTier}`}
-                              title={acc.account_tier_label || accTier.toUpperCase()}
-                            >
-                              {accTier.toUpperCase()}
-                            </span>
-                          )}
+                          <span className="acc-email-text" title={email}>{email}</span>
                         </div>
-                        <div className="acc-quota-v2">
-                          <div className="acc-quota-track">
-                            <div className="acc-quota-fill" style={{ width: `${pct !== null ? pct : 0}%` }}></div>
-                          </div>
-                          <span>{pct !== null ? `${pct}%` : '--'}</span>
+                        <div className="acc-meta-right">
+                          {isDisabled ? (
+                            <span className="acc-state-pill off" title="Tài khoản đang tắt xoay tua">
+                              Tắt
+                            </span>
+                          ) : isFailed ? (
+                            <span
+                              className="acc-state-pill error"
+                              title={acc.test_message || acc.last_error || 'Kết nối tài khoản bị lỗi'}
+                            >
+                              Lỗi
+                            </span>
+                          ) : null}
+                          <span
+                            className={`tier-badge-pill compact mono-text tier-${displayTierClass}`}
+                            title={acc.account_tier_label || displayTierText}
+                          >
+                            {displayTierText}
+                          </span>
                         </div>
                       </div>
                     );

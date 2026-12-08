@@ -1611,6 +1611,7 @@ input:checked + .slider:before {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   font-size: 13px;
   padding: 2px 0;
 }
@@ -1619,6 +1620,7 @@ input:checked + .slider:before {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1;
   min-width: 0;
 }
 
@@ -1644,35 +1646,18 @@ input:checked + .slider:before {
   font-weight: 400;
   letter-spacing: -0.015em;
   color: #e2e8f0;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.acc-quota-v2 {
-  display: flex;
+.acc-meta-right {
+  display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 13px;
-  font-weight: 500;
-  color: #10b981;
+  justify-content: flex-end;
+  gap: 6px;
   flex-shrink: 0;
-}
-
-.acc-quota-track {
-  width: 32px;
-  height: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-.acc-quota-fill {
-  height: 100%;
-  background: #10b981;
-  border-radius: 2px;
 }
 
 .card-models-block {
