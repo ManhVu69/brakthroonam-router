@@ -102,6 +102,23 @@ function initTables(db) {
       latency_ms INTEGER DEFAULT 120,
       raw_metadata TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS workflows (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'standard',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      is_builtin INTEGER NOT NULL DEFAULT 0,
+      loop_enabled INTEGER NOT NULL DEFAULT 0,
+      max_retries INTEGER NOT NULL DEFAULT 3,
+      circuit_breaker_rca INTEGER NOT NULL DEFAULT 1,
+      steps_json TEXT NOT NULL DEFAULT '[]',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   const comboCols = db.prepare("PRAGMA table_info(combos)").all().map(c => c.name);

@@ -1,75 +1,261 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  Workflow, Save, ArrowRight, Bot, Brain, Code2, TestTube,
-  ShieldCheck, Sparkles, Zap, ChevronLeft, ChevronRight, X,
-  Terminal, CheckCircle2, AlertTriangle
+  Workflow, Plus, Minus, Search, Copy, Check, CopyPlus, Trash2,
+  ChevronUp, ChevronDown, X, Eye, RefreshCw, Save, RotateCcw,
+  Repeat, CheckCircle2, AlertTriangle, Lock, Play, ArrowRight, Terminal
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
 
-function buildModelOptions(catalogModels, currentValue, includeTier = false, excludeIds = []) {
-  const excluded = new Set(excludeIds);
-  const opts = catalogModels
-    .filter((m) => !excluded.has(m.id))
-    .map((m) => ({
-      value: m.id,
-      label: includeTier ? `${m.id} (${m.name}) - Tier ${m.tier}` : `${m.id} (${m.name})`
-    }));
-  if (currentValue && !excluded.has(currentValue) && !opts.some((o) => o.value === currentValue)) {
-    opts.unshift({ value: currentValue, label: currentValue });
-  }
-  return opts;
-}
+const TARGET_LABELS = {
+  antigravity: 'Antigravity',
+  claude: 'Claude Code',
+  codex: 'Codex'
+};
 
-const PIPELINE_ROLE_CARDS = [
+const STEP_PRESETS = [
   {
-    key: 'planner',
-    kicker: 'Trạm 1: Lên Plan',
-    title: 'Architect Planner (Lên Kế Hoạch)',
-    cmd: '/todo, /planning',
-    comboId: 'combo-plan',
-    desc: 'Phân tích yêu cầu, bóc tách luồng dữ liệu, lập task list kiến trúc & phản biện ngược.',
-    icon: Brain,
-    cardVariant: ''
+    key: 'plan',
+    title: 'Lập kế hoạch & phản biện',
+    instruction: 'Phân tích yêu cầu, xác định scope, liệt kê file sửa đổi, thiết kế luồng dữ liệu và phản biện ngược (Devil\'s Advocate) trước khi thực hiện.',
+    comboRef: 'combo-plan',
+    requireApproval: true
   },
   {
-    key: 'coder',
-    kicker: 'Trạm 2: Viết Code',
-    title: 'Lead Coder (Lập Trình & Sinh Mã)',
-    cmd: '/todo, /fix',
-    comboId: 'combo-code',
-    desc: 'Viết mã nguồn nghiệp vụ, service, controller, component theo chuẩn Clean Code.',
-    icon: Code2,
-    cardVariant: 'is-sky'
+    key: 'debug',
+    title: 'Khoanh vùng nguyên nhân gốc (RCA)',
+    instruction: 'Tái hiện lỗi, đọc log / stack trace và lần theo call stack để xác định chính xác nguyên nhân gốc rễ trước khi sửa.',
+    comboRef: 'combo-plan',
+    requireApproval: false
   },
   {
-    key: 'tester',
-    kicker: 'Trạm 3: Kiểm Thử & Test',
-    title: 'Automated Tester (Kiểm Thử)',
-    cmd: '/todo, /fix',
-    comboId: 'combo-test',
-    desc: 'Viết unit/integration test, chạy linter, kiểm tra build và xác minh lỗi.',
-    icon: TestTube,
-    cardVariant: ''
+    key: 'design',
+    title: 'Thiết kế giao diện & layout',
+    instruction: 'Xác định bố cục, spacing, trạng thái responsive và component tái sử dụng theo design system.',
+    comboRef: 'combo-plan',
+    requireApproval: false
+  },
+  {
+    key: 'code',
+    title: 'Triển khai mã nguồn',
+    instruction: 'Viết mã nguồn sạch, tái sử dụng helper có sẵn, tuân thủ kiến trúc dự án và design tokens.',
+    comboRef: 'combo-code',
+    requireApproval: false
+  },
+  {
+    key: 'refactor',
+    title: 'Tái cấu trúc an toàn',
+    instruction: 'Chia nhỏ hàm/module gọn gàng, loại bỏ trùng lặp nhưng vẫn giữ nguyên hợp đồng API và hành vi công khai.',
+    comboRef: 'combo-code',
+    requireApproval: false
+  },
+  {
+    key: 'test',
+    title: 'Kiểm thử & xác minh build',
+    instruction: 'Chạy linter, build và bộ test tự động liên quan; xác minh không phát sinh lỗi hay hồi quy.',
+    comboRef: 'combo-test',
+    requireApproval: false
   },
   {
     key: 'review',
-    kicker: 'Trạm 4: Thẩm Định Đa Chiều',
-    title: 'Parallel Reviewer (Thẩm Định Mã Nguồn)',
-    cmd: '/todo, /fix',
-    comboId: 'combo-review',
-    desc: 'Thẩm định song song 3 góc nhìn: Chức năng & Nghiệp vụ, Kiến trúc Clean Code và Bảo mật OWASP.',
-    icon: ShieldCheck,
-    cardVariant: 'is-peach',
-    note: 'Áp dụng đồng bộ cho cả 3 chuyên gia thẩm định song song (Chức năng, Kiến trúc & Bảo mật).'
+    title: 'Thẩm định đa chiều',
+    instruction: 'Thẩm định mã nguồn theo 3 góc nhìn: đúng nghiệp vụ & chức năng, kiến trúc Clean Code và bảo mật OWASP.',
+    comboRef: 'combo-review',
+    requireApproval: false
+  },
+  {
+    key: 'security',
+    title: 'Kiểm tra bảo mật OWASP',
+    instruction: 'Rà soát xác thực, phân quyền, SQL/Command injection, rò rỉ secret và báo cáo mức độ rủi ro.',
+    comboRef: 'combo-review',
+    requireApproval: false
+  },
+  {
+    key: 'verify',
+    title: 'Kiểm tra trực quan trình duyệt',
+    instruction: 'Mở trình duyệt thực tế để kiểm tra layout desktop/mobile, tương tác và trạng thái hiển thị không lỗi console.',
+    comboRef: 'combo-test',
+    requireApproval: false
+  },
+  {
+    key: 'ask',
+    title: 'Phân tích đa góc nhìn',
+    instruction: 'Đánh giá bài toán và trade-off qua 4 góc nhìn chuyên gia (Systems Designer, Tech Strategist, Scalability Consultant, Risk Analyst).',
+    comboRef: 'combo-ask',
+    requireApproval: false
   }
 ];
 
+const FLOW_TEMPLATES = [
+  {
+    id: 'blank',
+    name: 'Trống (Tự thiết kế)',
+    slug: 'custom-flow',
+    description: 'Bắt đầu với bước Lập kế hoạch rồi tự thêm các bước chuẩn hoặc Skill có sẵn.',
+    mode: 'standard',
+    loopEnabled: false,
+    maxRetries: 3,
+    circuitBreakerRca: true,
+    steps: [
+      {
+        key: 'plan',
+        title: 'Lập kế hoạch & phản biện',
+        instruction: 'Phân tích yêu cầu, xác định scope và danh sách file cần tác động trước khi triển khai.',
+        skillRef: '',
+        comboRef: 'combo-plan',
+        requireApproval: false
+      }
+    ]
+  },
+  {
+    id: 'ui-build',
+    name: 'UI Build & Visual Check',
+    slug: 'ui-build',
+    description: 'Thiết kế giao diện gọn đẹp, code component và kiểm tra trực tiếp trên trình duyệt.',
+    mode: 'standard',
+    loopEnabled: false,
+    maxRetries: 3,
+    circuitBreakerRca: true,
+    steps: [
+      {
+        key: 'design',
+        title: 'Thiết kế layout & tokens',
+        instruction: 'Xác định bố cục, spacing, trạng thái responsive và component tái sử dụng theo design system.',
+        skillRef: '',
+        comboRef: 'combo-plan',
+        requireApproval: false
+      },
+      {
+        key: 'code',
+        title: 'Code UI & CSS',
+        instruction: 'Triển khai component và stylesheet gọn sạch, tránh hardcode màu hay lặp logic.',
+        skillRef: '',
+        comboRef: 'combo-code',
+        requireApproval: false
+      },
+      {
+        key: 'verify',
+        title: 'Kiểm tra lint, build & trình duyệt',
+        instruction: 'Chạy lint/build và mở trình duyệt kiểm tra trực quan ở desktop và viewport nhỏ.',
+        skillRef: '',
+        comboRef: 'combo-test',
+        requireApproval: false
+      }
+    ]
+  },
+  {
+    id: 'audit',
+    name: 'Code Audit & Security',
+    slug: 'audit',
+    description: 'Soát chất lượng code, phát hiện bug tiềm ẩn và rà lỗ hổng OWASP (Read-Only).',
+    mode: 'readonly',
+    loopEnabled: false,
+    maxRetries: 3,
+    circuitBreakerRca: false,
+    steps: [
+      {
+        key: 'review',
+        title: 'Đánh giá kiến trúc & logic',
+        instruction: 'Tìm bug logic, điều kiện biên, code lặp và điểm nghẽn bảo trì; tuyệt đối không sửa file.',
+        skillRef: '',
+        comboRef: 'combo-review',
+        requireApproval: false
+      },
+      {
+        key: 'security',
+        title: 'Kiểm tra bảo mật OWASP',
+        instruction: 'Kiểm tra xác thực, phân quyền, SQL/Command injection, rò rỉ secret và báo cáo mức độ rủi ro.',
+        skillRef: '',
+        comboRef: 'combo-review',
+        requireApproval: false
+      }
+    ]
+  },
+  {
+    id: 'refactor',
+    name: 'Safe Refactor Loop',
+    slug: 'refactor',
+    description: 'Tái cấu trúc an toàn có dừng duyệt trước khi sửa và vòng lặp test tự động.',
+    mode: 'standard',
+    loopEnabled: true,
+    maxRetries: 2,
+    circuitBreakerRca: true,
+    steps: [
+      {
+        key: 'plan',
+        title: 'Lập kế hoạch tách & giữ hành vi',
+        instruction: 'Liệt kê các module cần dọn dẹp và tiêu chí giữ nguyên hợp đồng API/behavior.',
+        skillRef: '',
+        comboRef: 'combo-plan',
+        requireApproval: true
+      },
+      {
+        key: 'refactor',
+        title: 'Tái cấu trúc mã nguồn',
+        instruction: 'Thực hiện chia nhỏ hàm/module gọn gàng, không đổi hành vi công khai.',
+        skillRef: '',
+        comboRef: 'combo-code',
+        requireApproval: false
+      },
+      {
+        key: 'test',
+        title: 'Chạy test hồi quy',
+        instruction: 'Chạy lại toàn bộ test, linter và build để đảm bảo không vỡ tính năng cũ.',
+        skillRef: '',
+        comboRef: 'combo-test',
+        requireApproval: false
+      }
+    ]
+  }
+];
+
+function cloneWorkflow(wf) {
+  if (!wf) return null;
+  return {
+    ...wf,
+    steps: (wf.steps || []).map((s, idx) => ({
+      id: s.id || `step_${idx}_${Date.now()}`,
+      key: s.key || `step-${idx + 1}`,
+      title: s.title || '',
+      instruction: s.instruction || '',
+      skillRef: s.skillRef || '',
+      comboRef: s.comboRef || '',
+      requireApproval: Boolean(s.requireApproval)
+    }))
+  };
+}
+
+function makeUniqueSlug(baseSlug, existingWorkflows) {
+  const used = new Set((existingWorkflows || []).map((w) => String(w.slug || '').toLowerCase()));
+  if (!used.has(baseSlug)) return baseSlug;
+  let i = 2;
+  while (used.has(`${baseSlug}-${i}`)) i++;
+  return `${baseSlug}-${i}`;
+}
+
 export default function WorkflowView() {
-  const [agentRoles, setAgentRoles] = useState(null);
-  const [catalogModels, setCatalogModels] = useState([]);
-  const [rolesDirty, setRolesDirty] = useState(false);
-  const [savingRoles, setSavingRoles] = useState(false);
-  const [copiedId, setCopiedId] = useState(null);
+  const [workflows, setWorkflows] = useState([]);
+  const [syncStatus, setSyncStatus] = useState(null);
+  const [combos, setCombos] = useState([]);
+  const [skills, setSkills] = useState([]);
+
+  const [selectedId, setSelectedId] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [isDirty, setIsDirty] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [backendNeedsRestart, setBackendNeedsRestart] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [syncingTarget, setSyncingTarget] = useState(null);
+
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showAddStepModal, setShowAddStepModal] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [previewData, setPreviewData] = useState(null);
+  const [previewTab, setPreviewTab] = useState('SKILL.md');
+  const [loadingPreview, setLoadingPreview] = useState(false);
+
+  const [copiedKey, setCopiedKey] = useState(null);
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((message, isError = false) => {
@@ -79,209 +265,447 @@ export default function WorkflowView() {
     }, 3500);
   }, []);
 
-  const fetchWorkflowData = useCallback(async () => {
+  const loadStudioData = useCallback(async (preferredId = null) => {
     try {
-      const [rolesRes, catRes] = await Promise.all([
-        fetch('/api/agent-roles'),
-        fetch('/api/models/catalog')
+      setLoading(true);
+      const [wfRes, combosRes, skillsRes] = await Promise.all([
+        fetch(`/api/workflows?_t=${Date.now()}`, { cache: 'no-store' }),
+        fetch(`/api/combos?_t=${Date.now()}`, { cache: 'no-store' }),
+        fetch(`/api/skills?_t=${Date.now()}`, { cache: 'no-store' })
       ]);
-      if (rolesRes.ok) {
-        const rolesData = await rolesRes.json();
-        setAgentRoles(rolesData);
-        setRolesDirty(false);
+
+      if (wfRes.status === 404) {
+        setBackendNeedsRestart(true);
+        setWorkflows([]);
+        setDraft(null);
+        return;
       }
-      if (catRes.ok) {
-        const catData = await catRes.json();
-        setCatalogModels(Array.isArray(catData) ? catData : []);
+      setBackendNeedsRestart(false);
+
+      if (wfRes.ok) {
+        const wfData = await wfRes.json();
+        const list = Array.isArray(wfData.workflows) ? wfData.workflows : [];
+        const status = wfData.syncStatus || null;
+        setWorkflows(list);
+        setSyncStatus(status);
+
+        const targetId = preferredId || selectedId;
+        const chosen = list.find((w) => w.id === targetId) || list[0] || null;
+        setSelectedId(chosen?.id || null);
+        setDraft(cloneWorkflow(chosen));
+        setIsDirty(false);
+      }
+
+      if (combosRes.ok) {
+        const combosData = await combosRes.json();
+        setCombos(Array.isArray(combosData) ? combosData.filter((c) => c.is_active !== 0) : []);
+      }
+
+      if (skillsRes.ok) {
+        const skillsData = await skillsRes.json();
+        const skillList = Array.isArray(skillsData?.skills) ? skillsData.skills : [];
+        setSkills(skillList.filter((s) => s.status === 'active' && s.id !== 'flow'));
       }
     } catch (e) {
       console.error(e);
+    } finally {
+      setLoading(false);
     }
-  }, []);
+  }, [selectedId]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      fetchWorkflowData();
+      loadStudioData();
     }, 0);
     return () => clearTimeout(timer);
-  }, [fetchWorkflowData]);
+    // Initial mount load only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const copyComboId = (text, key) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(key);
-    setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 2000);
+  const copyText = (text, key) => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch((err) => {
+        console.error(err);
+      });
+    }
+    setCopiedKey(key);
+    showToast(`Đã copy "${text}"`);
+    setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
   };
 
-  const handleSaveAgentRoles = async () => {
-    if (!agentRoles) return;
+  const handleSelectWorkflow = (wf) => {
+    setSelectedId(wf.id);
+    setDraft(cloneWorkflow(wf));
+    setIsDirty(false);
+  };
+
+  const updateDraftField = (field, value) => {
+    setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
+    setIsDirty(true);
+  };
+
+  const handleAddPresetStep = (preset) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const nextIdx = (prev.steps || []).length + 1;
+      const nextStep = {
+        id: `step_${Date.now()}_${nextIdx}`,
+        key: preset.key,
+        title: preset.title,
+        instruction: preset.instruction,
+        skillRef: '',
+        comboRef: preset.comboRef || '',
+        requireApproval: Boolean(preset.requireApproval)
+      };
+      return { ...prev, steps: [...(prev.steps || []), nextStep] };
+    });
+    setIsDirty(true);
+    setShowAddStepModal(false);
+  };
+
+  const handleAddSkillStep = (skill) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const nextIdx = (prev.steps || []).length + 1;
+      const safeKey =
+        String(skill.id || '')
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 32) || `step-${nextIdx}`;
+      const nextStep = {
+        id: `step_${Date.now()}_${nextIdx}`,
+        key: safeKey,
+        title: skill.name && skill.name !== skill.id ? skill.name : skill.id,
+        instruction: skill.description || `Thực hiện bước theo hướng dẫn của skill "${skill.id}".`,
+        skillRef: skill.id,
+        comboRef: '',
+        requireApproval: false
+      };
+      return { ...prev, steps: [...(prev.steps || []), nextStep] };
+    });
+    setIsDirty(true);
+    setShowAddStepModal(false);
+  };
+
+  const updateStepField = (idx, field, value) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const nextSteps = (prev.steps || []).map((s, i) => (i === idx ? { ...s, [field]: value } : s));
+      return { ...prev, steps: nextSteps };
+    });
+    setIsDirty(true);
+  };
+
+  const moveStep = (idx, delta) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const list = [...(prev.steps || [])];
+      const targetIdx = idx + delta;
+      if (targetIdx < 0 || targetIdx >= list.length) return prev;
+      const [moved] = list.splice(idx, 1);
+      list.splice(targetIdx, 0, moved);
+      return { ...prev, steps: list };
+    });
+    setIsDirty(true);
+  };
+
+  const removeStep = (idx) => {
+    setDraft((prev) => {
+      if (!prev || (prev.steps || []).length <= 1) return prev;
+      return { ...prev, steps: prev.steps.filter((_, i) => i !== idx) };
+    });
+    setIsDirty(true);
+  };
+
+  const persistDraft = async (currentDraft) => {
+    const res = await fetch(`/api/workflows/${currentDraft.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slug: currentDraft.slug,
+        name: currentDraft.name,
+        description: currentDraft.description,
+        mode: currentDraft.mode,
+        isActive: currentDraft.isActive,
+        loopEnabled: currentDraft.loopEnabled,
+        maxRetries: currentDraft.maxRetries,
+        circuitBreakerRca: currentDraft.circuitBreakerRca,
+        steps: currentDraft.steps
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Lưu flow thất bại');
+    }
+    return data;
+  };
+
+  const handleSaveFlow = async () => {
+    if (!draft) return;
     try {
-      setSavingRoles(true);
-      const res = await fetch('/api/agent-roles', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(agentRoles)
-      });
-      if (res.ok) {
-        showToast('Đã lưu & đồng bộ cấu hình 5 vai trò sang Combos & Skills!');
-        await fetchWorkflowData();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        showToast(`Lỗi lưu cấu hình vai trò: ${err.error || 'Unknown'}`, true);
-      }
-    } catch (e) {
-      showToast(`Lỗi lưu cấu hình vai trò: ${e.message}`, true);
+      setSaving(true);
+      const data = await persistDraft(draft);
+      const saved = data.workflow;
+      setWorkflows((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
+      if (data.syncStatus) setSyncStatus(data.syncStatus);
+      setDraft(cloneWorkflow(saved));
+      setIsDirty(false);
+      showToast(`Đã lưu flow "/flow ${saved.slug}". Bấm "Đồng bộ /flow" để cập nhật sang IDE.`);
+    } catch (err) {
+      showToast(err.message, true);
     } finally {
-      setSavingRoles(false);
+      setSaving(false);
     }
   };
 
-  const updatePipelinePolicy = (field, value) => {
-    if (!agentRoles) return;
-    const currentPolicy = agentRoles.pipelinePolicy || {
-      requirePlanApproval: true,
-      autoFixLoop: true,
-      maxLoopRetries: 3,
-      circuitBreakerOn4th: true,
-      circuitBreakerAction: 'stop_and_report_rca',
-      reviewersCount: 3
-    };
-    setAgentRoles({
-      ...agentRoles,
-      pipelinePolicy: {
-        ...currentPolicy,
-        [field]: value
+  const handleRevertDraft = () => {
+    const orig = workflows.find((w) => w.id === selectedId);
+    if (orig) {
+      setDraft(cloneWorkflow(orig));
+      setIsDirty(false);
+    }
+  };
+
+  const handleCreateFromTemplate = async (tpl) => {
+    try {
+      const uniqueSlug = makeUniqueSlug(tpl.slug, workflows);
+      const res = await fetch('/api/workflows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: uniqueSlug,
+          name: tpl.name,
+          description: tpl.description,
+          mode: tpl.mode,
+          isActive: true,
+          loopEnabled: tpl.loopEnabled,
+          maxRetries: tpl.maxRetries,
+          circuitBreakerRca: tpl.circuitBreakerRca,
+          steps: tpl.steps
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Không thể tạo flow mới');
+
+      const created = data.workflow;
+      setWorkflows((prev) => [...prev, created]);
+      if (data.syncStatus) setSyncStatus(data.syncStatus);
+      setSelectedId(created.id);
+      setDraft(cloneWorkflow(created));
+      setIsDirty(false);
+      setShowCreateModal(false);
+      showToast(`Đã tạo flow "/flow ${created.slug}"!`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  const handleToggleActive = async () => {
+    if (!draft) return;
+    const nextActive = !draft.isActive;
+    try {
+      const res = await fetch(`/api/workflows/${draft.id}/toggle`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive: nextActive })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Không thể đổi trạng thái flow');
+      const updated = data.workflow;
+      setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      if (data.syncStatus) setSyncStatus(data.syncStatus);
+      setDraft((prev) => (prev ? { ...prev, isActive: updated.isActive } : prev));
+      showToast(`Đã ${updated.isActive ? 'bật' : 'tắt'} "/flow ${updated.slug}".`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  const handleDuplicateFlow = async () => {
+    if (!draft) return;
+    try {
+      const res = await fetch(`/api/workflows/${draft.id}/duplicate`, {
+        method: 'POST'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Không thể nhân bản flow');
+      const copy = data.workflow;
+      setWorkflows((prev) => [...prev, copy]);
+      if (data.syncStatus) setSyncStatus(data.syncStatus);
+      setSelectedId(copy.id);
+      setDraft(cloneWorkflow(copy));
+      setIsDirty(false);
+      showToast(`Đã nhân bản thành "/flow ${copy.slug}"!`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      const res = await fetch(`/api/workflows/${deleteTarget.id}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Không thể xóa flow');
+      const remaining = workflows.filter((w) => w.id !== deleteTarget.id);
+      setWorkflows(remaining);
+      if (data.syncStatus) setSyncStatus(data.syncStatus);
+      const nextFlow = remaining[0] || null;
+      setSelectedId(nextFlow?.id || null);
+      setDraft(cloneWorkflow(nextFlow));
+      setIsDirty(false);
+      showToast(`Đã xóa flow "/flow ${deleteTarget.slug}".`);
+      setDeleteTarget(null);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  const handleSyncFlow = async (targetKey = null) => {
+    try {
+      setSyncingTarget(targetKey || 'all');
+      if (isDirty && draft) {
+        const savedData = await persistDraft(draft);
+        const saved = savedData.workflow;
+        setWorkflows((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
+        setDraft(cloneWorkflow(saved));
+        setIsDirty(false);
       }
-    });
-    setRolesDirty(true);
+
+      const res = await fetch('/api/workflows/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targets: targetKey ? [targetKey] : null })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Đồng bộ /flow thất bại');
+
+      if (data.syncStatus) setSyncStatus(data.syncStatus);
+      const syncedList = data.syncedTargets || (targetKey ? [targetKey] : []);
+      const names = syncedList.map((k) => TARGET_LABELS[k] || k).join(', ');
+      showToast(`Đã đồng bộ /flow (${data.activeFlowCount} flows) sang ${names}!`);
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      setSyncingTarget(null);
+    }
   };
 
-  const updateRolePrimary = (roleKey, modelId) => {
-    if (!agentRoles) return;
-    if (roleKey === 'review') {
-      const cleanChain = (agentRoles.review_functional?.fallbackChain || []).filter((m) => m !== modelId);
-      setAgentRoles({
-        ...agentRoles,
-        review_functional: { ...(agentRoles.review_functional || {}), primaryModel: modelId, fallbackChain: cleanChain },
-        review_architecture: { ...(agentRoles.review_architecture || {}), primaryModel: modelId, fallbackChain: cleanChain },
-        review_security: { ...(agentRoles.review_security || {}), primaryModel: modelId, fallbackChain: cleanChain }
+  const handleUnsyncTarget = async (targetKey) => {
+    try {
+      setSyncingTarget(targetKey);
+      const res = await fetch('/api/workflows/unsync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: targetKey })
       });
-      setRolesDirty(true);
-      return;
-    }
-    if (!agentRoles[roleKey]) return;
-    const cleanChain = (agentRoles[roleKey].fallbackChain || []).filter((m) => m !== modelId);
-    const updated = {
-      ...agentRoles,
-      [roleKey]: {
-        ...agentRoles[roleKey],
-        primaryModel: modelId,
-        fallbackChain: cleanChain
+      if (res.status === 404) {
+        throw new Error('Cần khởi động lại Router (node bin/cli.js) để bật chức năng tắt đồng bộ từng app.');
       }
-    };
-    if (roleKey === 'planner') {
-      updated.pipelinePolicy = { ...(updated.pipelinePolicy || {}), planningModel: modelId };
-    } else if (roleKey === 'ask') {
-      updated.pipelinePolicy = { ...(updated.pipelinePolicy || {}), askModel: modelId };
-    }
-    setAgentRoles(updated);
-    setRolesDirty(true);
-  };
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Tắt đồng bộ /flow thất bại');
 
-  const addRoleFallback = (roleKey, modelId) => {
-    if (!agentRoles || !modelId) return;
-    if (roleKey === 'review') {
-      const primary = agentRoles.review_functional?.primaryModel;
-      if (modelId === primary) return;
-      const keys = ['review_functional', 'review_architecture', 'review_security'];
-      const updated = { ...agentRoles };
-      keys.forEach((k) => {
-        const chain = updated[k]?.fallbackChain || [];
-        if (!chain.includes(modelId)) {
-          updated[k] = { ...updated[k], fallbackChain: [...chain, modelId] };
-        }
-      });
-      setAgentRoles(updated);
-      setRolesDirty(true);
-      return;
-    }
-    const primary = agentRoles[roleKey]?.primaryModel;
-    if (modelId === primary) return;
-    const currentChain = agentRoles[roleKey]?.fallbackChain || [];
-    if (!currentChain.includes(modelId)) {
-      setAgentRoles({
-        ...agentRoles,
-        [roleKey]: {
-          ...agentRoles[roleKey],
-          fallbackChain: [...currentChain, modelId]
-        }
-      });
-      setRolesDirty(true);
+      if (data.syncStatus) setSyncStatus(data.syncStatus);
+      showToast(`Đã tắt đồng bộ /flow cho ${TARGET_LABELS[targetKey] || targetKey}!`);
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      setSyncingTarget(null);
     }
   };
 
-  const removeRoleFallback = (roleKey, modelIdx) => {
-    if (!agentRoles) return;
-    if (roleKey === 'review') {
-      const keys = ['review_functional', 'review_architecture', 'review_security'];
-      const updated = { ...agentRoles };
-      keys.forEach((k) => {
-        const chain = updated[k]?.fallbackChain || [];
-        updated[k] = { ...updated[k], fallbackChain: chain.filter((_, idx) => idx !== modelIdx) };
-      });
-      setAgentRoles(updated);
-      setRolesDirty(true);
-      return;
+  const handleTargetPillClick = (targetKey) => {
+    const info = syncStatus?.targets?.[targetKey];
+    const isUpToDate = Boolean(info?.installed) && Boolean(info?.inSync) && !isDirty;
+    if (isUpToDate) {
+      handleUnsyncTarget(targetKey);
+    } else {
+      handleSyncFlow(targetKey);
     }
-    const currentChain = agentRoles[roleKey]?.fallbackChain || [];
-    setAgentRoles({
-      ...agentRoles,
-      [roleKey]: {
-        ...agentRoles[roleKey],
-        fallbackChain: currentChain.filter((_, idx) => idx !== modelIdx)
-      }
-    });
-    setRolesDirty(true);
   };
 
-  const moveRoleFallback = (roleKey, modelIdx, direction) => {
-    if (!agentRoles) return;
-    const targetIdx = modelIdx + direction;
-    if (roleKey === 'review') {
-      const baseChain = agentRoles.review_functional?.fallbackChain || [];
-      if (targetIdx < 0 || targetIdx >= baseChain.length) return;
-      const keys = ['review_functional', 'review_architecture', 'review_security'];
-      const updated = { ...agentRoles };
-      keys.forEach((k) => {
-        const chain = [...(updated[k]?.fallbackChain || [])];
-        if (targetIdx < chain.length) {
-          const [moved] = chain.splice(modelIdx, 1);
-          chain.splice(targetIdx, 0, moved);
-          updated[k] = { ...updated[k], fallbackChain: chain };
-        }
-      });
-      setAgentRoles(updated);
-      setRolesDirty(true);
-      return;
+  const handleOpenPreview = async () => {
+    try {
+      setLoadingPreview(true);
+      const res = await fetch(`/api/workflows/preview?_t=${Date.now()}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Không thể tải bản xem trước /flow');
+      setPreviewData(data);
+      setPreviewTab('SKILL.md');
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      setLoadingPreview(false);
     }
-    const currentChain = [...(agentRoles[roleKey]?.fallbackChain || [])];
-    if (targetIdx < 0 || targetIdx >= currentChain.length) return;
-    const [moved] = currentChain.splice(modelIdx, 1);
-    currentChain.splice(targetIdx, 0, moved);
-    setAgentRoles({
-      ...agentRoles,
-      [roleKey]: {
-        ...agentRoles[roleKey],
-        fallbackChain: currentChain
-      }
-    });
-    setRolesDirty(true);
   };
 
-  const askPrimary = agentRoles?.ask?.primaryModel || 'gemini-4-hydrogen-high';
-  const askChain = (agentRoles?.ask?.fallbackChain || []).filter((m) => m !== askPrimary);
+  const filteredWorkflows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return workflows;
+    return workflows.filter(
+      (w) =>
+        w.slug.toLowerCase().includes(q) ||
+        w.name.toLowerCase().includes(q) ||
+        (w.steps || []).some((s) => s.key.toLowerCase().includes(q))
+    );
+  }, [workflows, searchQuery]);
+
+  const skillMap = useMemo(
+    () => new Map(skills.map((s) => [s.id, s])),
+    [skills]
+  );
+
+  const baseSkillOptions = useMemo(
+    () => [
+      { value: '', label: 'Không gắn Skill' },
+      ...skills.map((s) => ({
+        value: s.id,
+        label: s.name && s.name !== s.id ? `${s.id} (${s.name})` : s.id
+      }))
+    ],
+    [skills]
+  );
+
+  const baseComboOptions = useMemo(
+    () => [
+      { value: '', label: 'Mặc định theo IDE / Agent' },
+      ...combos.map((c) => ({
+        value: c.name,
+        label: `${c.name} (${(c.models || []).length} models)`
+      }))
+    ],
+    [combos]
+  );
+
+  const buildStepSkillOptions = (currentVal) => {
+    if (currentVal && !baseSkillOptions.some((o) => o.value === currentVal)) {
+      return [baseSkillOptions[0], { value: currentVal, label: currentVal }, ...baseSkillOptions.slice(1)];
+    }
+    return baseSkillOptions;
+  };
+
+  const buildStepComboOptions = (currentVal) => {
+    if (currentVal && !baseComboOptions.some((o) => o.value === currentVal)) {
+      return [baseComboOptions[0], { value: currentVal, label: currentVal }, ...baseComboOptions.slice(1)];
+    }
+    return baseComboOptions;
+  };
+
+  const activePreviewContent = useMemo(() => {
+    if (!previewData) return '';
+    if (previewTab === 'SKILL.md') return previewData.masterMarkdown || '';
+    const file = (previewData.flowFiles || []).find((f) => f.filename === previewTab);
+    return file?.content || '';
+  }, [previewData, previewTab]);
+
+  const activeCount = workflows.filter((w) => w.isActive).length;
+  const needsSync = Boolean(syncStatus?.needsSync) || isDirty;
 
   return (
-    <div className="combos-shell">
+    <div className="combos-shell wf-shell">
       {toast && (
         <div className={`combos-toast-fixed ${toast.isError ? 'is-error' : ''}`}>
           {toast.isError ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
@@ -289,480 +713,816 @@ export default function WorkflowView() {
         </div>
       )}
 
+      {/* HEADER */}
       <div className="combos-page-header">
         <div className="combos-title-group">
           <div className="combos-title-badge">
             <Workflow size={20} />
           </div>
           <div>
-            <h1 className="page-title">Workflow &amp; 5 Vai Trò Pipeline</h1>
+            <h1 className="page-title">Workflows</h1>
             <p className="page-subtitle">
-              Phân công model cho 5 vai trò AI (/todo, /fix, /planning, /ask) và đồng bộ 2 chiều với Combos &amp; Global Skills.
+              Thiết kế nhiều luồng quy trình và đồng bộ thành 1 lệnh duy nhất <code className="combos-inline-code">/flow</code> cho AI Agent.
             </p>
           </div>
         </div>
 
         <div className="combos-header-actions">
-          {rolesDirty && (
-            <span className="combos-status-badge is-peach">
-              <AlertTriangle size={12} /> Có thay đổi chưa lưu
+          {!backendNeedsRestart && (
+            <span className={`combos-status-badge ${needsSync ? 'is-peach' : ''}`}>
+              {needsSync ? <AlertTriangle size={12} /> : <CheckCircle2 size={12} />}
+              <span>{needsSync ? 'Chưa đồng bộ /flow' : `Đã đồng bộ (${activeCount} flows)`}</span>
             </span>
           )}
+
+          <button
+            type="button"
+            className="combos-btn-pill secondary"
+            onClick={handleOpenPreview}
+            disabled={loadingPreview || backendNeedsRestart}
+          >
+            <Eye size={14} />
+            <span>{loadingPreview ? 'Đang mở...' : 'Xem /flow'}</span>
+          </button>
+
           <button
             type="button"
             className="combos-btn-pill primary"
-            onClick={handleSaveAgentRoles}
-            disabled={savingRoles || !agentRoles}
+            onClick={() => handleSyncFlow(null)}
+            disabled={Boolean(syncingTarget) || backendNeedsRestart}
+            title="Đồng bộ /flow sang tất cả ứng dụng đã cài / phát hiện"
           >
-            <Save size={14} />
-            <span>{savingRoles ? 'Đang lưu...' : 'Lưu & Kích Hoạt Ngay'}</span>
+            <RefreshCw size={14} className={syncingTarget === 'all' ? 'combos-spin' : ''} />
+            <span>{syncingTarget === 'all' ? 'Đang đồng bộ...' : 'Đồng bộ tất cả'}</span>
           </button>
         </div>
       </div>
 
-      {agentRoles ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-          {/* VISUAL PIPELINE STRIP */}
-          <div className="combos-pipeline-strip">
-            <div className="pipeline-step-node">
-              <div className="pipeline-step-icon"><Brain size={16} /></div>
-              <div>
-                <div className="pipeline-step-kicker">Pha 1: Lên Plan</div>
-                <div className="pipeline-step-title">Architect Planner</div>
-                <div className="pipeline-step-model">{agentRoles.planner?.primaryModel}</div>
-              </div>
-            </div>
+      {/* SYNC TARGET BAR */}
+      {!backendNeedsRestart && (
+        <div className="wf-sync-bar">
+          <div className="wf-sync-targets">
+            <span className="wf-sync-label">Đồng bộ nhanh:</span>
+            {Object.keys(TARGET_LABELS).map((key) => {
+              const info = syncStatus?.targets?.[key];
+              const isBusy = syncingTarget === key;
+              const isInstalled = Boolean(info?.installed);
+              const isUpToDate = isInstalled && Boolean(info?.inSync) && !isDirty;
+              const isStale = isInstalled && (!info?.inSync || isDirty);
+              const stateClass = isUpToDate ? 'is-synced' : isStale ? 'is-stale' : '';
+              const titleText = isUpToDate
+                ? `Đã đồng bộ /flow cho ${TARGET_LABELS[key]} • Bấm lại để tắt đồng bộ`
+                : isStale
+                  ? `Có thay đổi chưa đồng bộ • Bấm để cập nhật /flow cho ${TARGET_LABELS[key]}`
+                  : `Chưa đồng bộ cho ${TARGET_LABELS[key]} • Bấm để bật đồng bộ /flow`;
 
-            <ArrowRight size={15} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
-
-            <div className="pipeline-step-node">
-              <div className="pipeline-step-icon"><Code2 size={16} /></div>
-              <div>
-                <div className="pipeline-step-kicker">Pha 2: Viết Code</div>
-                <div className="pipeline-step-title">Lead Coder</div>
-                <div className="pipeline-step-model">{agentRoles.coder?.primaryModel}</div>
-              </div>
-            </div>
-
-            <ArrowRight size={15} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
-
-            <div className="pipeline-step-node">
-              <div className="pipeline-step-icon"><TestTube size={16} /></div>
-              <div>
-                <div className="pipeline-step-kicker">Pha 3: Viết Test</div>
-                <div className="pipeline-step-title">Automated Tester</div>
-                <div className="pipeline-step-model">{agentRoles.tester?.primaryModel}</div>
-              </div>
-            </div>
-
-            <ArrowRight size={15} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
-
-            <div className="pipeline-step-node">
-              <div className="pipeline-step-icon"><ShieldCheck size={16} /></div>
-              <div>
-                <div className="pipeline-step-kicker">Pha 4: Thẩm định</div>
-                <div className="pipeline-step-title">Parallel Review</div>
-                <div className="pipeline-step-model">3 Reviewers song song</div>
-              </div>
-            </div>
-
-            <div style={{ width: '1px', height: '32px', background: 'var(--border-subtle)', flexShrink: 0 }} />
-
-            <div className="pipeline-step-node">
-              <div className="pipeline-step-icon"><Sparkles size={16} /></div>
-              <div>
-                <div className="pipeline-step-kicker">Cố Vấn (/ask)</div>
-                <div className="pipeline-step-title">Principal Advisor</div>
-                <div className="pipeline-step-model">{askPrimary}</div>
-              </div>
-            </div>
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`wf-target-pill ${stateClass}`}
+                  onClick={() => handleTargetPillClick(key)}
+                  disabled={Boolean(syncingTarget)}
+                  aria-pressed={isInstalled}
+                  title={titleText}
+                >
+                  {isBusy ? (
+                    <>
+                      <RefreshCw size={12} className="combos-spin" />
+                      <span>{isUpToDate ? 'Đang tắt...' : 'Đang đồng bộ...'}</span>
+                    </>
+                  ) : isUpToDate ? (
+                    <>
+                      <Check size={12} />
+                      <span>{TARGET_LABELS[key]}</span>
+                    </>
+                  ) : isStale ? (
+                    <>
+                      <RefreshCw size={12} />
+                      <span>{TARGET_LABELS[key]} · Cập nhật</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="wf-target-dot" />
+                      <span>{TARGET_LABELS[key]}</span>
+                    </>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
-          {/* COMPACT PIPELINE SETTINGS BAR */}
-          <div className="pipeline-settings-bar">
-            <div className="pipeline-settings-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Zap size={16} />
-                <span className="combos-panel-title">Cấu Hình Chu Trình Pipeline (/todo) &amp; Ngắt Mạch</span>
-              </div>
-              <span className="combos-status-badge">
-                <Sparkles size={12} /> Áp dụng toàn cục
-              </span>
-            </div>
-
-            <div className="pipeline-settings-grid">
-              <div className="pipeline-setting-cell">
-                <div>
-                  <div className="pipeline-cell-label">Pha 1 · Model Plan</div>
-                  <div className="pipeline-cell-value">{agentRoles.planner?.primaryModel || 'gemini-4-hydrogen-high'}</div>
-                </div>
-              </div>
-
-              <div className="pipeline-setting-cell">
-                <div>
-                  <div className="pipeline-cell-label">Pha 2 · Cổng Duyệt</div>
-                  <div className="pipeline-cell-value">
-                    {agentRoles.pipelinePolicy?.requirePlanApproval !== false ? 'Bắt buộc dừng duyệt' : 'Tự động duyệt'}
-                  </div>
-                </div>
-                <label className="fleet-switch" title="Bật/Tắt cổng duyệt kế hoạch">
-                  <input
-                    type="checkbox"
-                    checked={agentRoles.pipelinePolicy?.requirePlanApproval !== false}
-                    onChange={(e) => updatePipelinePolicy('requirePlanApproval', e.target.checked)}
-                  />
-                  <span className="fleet-slider"></span>
-                </label>
-              </div>
-
-              <div className="pipeline-setting-cell">
-                <div>
-                  <div className="pipeline-cell-label">Pha 3 · Lặp Tối Đa</div>
-                  <div className="pipeline-cell-value">Code → Test → Review</div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <input
-                    type="number"
-                    min="1"
-                    max="5"
-                    className="pipeline-number-input tnum"
-                    value={agentRoles.pipelinePolicy?.maxLoopRetries || 3}
-                    onChange={(e) => updatePipelinePolicy('maxLoopRetries', parseInt(e.target.value, 10) || 3)}
-                  />
-                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>lần</span>
-                </div>
-              </div>
-
-              <div className="pipeline-setting-cell is-breaker">
-                <div>
-                  <div className="pipeline-cell-label">Pha 4 · Circuit Breaker</div>
-                  <div className="pipeline-cell-value tnum">
-                    Ngắt mạch &amp; RCA ở lần {(agentRoles.pipelinePolicy?.maxLoopRetries || 3) + 1}
-                  </div>
-                </div>
-              </div>
-            </div>
+          <div className="wf-sync-hint">
+            <span>Gọi theo flow:</span>
+            <code className="combos-inline-code">/flow &lt;tên&gt; ...</code>
+            <span>hoặc ghép bước:</span>
+            <code className="combos-inline-code">/flow plan code test ...</code>
           </div>
+        </div>
+      )}
 
-          {/* WORKFORCE BANNER */}
-          <div className="workforce-banner-light">
-            <div className="workforce-banner-left">
-              <div className="workforce-banner-icon">
-                <Bot size={20} />
-              </div>
-              <div>
-                <div className="workforce-banner-title">
-                  Bảng Phân Công 5 Vai Trò Nhân Sự AI &amp; Cơ Chế Chịu Lỗi (AI Workforce)
-                </div>
-                <div className="workforce-banner-sub">
-                  Mỗi vị trí gắn liền với 1 combo chuẩn (combo-plan, combo-code, combo-test, combo-review, combo-ask). Sửa ở đây hoặc ở trang Combos đều đồng bộ 2 chiều và bảo toàn trạng thái bật/tắt &amp; chiến lược định tuyến.
-                </div>
-              </div>
-            </div>
-
-            <span className="combos-status-badge">
-              <CheckCircle2 size={13} /> 5/5 Vai Trò Sẵn Sàng
-            </span>
-          </div>
-
-          {/* GROUP 1: PIPELINE 4-STEP WORKFORCE */}
+      {/* BODY */}
+      {backendNeedsRestart ? (
+        <div className="wf-restart-banner">
+          <AlertTriangle size={20} style={{ flexShrink: 0 }} />
           <div>
-            <div className="role-group-heading">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <Zap size={14} />
-                Dây Chuyền Thực Thi 4 Bước Chính (Plan → Code → Test → Review)
-              </span>
+            <strong>Server đang chạy bản cũ chưa có API Multi-Flow.</strong>{' '}
+            Hãy khởi động lại Router (<code className="combos-inline-code">node bin/cli.js</code>) rồi F5 lại trang này.
+          </div>
+        </div>
+      ) : loading ? (
+        <div style={{ textAlign: 'center', padding: 'var(--space-6)', fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+          Đang tải danh sách Workflows...
+        </div>
+      ) : (
+        <div className="wf-studio-grid">
+          {/* LEFT PANE: FLOW LIST */}
+          <div className="wf-list-pane">
+            <div className="wf-list-toolbar">
+              <div className="wf-search-wrap">
+                <Search size={13} className="wf-search-icon" />
+                <input
+                  type="text"
+                  className="wf-search-input"
+                  placeholder="Tìm flow hoặc mã bước..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="combos-btn-pill primary is-sm"
+                onClick={() => setShowCreateModal(true)}
+              >
+                <Plus size={14} />
+                <span>Tạo Flow</span>
+              </button>
             </div>
 
-            <div className="role-cards-grid">
-              {PIPELINE_ROLE_CARDS.map((roleCfg) => {
-                const RoleIcon = roleCfg.icon;
-                const roleState = roleCfg.key === 'review' ? agentRoles.review_functional : agentRoles[roleCfg.key];
-                const primaryVal = roleState?.primaryModel || 'gemini-4-hydrogen-high';
-                const chain = (roleState?.fallbackChain || []).filter((m) => m !== primaryVal);
-
-                return (
-                  <div key={roleCfg.key} className={`role-card-lock ${roleCfg.cardVariant}`}>
-                    <div className="role-card-head">
-                      <div className="role-card-left">
-                        <div className="role-card-icon">
-                          <RoleIcon size={20} />
-                        </div>
-                        <div>
-                          <span className={`role-kicker-pill ${roleCfg.cardVariant === 'is-peach' ? 'is-peach' : ''}`}>
-                            {roleCfg.kicker}
-                          </span>
-                          <div className="role-card-title">{roleCfg.title}</div>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span className="combos-inline-code">{roleCfg.cmd}</span>
-                        <button
-                          type="button"
-                          className="badge badge-primary mono-text"
-                          style={{ cursor: 'pointer' }}
-                          onClick={() => copyComboId(roleCfg.comboId, `role_${roleCfg.key}`)}
-                          title="Click để copy ID combo ảo"
-                        >
-                          {copiedId === `role_${roleCfg.key}` ? 'Đã copy' : roleCfg.comboId}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="role-card-desc">
-                      <strong>Nhiệm vụ:</strong> {roleCfg.desc}
-                    </div>
-
-                    <div className="role-model-box">
-                      <div className="role-model-label-row">
-                        <label className="role-model-label">Model Đảm Nhiệm Chính (Primary)</label>
-                        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Ưu tiên #1</span>
-                      </div>
-                      <CustomSelect
-                        size="sm"
-                        className="mono-text"
-                        ariaLabel={`Primary Model ${roleCfg.title}`}
-                        value={primaryVal}
-                        onChange={(val) => updateRolePrimary(roleCfg.key, val)}
-                        options={buildModelOptions(catalogModels, primaryVal, true)}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div className="role-model-label-row">
-                        <label className="role-model-label">Bảo Hiểm Quota (Chuỗi Dự Phòng)</label>
-                        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-secondary)' }}>
-                          {chain.length} models dự phòng
+            <div className="wf-list-stack">
+              {filteredWorkflows.length === 0 ? (
+                <div className="combos-empty-box" style={{ padding: 'var(--space-4)' }}>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
+                    Không tìm thấy flow phù hợp.
+                  </div>
+                </div>
+              ) : (
+                filteredWorkflows.map((wf) => {
+                  const isActiveItem = wf.id === selectedId;
+                  const chainPreview = (wf.steps || []).map((s) => s.key).join(' → ');
+                  return (
+                    <button
+                      key={wf.id}
+                      type="button"
+                      className={`wf-flow-item ${isActiveItem ? 'is-active' : ''} ${wf.mode === 'readonly' ? 'is-readonly' : ''} ${!wf.isActive ? 'is-disabled' : ''}`}
+                      onClick={() => handleSelectWorkflow(wf)}
+                    >
+                      <div className="wf-flow-item-top">
+                        <span className="wf-flow-slug">/flow {wf.slug}</span>
+                        <span className="wf-flow-badges">
+                          {!wf.isActive && <span className="wf-micro-tag">Tắt</span>}
+                          {wf.mode === 'readonly' && <span className="wf-micro-tag is-ro">RO</span>}
+                          <span className="wf-micro-tag tnum">{(wf.steps || []).length} bước</span>
                         </span>
                       </div>
+                      <div className="wf-flow-name">{wf.name}</div>
+                      <div className="wf-flow-chain" title={chainPreview}>{chainPreview}</div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
 
-                      <div className="role-fallback-tray">
-                        {chain.map((m, idx) => (
-                          <span key={`${roleCfg.key}-${m}-${idx}`} className="role-fallback-chip">
-                            <strong>#{idx + 1}</strong>
-                            <span>{m}</span>
-                            <button
-                              type="button"
-                              className="role-chip-move"
-                              onClick={() => moveRoleFallback(roleCfg.key, idx, -1)}
-                              disabled={idx === 0}
-                              title="Đưa lên ưu tiên trước"
-                            >
-                              <ChevronLeft size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="role-chip-move"
-                              onClick={() => moveRoleFallback(roleCfg.key, idx, 1)}
-                              disabled={idx === chain.length - 1}
-                              title="Đưa xuống ưu tiên sau"
-                            >
-                              <ChevronRight size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="role-chip-remove"
-                              onClick={() => removeRoleFallback(roleCfg.key, idx)}
-                              title="Xóa model khỏi chuỗi"
-                            >
-                              <X size={12} />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
+            <div className="wf-syntax-card">
+              <div className="wf-syntax-title">
+                <Terminal size={12} />
+                <span>Cách gọi nhanh trong Chat</span>
+              </div>
 
-                      <CustomSelect
-                        size="sm"
-                        className="mono-text"
-                        ariaLabel={`Thêm model bảo hiểm Quota ${roleCfg.title}`}
-                        value=""
-                        placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
-                        onChange={(val) => {
-                          if (val) addRoleFallback(roleCfg.key, val);
-                        }}
-                        options={buildModelOptions(catalogModels, '', false, [primaryVal, ...chain])}
-                      />
-                    </div>
+              <div className="wf-syntax-row">
+                <code className="wf-syntax-code">/flow {draft?.slug || 'todo'} ...</code>
+                <button
+                  type="button"
+                  className={`wf-syntax-copy ${copiedKey === 'syntax-named' ? 'is-copied' : ''}`}
+                  onClick={() => copyText(`/flow ${draft?.slug || 'todo'} `, 'syntax-named')}
+                  title="Copy lệnh gọi flow này"
+                >
+                  {copiedKey === 'syntax-named' ? <Check size={12} /> : <Copy size={12} />}
+                </button>
+              </div>
 
-                    {roleCfg.note && (
-                      <div className="role-note-box">
-                        <ShieldCheck size={14} style={{ flexShrink: 0 }} />
-                        <span>{roleCfg.note}</span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              <div className="wf-syntax-row">
+                <code className="wf-syntax-code">/flow plan code test ...</code>
+                <button
+                  type="button"
+                  className={`wf-syntax-copy ${copiedKey === 'syntax-adhoc' ? 'is-copied' : ''}`}
+                  onClick={() => copyText('/flow plan code test ', 'syntax-adhoc')}
+                  title="Copy ví dụ ghép bước nóng"
+                >
+                  {copiedKey === 'syntax-adhoc' ? <Check size={12} /> : <Copy size={12} />}
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* GROUP 2: STRATEGIC ADVISORY WORKFORCE (/ask) */}
-          <div>
-            <div className="role-group-heading">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <Sparkles size={14} />
-                Nhóm 2: Ban Cố Vấn Kỹ Thuật Độc Lập (/ask — Read-Only)
-              </span>
-            </div>
-
-            <div className="role-card-lock is-peach">
-              <div className="role-card-head">
-                <div className="role-card-left">
-                  <div className="role-card-icon">
-                    <Sparkles size={20} />
-                  </div>
-                  <div>
-                    <span className="role-kicker-pill is-peach">Ban Cố Vấn Chiến Lược • Read-Only</span>
-                    <div className="role-card-title">Principal Advisor (Cố Vấn Kỹ Thuật Trưởng)</div>
-                  </div>
+          {/* RIGHT PANE: SELECTED FLOW EDITOR */}
+          {draft ? (
+            <div className={`wf-editor-card ${draft.mode === 'readonly' ? 'is-readonly' : ''}`}>
+              <div className="wf-editor-top">
+                <div className="wf-editor-title-wrap">
+                  <span className="combos-status-badge is-muted tnum">
+                    {(draft.steps || []).length} bước
+                  </span>
+                  {isDirty && (
+                    <span className="combos-status-badge is-peach">
+                      <AlertTriangle size={12} /> Chưa lưu
+                    </span>
+                  )}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span className="combos-inline-code">/ask</span>
+                <div className="wf-editor-actions">
+                  <label
+                    className="fleet-switch"
+                    title={draft.isActive ? 'Đang bật trong /flow (bấm để tắt)' : 'Đang tắt khỏi /flow (bấm để bật)'}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.isActive)}
+                      onChange={handleToggleActive}
+                    />
+                    <span className="fleet-slider"></span>
+                  </label>
+
                   <button
                     type="button"
-                    className="badge badge-primary mono-text"
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => copyComboId('combo-ask', 'role_ask')}
-                    title="Click để copy ID combo ảo"
+                    className="wf-icon-btn"
+                    onClick={handleDuplicateFlow}
+                    title="Nhân bản flow này"
                   >
-                    {copiedId === 'role_ask' ? 'Đã copy' : 'combo-ask'}
+                    <CopyPlus size={13} />
+                    <span>Nhân bản</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="wf-icon-btn is-danger"
+                    onClick={() => setDeleteTarget(draft)}
+                    disabled={workflows.length <= 1}
+                    title={workflows.length <= 1 ? 'Cần giữ lại ít nhất 1 flow' : 'Xóa flow này'}
+                  >
+                    <Trash2 size={13} />
+                    <span>Xóa</span>
+                  </button>
+
+                  {isDirty && (
+                    <button
+                      type="button"
+                      className="combos-btn-pill secondary is-sm"
+                      onClick={handleRevertDraft}
+                      disabled={saving}
+                    >
+                      <RotateCcw size={13} />
+                      <span>Hoàn tác</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="combos-btn-pill primary is-sm"
+                    onClick={handleSaveFlow}
+                    disabled={saving || !isDirty}
+                  >
+                    <Save size={13} />
+                    <span>{saving ? 'Đang lưu...' : 'Lưu Flow'}</span>
                   </button>
                 </div>
               </div>
 
-              <div className="role-card-desc">
-                <strong>Nhiệm vụ:</strong> Tư vấn kiến trúc chuyên sâu, đánh giá trade-off giải pháp qua 4 góc nhìn chuyên gia (Systems Designer, Tech Strategist, Scalability Consultant, Risk Analyst), tuyệt đối không sửa code.
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 'var(--space-3)' }}>
-                <div className="role-model-box">
-                  <div className="role-model-label-row">
-                    <label className="role-model-label">Model Đảm Nhiệm Chính (Primary)</label>
-                    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Ưu tiên #1</span>
-                  </div>
-                  <CustomSelect
-                    size="sm"
-                    className="mono-text"
-                    ariaLabel="Primary Model Advisor"
-                    value={askPrimary}
-                    onChange={(val) => updateRolePrimary('ask', val)}
-                    options={buildModelOptions(catalogModels, askPrimary, true)}
+              {/* NAME + SLUG */}
+              <div className="wf-identity-grid">
+                <div className="wf-field-group">
+                  <label className="wf-field-label" htmlFor="wf-name-input">Tên Flow</label>
+                  <input
+                    id="wf-name-input"
+                    type="text"
+                    className="wf-text-input"
+                    value={draft.name}
+                    onChange={(e) => updateDraftField('name', e.target.value)}
+                    placeholder="Ví dụ: UI Build & Verify"
                   />
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <div className="role-model-label-row">
-                    <label className="role-model-label">Bảo Hiểm Quota (Chuỗi Dự Phòng)</label>
-                    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-secondary)' }}>
-                      {askChain.length} models dự phòng
+                <div className="wf-field-group">
+                  <label className="wf-field-label" htmlFor="wf-slug-input">Lệnh kích hoạt</label>
+                  <div className="wf-slug-wrap">
+                    <span className="wf-slug-prefix">/flow</span>
+                    <input
+                      id="wf-slug-input"
+                      type="text"
+                      className="wf-slug-input"
+                      value={draft.slug}
+                      onChange={(e) => updateDraftField('slug', e.target.value)}
+                      placeholder="ui-build"
+                    />
+                    <button
+                      type="button"
+                      className={`wf-combo-copy-btn ${copiedKey === 'slug-copy' ? 'is-copied' : ''}`}
+                      onClick={() => copyText(`/flow ${draft.slug}`, 'slug-copy')}
+                      title="Copy lệnh /flow"
+                    >
+                      {copiedKey === 'slug-copy' ? <Check size={11} /> : <Copy size={11} />}
+                      <span>{copiedKey === 'slug-copy' ? 'Đã copy' : 'Copy'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* DESCRIPTION + MODE */}
+              <div className="wf-meta-grid">
+                <div className="wf-field-group">
+                  <label className="wf-field-label" htmlFor="wf-desc-input">Mô tả ngắn</label>
+                  <input
+                    id="wf-desc-input"
+                    type="text"
+                    className="wf-text-input"
+                    style={{ fontWeight: 500, fontSize: 'var(--text-xs)' }}
+                    value={draft.description}
+                    onChange={(e) => updateDraftField('description', e.target.value)}
+                    placeholder="Flow này dùng khi nào?"
+                  />
+                </div>
+
+                <div className="wf-field-group">
+                  <span className="wf-field-label">Chế độ thực thi</span>
+                  <div className="wf-segmented" role="group" aria-label="Chế độ thực thi">
+                    <button
+                      type="button"
+                      className={`wf-seg-btn ${draft.mode !== 'readonly' ? 'is-active' : ''}`}
+                      onClick={() => updateDraftField('mode', 'standard')}
+                    >
+                      <Play size={12} />
+                      <span>Thực thi</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`wf-seg-btn is-readonly ${draft.mode === 'readonly' ? 'is-active' : ''}`}
+                      onClick={() => updateDraftField('mode', 'readonly')}
+                    >
+                      <Lock size={12} />
+                      <span>Read-Only</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* LIVE FLOW STRIP */}
+              <div className="wf-live-strip" aria-label="Xem trước luồng bước">
+                {(draft.steps || []).map((step, idx) => (
+                  <React.Fragment key={step.id || idx}>
+                    <span className="wf-live-pill">
+                      <span className="tnum" style={{ color: 'var(--ink-muted)' }}>0{idx + 1}</span>
+                      <span>{step.key || `step-${idx + 1}`}</span>
                     </span>
+                    {step.requireApproval && (
+                      <span className="wf-live-gate">Dừng duyệt</span>
+                    )}
+                    {idx < (draft.steps || []).length - 1 && (
+                      <ArrowRight size={13} className="wf-live-arrow" />
+                    )}
+                  </React.Fragment>
+                ))}
+
+                {draft.loopEnabled && draft.mode !== 'readonly' && (
+                  <span className="wf-live-loop tnum">
+                    <Repeat size={12} />
+                    <span>
+                      Tối đa {draft.maxRetries} lần
+                      {draft.circuitBreakerRca ? ` · RCA lần ${Number(draft.maxRetries || 3) + 1}` : ''}
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              {/* STEPS BUILDER */}
+              <div className="wf-steps-section">
+                <div className="wf-steps-head">
+                  <span className="wf-field-label">Chuỗi các bước ({(draft.steps || []).length})</span>
+                  <button
+                    type="button"
+                    className="combos-btn-pill secondary is-sm"
+                    onClick={() => setShowAddStepModal(true)}
+                  >
+                    <Plus size={13} />
+                    <span>Thêm bước</span>
+                  </button>
+                </div>
+
+                <div className="wf-steps-list">
+                  {(draft.steps || []).map((step, idx) => {
+                    const stepDesc = step.instruction || skillMap.get(step.skillRef)?.description || '';
+
+                    return (
+                      <div key={step.id || idx} className="wf-step-card">
+                        <div className="wf-step-card-head">
+                          <span className="wf-step-rank tnum">#{idx + 1}</span>
+
+                          <span className="wf-step-key-tag" title="Mã bước ghép nóng (/flow a b c)">
+                            {step.key}
+                          </span>
+
+                          <span className="wf-step-title-text">{step.title}</span>
+
+                          <button
+                            type="button"
+                            className={`wf-approval-toggle ${step.requireApproval ? 'is-on' : ''}`}
+                            aria-pressed={Boolean(step.requireApproval)}
+                            onClick={() => updateStepField(idx, 'requireApproval', !step.requireApproval)}
+                            title="Dừng chờ người dùng xác nhận sau bước này"
+                          >
+                            {step.requireApproval ? 'Dừng duyệt: Bật' : 'Dừng duyệt'}
+                          </button>
+
+                          <div className="wf-step-actions">
+                            <button
+                              type="button"
+                              className="wf-row-icon-btn"
+                              onClick={() => moveStep(idx, -1)}
+                              disabled={idx === 0}
+                              title="Đưa bước lên trước"
+                              aria-label={`Đưa bước ${idx + 1} lên`}
+                            >
+                              <ChevronUp size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="wf-row-icon-btn"
+                              onClick={() => moveStep(idx, 1)}
+                              disabled={idx === draft.steps.length - 1}
+                              title="Đưa bước xuống sau"
+                              aria-label={`Đưa bước ${idx + 1} xuống`}
+                            >
+                              <ChevronDown size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="wf-row-icon-btn is-danger"
+                              onClick={() => removeStep(idx)}
+                              disabled={draft.steps.length <= 1}
+                              title="Xóa bước này"
+                              aria-label={`Xóa bước ${idx + 1}`}
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        </div>
+
+                        {stepDesc && <p className="wf-step-desc-text">{stepDesc}</p>}
+
+                        <div className="wf-step-attach-grid">
+                          <div className="wf-attach-field">
+                            <span className="wf-attach-label">Skill gợi ý (tùy chọn)</span>
+                            <CustomSelect
+                              size="sm"
+                              ariaLabel={`Skill gợi ý bước ${idx + 1}`}
+                              value={step.skillRef || ''}
+                              onChange={(val) => updateStepField(idx, 'skillRef', val)}
+                              options={buildStepSkillOptions(step.skillRef)}
+                            />
+                          </div>
+
+                          <div className="wf-attach-field">
+                            <span className="wf-attach-label">Combo ưu tiên (tùy chọn)</span>
+                            <CustomSelect
+                              size="sm"
+                              className="mono-text"
+                              ariaLabel={`Combo ưu tiên bước ${idx + 1}`}
+                              value={step.comboRef || ''}
+                              onChange={(val) => updateStepField(idx, 'comboRef', val)}
+                              options={buildStepComboOptions(step.comboRef)}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* LOOP & CIRCUIT BREAKER */}
+              {draft.mode !== 'readonly' && (
+                <div className="wf-loop-bar">
+                  <div className="wf-loop-group">
+                    <Repeat size={14} />
+                    <span>Vòng lặp tự sửa lỗi</span>
+                    <label className="fleet-switch" title="Bật/tắt vòng lặp tự sửa khi test/review lỗi">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draft.loopEnabled)}
+                        onChange={(e) => updateDraftField('loopEnabled', e.target.checked)}
+                      />
+                      <span className="fleet-slider"></span>
+                    </label>
                   </div>
 
-                  <div className="role-fallback-tray">
-                    {askChain.map((m, idx) => (
-                      <span key={`ask-${m}-${idx}`} className="role-fallback-chip">
-                        <strong>#{idx + 1}</strong>
-                        <span>{m}</span>
+                  {draft.loopEnabled && (
+                    <div className="wf-loop-group">
+                      <span>Lặp tối đa</span>
+
+                      <div className="wf-stepper" role="group" aria-label="Số lần lặp tối đa">
                         <button
                           type="button"
-                          className="role-chip-move"
-                          onClick={() => moveRoleFallback('ask', idx, -1)}
-                          disabled={idx === 0}
-                          title="Đưa lên ưu tiên trước"
+                          className="wf-stepper-btn"
+                          onClick={() => updateDraftField('maxRetries', Math.max(1, (draft.maxRetries || 3) - 1))}
+                          disabled={(draft.maxRetries || 3) <= 1}
+                          aria-label="Giảm số lần lặp"
+                          title="Giảm số lần lặp"
                         >
-                          <ChevronLeft size={12} />
+                          <Minus size={12} />
                         </button>
+                        <span className="wf-stepper-val tnum">{draft.maxRetries || 3}</span>
                         <button
                           type="button"
-                          className="role-chip-move"
-                          onClick={() => moveRoleFallback('ask', idx, 1)}
-                          disabled={idx === askChain.length - 1}
-                          title="Đưa xuống ưu tiên sau"
+                          className="wf-stepper-btn"
+                          onClick={() => updateDraftField('maxRetries', Math.min(5, (draft.maxRetries || 3) + 1))}
+                          disabled={(draft.maxRetries || 3) >= 5}
+                          aria-label="Tăng số lần lặp"
+                          title="Tăng số lần lặp"
                         >
-                          <ChevronRight size={12} />
+                          <Plus size={12} />
                         </button>
-                        <button
-                          type="button"
-                          className="role-chip-remove"
-                          onClick={() => removeRoleFallback('ask', idx)}
-                          title="Xóa model khỏi chuỗi"
-                        >
-                          <X size={12} />
-                        </button>
-                      </span>
+                      </div>
+
+                      <span>lần</span>
+
+                      <button
+                        type="button"
+                        className={`wf-rca-toggle ${draft.circuitBreakerRca ? 'is-on' : ''}`}
+                        aria-pressed={Boolean(draft.circuitBreakerRca)}
+                        onClick={() => updateDraftField('circuitBreakerRca', !draft.circuitBreakerRca)}
+                        title="Tự động ngắt mạch và báo cáo nguyên nhân gốc (RCA) khi vượt quá số lần lặp"
+                      >
+                        {draft.circuitBreakerRca ? <Check size={12} /> : <span className="wf-target-dot" />}
+                        <span className="tnum">Ngắt mạch &amp; RCA ở lần {(draft.maxRetries || 3) + 1}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="combos-empty-box">
+              <Workflow size={30} style={{ marginBottom: 'var(--space-2)' }} />
+              <div style={{ fontSize: 'var(--text-base)', fontWeight: 700, marginBottom: '4px' }}>
+                Chưa có flow nào được chọn
+              </div>
+              <button
+                type="button"
+                className="combos-btn-pill primary"
+                onClick={() => setShowCreateModal(true)}
+              >
+                <Plus size={14} />
+                <span>Tạo Flow Đầu Tiên</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ADD STEP MODAL */}
+      {showAddStepModal && (
+        <div
+          className="combos-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowAddStepModal(false);
+          }}
+        >
+          <div className="combos-modal-card" style={{ maxWidth: '680px' }}>
+            <div className="combos-modal-head">
+              <h3 className="combos-modal-title">Thêm Bước Vào Flow</h3>
+              <button
+                type="button"
+                className="combos-btn-pill secondary is-sm"
+                onClick={() => setShowAddStepModal(false)}
+                aria-label="Đóng"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="combos-modal-body">
+              <div>
+                <div className="wf-field-label" style={{ marginBottom: '8px' }}>Chọn bước chuẩn</div>
+                <div className="wf-step-picker-grid">
+                  {STEP_PRESETS.map((preset) => (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      className="wf-template-card"
+                      onClick={() => handleAddPresetStep(preset)}
+                    >
+                      <div className="wf-template-title">
+                        <span>{preset.title}</span>
+                        <span className="wf-micro-tag">{preset.key}</span>
+                      </div>
+                      <div className="wf-template-desc">{preset.instruction}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {skills.length > 0 && (
+                <div>
+                  <div className="wf-field-label" style={{ marginBottom: '8px' }}>
+                    Hoặc thêm trực tiếp từ Skill đã cài
+                  </div>
+                  <div className="wf-skill-pick-wrap">
+                    {skills.map((skill) => (
+                      <button
+                        key={skill.id}
+                        type="button"
+                        className="wf-skill-pick-btn"
+                        onClick={() => handleAddSkillStep(skill)}
+                        title={skill.description || skill.name || skill.id}
+                      >
+                        <Plus size={12} />
+                        <span>{skill.id}</span>
+                      </button>
                     ))}
                   </div>
-
-                  <CustomSelect
-                    size="sm"
-                    className="mono-text"
-                    ariaLabel="Thêm model bảo hiểm Quota Advisor"
-                    value=""
-                    placeholder="+ Thêm model vào danh sách bảo hiểm Quota..."
-                    onChange={(val) => {
-                      if (val) addRoleFallback('ask', val);
-                    }}
-                    options={buildModelOptions(catalogModels, '', false, [askPrimary, ...askChain])}
-                  />
                 </div>
-              </div>
+              )}
             </div>
           </div>
+        </div>
+      )}
 
-          {/* INTEGRATION GUIDE BOX */}
-          <div className="combos-panel is-sky">
-            <div className="combos-panel-head">
-              <div className="combos-panel-head-left">
-                <div className="combos-panel-icon">
-                  <Terminal size={18} />
-                </div>
-                <div>
-                  <div className="combos-panel-title">
-                    Hướng Dẫn Tích Hợp Vào AI Client / Agent (Cursor, Cline, Claude Code, Antigravity)
-                  </div>
-                  <div className="combos-panel-sub">
-                    Hỗ trợ song song cả chuẩn OpenAI (<code className="combos-inline-code">/v1/chat/completions</code>, <code className="combos-inline-code">/v1/responses</code>) và Anthropic Claude Code (<code className="combos-inline-code">/v1/messages</code>).
-                  </div>
-                </div>
-              </div>
+      {/* CREATE FLOW MODAL */}
+      {showCreateModal && (
+        <div
+          className="combos-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowCreateModal(false);
+          }}
+        >
+          <div className="combos-modal-card">
+            <div className="combos-modal-head">
+              <h3 className="combos-modal-title">Tạo Flow Mới Từ Mẫu</h3>
+              <button
+                type="button"
+                className="combos-btn-pill secondary is-sm"
+                onClick={() => setShowCreateModal(false)}
+                aria-label="Đóng"
+              >
+                <X size={14} />
+              </button>
             </div>
 
-            <div className="combos-guide-grid">
-              <div className="combos-guide-cell">
-                <div className="combos-guide-cell-title">1. OpenAI &amp; Codex Endpoint</div>
-                <div>
-                  Base URL: <code className="combos-inline-code">http://localhost:20129/v1</code>
-                </div>
-                <div style={{ marginTop: '6px' }}>
-                  Header: <code className="combos-inline-code">Authorization: Bearer sk-airouter</code>
-                </div>
-              </div>
+            <div className="combos-modal-body">
+              <p style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
+                Chọn 1 mẫu khởi đầu — bạn có thể sửa lại tên, lệnh <code className="combos-inline-code">/flow</code> và thêm/bớt các bước ngay sau khi tạo.
+              </p>
 
-              <div className="combos-guide-cell">
-                <div className="combos-guide-cell-title">2. Anthropic Claude Code Endpoint</div>
-                <div>
-                  <code className="combos-inline-code">ANTHROPIC_BASE_URL=http://localhost:20129</code>
-                </div>
-                <div style={{ marginTop: '6px' }}>
-                  Route: <code className="combos-inline-code">POST /v1/messages</code> (nhận <code className="combos-inline-code">x-api-key</code>)
-                </div>
-              </div>
-
-              <div className="combos-guide-cell">
-                <div className="combos-guide-cell-title">3. Gọi Theo Tên Virtual Combo</div>
-                <div>• Plan: <code className="combos-inline-code">combo-plan</code> · Code: <code className="combos-inline-code">combo-code</code></div>
-                <div style={{ marginTop: '4px' }}>
-                  • Test: <code className="combos-inline-code">combo-test</code> · Review: <code className="combos-inline-code">combo-review</code> · Ask: <code className="combos-inline-code">combo-ask</code>
-                </div>
+              <div className="wf-template-grid">
+                {FLOW_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className="wf-template-card"
+                    onClick={() => handleCreateFromTemplate(tpl)}
+                  >
+                    <div className="wf-template-title">
+                      <span>{tpl.name}</span>
+                      <span className="wf-micro-tag">/flow {tpl.slug}</span>
+                    </div>
+                    <div className="wf-template-desc">{tpl.description}</div>
+                    <div className="wf-template-chain">
+                      {tpl.steps.map((s) => s.key).join(' → ')}
+                    </div>
+                  </button>
+                ))}
               </div>
             </div>
           </div>
         </div>
-      ) : (
-        <div style={{ textAlign: 'center', padding: 'var(--space-6)', fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
-          Đang tải cấu hình Workflow...
+      )}
+
+      {/* PREVIEW /flow SKILL MODAL */}
+      {previewData && (
+        <div
+          className="combos-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewData(null);
+          }}
+        >
+          <div className="combos-modal-card" style={{ maxWidth: '780px' }}>
+            <div className="combos-modal-head">
+              <div>
+                <h3 className="combos-modal-title">Xem Trước Skill /flow</h3>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)', marginTop: '2px' }}>
+                  Bao gồm 1 file chính <code className="combos-inline-code">SKILL.md</code> và {previewData.activeCount} file flow đang bật.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="combos-btn-pill secondary is-sm"
+                onClick={() => setPreviewData(null)}
+                aria-label="Đóng"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="combos-modal-body">
+              <div className="wf-preview-tabs">
+                <button
+                  type="button"
+                  className={`wf-preview-tab ${previewTab === 'SKILL.md' ? 'is-active' : ''}`}
+                  onClick={() => setPreviewTab('SKILL.md')}
+                >
+                  SKILL.md
+                </button>
+                {(previewData.flowFiles || []).map((file) => (
+                  <button
+                    key={file.filename}
+                    type="button"
+                    className={`wf-preview-tab ${previewTab === file.filename ? 'is-active' : ''}`}
+                    onClick={() => setPreviewTab(file.filename)}
+                  >
+                    {file.filename}
+                  </button>
+                ))}
+              </div>
+
+              <pre className="wf-preview-pre">{activePreviewContent}</pre>
+            </div>
+
+            <div className="combos-modal-foot">
+              <button
+                type="button"
+                className="combos-btn-pill secondary"
+                onClick={() => copyText(activePreviewContent, 'preview-copy')}
+              >
+                {copiedKey === 'preview-copy' ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copiedKey === 'preview-copy' ? 'Đã copy' : 'Copy nội dung'}</span>
+              </button>
+              <button
+                type="button"
+                className="combos-btn-pill primary"
+                onClick={() => setPreviewData(null)}
+              >
+                <span>Đóng</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE CONFIRMATION MODAL */}
+      {deleteTarget && (
+        <div
+          className="combos-modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteTarget(null);
+          }}
+        >
+          <div className="combos-modal-card is-compact">
+            <div className="combos-modal-head">
+              <h3 className="combos-modal-title">Xác Nhận Xóa Flow</h3>
+              <button
+                type="button"
+                className="combos-btn-pill secondary is-sm"
+                onClick={() => setDeleteTarget(null)}
+                aria-label="Đóng"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="combos-modal-body">
+              <p style={{ fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-normal)' }}>
+                Bạn có chắc muốn xóa flow <code className="combos-inline-code">/flow {deleteTarget.slug}</code> ({deleteTarget.name})?
+              </p>
+            </div>
+
+            <div className="combos-modal-foot">
+              <button
+                type="button"
+                className="combos-btn-pill secondary"
+                onClick={() => setDeleteTarget(null)}
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                className="combos-btn-pill danger"
+                onClick={handleConfirmDelete}
+              >
+                <Trash2 size={14} />
+                <span>Xóa Flow</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

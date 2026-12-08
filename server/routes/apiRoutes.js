@@ -48,6 +48,18 @@ const {
   invalidateAccountQuotaCache
 } = require('../services/liveQuotaService');
 const { getLiveTaskExecution } = require('../services/taskTrackerService');
+const {
+  listWorkflows,
+  createWorkflow,
+  updateWorkflow,
+  toggleWorkflow,
+  duplicateWorkflow,
+  deleteWorkflow,
+  getFlowSyncPreview,
+  getFlowSyncStatus,
+  syncFlowSkill,
+  unsyncFlowSkill
+} = require('../services/workflowService');
 
 // Disable all HTTP caching for API endpoints so real-time updates and auto-refresh always fetch latest data
 router.use((req, res, next) => {
@@ -1281,18 +1293,36 @@ router.get('/tasks/live', (req, res) => {
 
 // Realtime Server-Sent Events (SSE) Stream
 router.get('/tasks/stream', (req, res) => {
-  res.writeHead(200, {
+  const origin = req.headers.origin;
+  const headers = {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
-    'Connection': 'keep-alive',
-    'Access-Control-Allow-Origin': '*'
-  });
+    'Connection': 'keep-alive'
+  };
+
+  if (typeof origin === 'string' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Vary'] = 'Origin';
+  }
+
+  res.writeHead(200, headers);
+
+  const convId = req.query.conversationId || req.query.id || null;
+  let lastPayload = '';
+  let tickCount = 0;
 
   const sendUpdate = () => {
     try {
-      const data = getLiveTaskExecution();
-      if (data) {
-        res.write(`data: ${JSON.stringify(data)}\n\n`);
+      tickCount += 1;
+      const data = getLiveTaskExecution(convId);
+      if (!data) return;
+
+      const payload = JSON.stringify(data);
+      if (payload !== lastPayload) {
+        lastPayload = payload;
+        res.write(`data: ${payload}\n\n`);
+      } else if (tickCount % 4 === 0) {
+        res.write(': keepalive\n\n');
       }
     } catch {}
   };
@@ -1389,6 +1419,104 @@ router.post('/clients/antigravity/configure', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// --- 18. MULTI-FLOW ORCHESTRATOR (/api/workflows) ---
+router.get('/workflows', (req, res) => {
+  try {
+    res.json({
+      workflows: listWorkflows(),
+      syncStatus: getFlowSyncStatus()
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.get('/workflows/preview', (req, res) => {
+  try {
+    res.json(getFlowSyncPreview());
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/sync', (req, res) => {
+  try {
+    const targets = Array.isArray(req.body?.targets) ? req.body.targets : null;
+    res.json(syncFlowSkill(targets));
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/unsync', (req, res) => {
+  try {
+    res.json(unsyncFlowSkill(req.body?.target));
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows', (req, res) => {
+  try {
+    const workflow = createWorkflow(req.body || {});
+    res.json({
+      workflow,
+      syncStatus: getFlowSyncStatus()
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.put('/workflows/:id', (req, res) => {
+  try {
+    const workflow = updateWorkflow(req.params.id, req.body || {});
+    res.json({
+      workflow,
+      syncStatus: getFlowSyncStatus()
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.patch('/workflows/:id/toggle', (req, res) => {
+  try {
+    const rawActive = req.body?.isActive !== undefined ? req.body.isActive : req.body?.is_active;
+    const workflow = toggleWorkflow(req.params.id, rawActive);
+    res.json({
+      workflow,
+      syncStatus: getFlowSyncStatus()
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/:id/duplicate', (req, res) => {
+  try {
+    const workflow = duplicateWorkflow(req.params.id);
+    res.json({
+      workflow,
+      syncStatus: getFlowSyncStatus()
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.delete('/workflows/:id', (req, res) => {
+  try {
+    const result = deleteWorkflow(req.params.id);
+    res.json({
+      ...result,
+      syncStatus: getFlowSyncStatus()
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
