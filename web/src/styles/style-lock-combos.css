@@ -151,6 +151,7 @@
 
 .combos-btn-pill.primary:hover:not(:disabled) {
   background: var(--accent-mint);
+  color: var(--ink-on-accent);
   box-shadow: var(--shadow-ink-sm);
   transform: translate(-1px, -1px);
 }
@@ -430,7 +431,7 @@
 }
 
 .combos-status-badge.is-sky {
-  background: var(--accent-sky);
+  background: var(--highlight-sky);
 }
 
 .combos-list-stack {
@@ -984,7 +985,7 @@
 .combos-modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(18, 60, 50, 0.35);
+  background: var(--bg-backdrop);
   z-index: 1000;
   display: flex;
   align-items: center;

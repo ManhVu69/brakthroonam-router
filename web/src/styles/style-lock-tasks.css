@@ -217,7 +217,7 @@
 }
 
 .tasks-badge.is-sky {
-  background: var(--accent-sky);
+  background: var(--highlight-sky);
 }
 
 .tasks-badge.is-peach {
@@ -263,7 +263,7 @@
 }
 
 .tasks-combo-badge.is-plan {
-  background: var(--accent-sky);
+  background: var(--highlight-sky);
 }
 
 .tasks-combo-badge.is-review,

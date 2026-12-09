@@ -4,9 +4,10 @@ import {
   HardDrive, Trash2, Wifi, Sliders, Terminal,
   AlertTriangle, RotateCcw, Globe, ShieldCheck, Power,
   Radio, KeyRound, Plus, Copy, Eye, EyeOff, ArrowUpRight,
-  CheckCircle2, Sparkles
+  CheckCircle2, Sparkles, Sun, Moon, Monitor
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import { getStoredThemeMode, setThemeMode, subscribeThemeChanges } from '../utils/theme';
 
 const PROVIDERS = [
   {
@@ -119,6 +120,7 @@ export default function SettingsView({ status, onStatusChange }) {
   const [syncingSkills, setSyncingSkills] = useState(false);
   const [confirmClearLogs, setConfirmClearLogs] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
+  const [themeMode, setThemeModeState] = useState(() => getStoredThemeMode());
 
   const toastTimerRef = useRef(null);
   const copyTimerRef = useRef(null);
@@ -132,7 +134,11 @@ export default function SettingsView({ status, onStatusChange }) {
   }, []);
 
   useEffect(() => {
+    const unsubTheme = subscribeThemeChanges(({ mode }) => {
+      setThemeModeState(mode);
+    });
     return () => {
+      unsubTheme();
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
@@ -1319,6 +1325,54 @@ export default function SettingsView({ status, onStatusChange }) {
                     Đồng bộ nhanh 4 Core Slash Commands toàn cục, dọn dẹp dữ liệu SQLite và kiểm tra thông số runtime.
                   </p>
                 </div>
+              </div>
+            </div>
+
+            {/* Compact Theme Switcher Row */}
+            <div className="settings-subcard settings-theme-row">
+              <div>
+                <div className="settings-field-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span>Giao Diện Hiển Thị</span>
+                  <span className="settings-badge is-muted">Tự động lưu</span>
+                </div>
+                <p className="settings-field-help" style={{ marginTop: '3px' }}>
+                  Chuyển đổi giữa Sáng (Warm Cream), Tối (Deep Moss) hoặc tự động theo hệ điều hành.
+                </p>
+              </div>
+              <div className="settings-segmented" role="group" aria-label="Chế độ giao diện">
+                <button
+                  type="button"
+                  className={`settings-seg-btn ${themeMode === 'light' ? 'is-active' : ''}`}
+                  onClick={(e) => {
+                    setThemeMode('light', e);
+                    showToast('Đã chuyển giao diện: Sáng (Warm Cream)');
+                  }}
+                >
+                  <Sun size={13} />
+                  <span>Sáng</span>
+                </button>
+                <button
+                  type="button"
+                  className={`settings-seg-btn ${themeMode === 'dark' ? 'is-active' : ''}`}
+                  onClick={(e) => {
+                    setThemeMode('dark', e);
+                    showToast('Đã chuyển giao diện: Tối (Deep Moss)');
+                  }}
+                >
+                  <Moon size={13} />
+                  <span>Tối</span>
+                </button>
+                <button
+                  type="button"
+                  className={`settings-seg-btn ${themeMode === 'system' ? 'is-active' : ''}`}
+                  onClick={(e) => {
+                    setThemeMode('system', e);
+                    showToast('Đã chuyển giao diện: Theo máy');
+                  }}
+                >
+                  <Monitor size={13} />
+                  <span>Theo máy</span>
+                </button>
               </div>
             </div>
 

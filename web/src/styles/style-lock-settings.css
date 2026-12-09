@@ -160,6 +160,7 @@
 
 .settings-btn-pill.is-primary:hover:not(:disabled) {
   background: var(--accent-mint);
+  color: var(--ink-on-accent);
 }
 
 .settings-btn-pill.is-mint {
@@ -169,6 +170,7 @@
 
 .settings-btn-pill.is-mint:hover:not(:disabled) {
   background: var(--accent-mint);
+  color: var(--ink-on-accent);
 }
 
 .settings-btn-pill.is-danger {
@@ -252,7 +254,7 @@
 }
 
 .settings-badge.is-sky {
-  background: var(--accent-sky);
+  background: var(--highlight-sky);
 }
 
 .settings-badge.is-peach {
@@ -428,7 +430,7 @@
 }
 
 .settings-card-icon.is-sky {
-  background: var(--accent-sky);
+  background: var(--highlight-sky);
 }
 
 .settings-card-icon.is-peach {
@@ -546,6 +548,14 @@
 .settings-subcard.is-danger {
   background: var(--bg-canvas);
   border: var(--border-width) solid var(--status-danger);
+}
+
+.settings-theme-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
 }
 
 .settings-field-label {

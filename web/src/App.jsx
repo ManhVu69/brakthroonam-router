@@ -10,6 +10,7 @@ import UsageView from './components/UsageView';
 import SettingsView from './components/SettingsView';
 import DonateView from './components/DonateView';
 import ErrorBoundary from './components/ErrorBoundary';
+import { initTheme, subscribeThemeChanges } from './utils/theme';
 
 const VALID_TABS = ['provider', 'gateway', 'quotas', 'skills', 'combos', 'workflow', 'tasks', 'usage', 'settings', 'donate'];
 
@@ -36,7 +37,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', 'light');
+    initTheme();
+    const unsubTheme = subscribeThemeChanges(() => {});
 
     fetchStatus();
 
@@ -46,7 +48,10 @@ export default function App() {
     };
 
     window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    return () => {
+      unsubTheme();
+      window.removeEventListener('hashchange', handleHashChange);
+    };
   }, [fetchStatus]);
 
   const handleSelectTab = (tabId) => {

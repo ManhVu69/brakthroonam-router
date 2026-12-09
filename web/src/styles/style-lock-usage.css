@@ -322,7 +322,7 @@
 }
 
 .usage-kpi-icon.is-sky {
-  background: var(--accent-sky);
+  background: var(--highlight-sky);
 }
 
 .usage-kpi-value {
@@ -423,7 +423,7 @@
 }
 
 .usage-badge.is-sky {
-  background: var(--accent-sky);
+  background: var(--highlight-sky);
 }
 
 .usage-badge.is-peach {

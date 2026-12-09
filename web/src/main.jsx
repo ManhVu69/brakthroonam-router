@@ -12,10 +12,13 @@ import './styles/style-lock-usage.css'
 import './styles/style-lock-donate.css'
 import './styles/style-lock-settings.css'
 import App from './App.jsx'
+import { initTheme } from './utils/theme'
 
 try {
-  document.documentElement.setAttribute('data-theme', 'light');
-} catch (_) {}
+  initTheme();
+} catch {
+  // ignore boot theme error
+}
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

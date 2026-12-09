@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo, Radio, AlertTriangle, Sparkles, Workflow } from 'lucide-react';
+import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo, Radio, AlertTriangle, Sparkles, Workflow, Sun, Moon } from 'lucide-react';
+import { getStoredThemeMode, resolveEffectiveTheme, setThemeMode, subscribeThemeChanges } from '../utils/theme';
 
 export default function Sidebar({ currentTab, setCurrentTab, status }) {
   const [copied, setCopied] = useState(false);
   const [mitmStatus, setMitmStatus] = useState(null);
   const [mitmActivity, setMitmActivity] = useState(null);
+  const [effectiveTheme, setEffectiveTheme] = useState(() => resolveEffectiveTheme(getStoredThemeMode()));
 
   useEffect(() => {
     let es = null;
@@ -36,7 +38,12 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
       };
     } catch (_) {}
 
+    const unsubTheme = subscribeThemeChanges(({ effective }) => {
+      setEffectiveTheme(effective);
+    });
+
     return () => {
+      unsubTheme();
       if (es) es.close();
     };
   }, []);
@@ -82,7 +89,19 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
 
       {/* Navigation Links */}
       <nav className="nav-list">
-        <div className="nav-section-title">CORE NAVIGATION</div>
+        <div className="nav-section-head">
+          <span className="nav-section-title" style={{ padding: 0 }}>CORE NAVIGATION</span>
+          <button
+            type="button"
+            className="sidebar-theme-btn"
+            onClick={(e) => setThemeMode(effectiveTheme === 'dark' ? 'light' : 'dark', e)}
+            title={effectiveTheme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+            aria-label={effectiveTheme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+          >
+            {effectiveTheme === 'dark' ? <Sun size={12} /> : <Moon size={12} />}
+            <span>{effectiveTheme === 'dark' ? 'Sáng' : 'Tối'}</span>
+          </button>
+        </div>
         {navItems.map((item) => {
           const Icon = item.icon;
           const isActive = currentTab === item.id;

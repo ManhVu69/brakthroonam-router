@@ -330,30 +330,30 @@
 }
 
 .quota-tier-tag.tier-ultra {
-  background: #ede9fe;
-  color: #4c1d95;
-  border-color: #5b21b6;
+  background: var(--tier-ultra-bg);
+  color: var(--tier-ultra-ink);
+  border-color: var(--tier-ultra-border);
 }
 
 .quota-tier-tag.tier-pro {
-  background: #dbeafe;
-  color: #1e3a8a;
-  border-color: #1d4ed8;
+  background: var(--tier-pro-bg);
+  color: var(--tier-pro-ink);
+  border-color: var(--tier-pro-border);
 }
 
 .quota-tier-tag.tier-team,
 .quota-tier-tag.tier-business,
 .quota-tier-tag.tier-enterprise {
-  background: #fef3c7;
-  color: #78350f;
-  border-color: #b45309;
+  background: var(--tier-team-bg);
+  color: var(--tier-team-ink);
+  border-color: var(--tier-team-border);
 }
 
 .quota-tier-tag.tier-go,
 .quota-tier-tag.tier-edu {
-  background: #ccfbf1;
-  color: #115e59;
-  border-color: #0f766e;
+  background: var(--tier-go-bg);
+  color: var(--tier-go-ink);
+  border-color: var(--tier-go-border);
 }
 
 .quota-tier-tag.tier-free,

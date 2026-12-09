@@ -1,9 +1,13 @@
-:root {
-  /* Surfaces & Canvas */
+:root,
+:root[data-theme="light"] {
+  /* Surfaces & Canvas (Warm Cream Editorial) */
   --bg-canvas: #fefbf0;
   --bg-surface: #ffffff;
   --bg-surface-muted: #eaf2ed;
   --bg-nav-active: #d7f9bc;
+  --bg-backdrop: rgba(18, 60, 50, 0.38);
+  --bg-qr-pad: #ffffff;
+  --bg-danger-soft: #fee2e2;
 
   /* Ink & Borders */
   --ink-primary: #123c32;
@@ -20,7 +24,23 @@
   --accent-gray: #d4ddd8;
   --highlight-mint: #c4f7c9;
   --highlight-peach: #fde0cf;
+  --highlight-sky: #dbeeff;
+  --ink-on-accent: #123c32;
   --status-danger: #c93b2b;
+
+  /* Tier Badge Tokens */
+  --tier-ultra-bg: #ede9fe;
+  --tier-ultra-ink: #4c1d95;
+  --tier-ultra-border: #5b21b6;
+  --tier-pro-bg: #dbeafe;
+  --tier-pro-ink: #1e3a8a;
+  --tier-pro-border: #1d4ed8;
+  --tier-team-bg: #fef3c7;
+  --tier-team-ink: #78350f;
+  --tier-team-border: #b45309;
+  --tier-go-bg: #ccfbf1;
+  --tier-go-ink: #115e59;
+  --tier-go-border: #0f766e;
 
   /* Typography */
   --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
@@ -53,4 +73,113 @@
   --space-3: 12px;
   --space-4: 16px;
   --space-6: 24px;
+
+  /* Legacy CSS Variable Bridges for shared base styles */
+  --bg-main: var(--bg-canvas);
+  --bg-sidebar: var(--bg-surface);
+  --bg-card: var(--bg-surface);
+  --bg-card-hover: var(--bg-surface-muted);
+  --bg-card-elevated: var(--bg-surface);
+  --bg-input: var(--bg-canvas);
+  --bg-input-hover: var(--bg-surface-muted);
+  --border: var(--border-subtle);
+  --border-hover: var(--border-ink);
+  --border-focus: var(--border-ink);
+  --text-main: var(--ink-primary);
+  --text-muted: var(--ink-secondary);
+  --text-dim: var(--ink-muted);
+}
+
+:root[data-theme="dark"] {
+  /* Surfaces & Canvas (Deep Moss Editorial) */
+  --bg-canvas: #0e1715;
+  --bg-surface: #162420;
+  --bg-surface-muted: #1e302b;
+  --bg-nav-active: #234739;
+  --bg-backdrop: rgba(4, 10, 8, 0.72);
+  --bg-qr-pad: #ffffff;
+  --bg-danger-soft: #432220;
+
+  /* Ink & Borders */
+  --ink-primary: #eef5ef;
+  --ink-secondary: #a6bfb5;
+  --ink-muted: #749187;
+  --border-ink: #466b5e;
+  --border-subtle: #253b35;
+
+  /* Hard Offset Shadow & Highlighter Accents */
+  --accent-mint: #1ec978;
+  --accent-peach: #e39a6e;
+  --accent-sky: #6aa9eb;
+  --accent-gray: #334d45;
+  --highlight-mint: #1c4234;
+  --highlight-peach: #472e23;
+  --highlight-sky: #1c3857;
+  --ink-on-accent: #0e1715;
+  --status-danger: #f06a5b;
+
+  /* Tier Badge Tokens (Dark High Contrast) */
+  --tier-ultra-bg: #2e204f;
+  --tier-ultra-ink: #d8c8ff;
+  --tier-ultra-border: #7c5fd6;
+  --tier-pro-bg: #1a2f4d;
+  --tier-pro-ink: #b8dcff;
+  --tier-pro-border: #4a89dc;
+  --tier-team-bg: #402e14;
+  --tier-team-ink: #fde2a3;
+  --tier-team-border: #c98a2e;
+  --tier-go-bg: #133b38;
+  --tier-go-ink: #99f3e4;
+  --tier-go-border: #2da698;
+
+  /* Re-declare Hard Offset Shadows against Dark tokens */
+  --shadow-mint: 4px 4px 0 0 var(--accent-mint), 4px 4px 0 1.5px var(--border-ink);
+  --shadow-peach: 4px 4px 0 0 var(--accent-peach), 4px 4px 0 1.5px var(--border-ink);
+  --shadow-sky: 4px 4px 0 0 var(--accent-sky), 4px 4px 0 1.5px var(--border-ink);
+  --shadow-gray: 4px 4px 0 0 var(--accent-gray), 4px 4px 0 1.5px var(--border-ink);
+  --shadow-ink-sm: 2px 2px 0 0 var(--border-ink);
+
+  /* Legacy CSS Variable Bridges */
+  --bg-main: var(--bg-canvas);
+  --bg-sidebar: var(--bg-surface);
+  --bg-card: var(--bg-surface);
+  --bg-card-hover: var(--bg-surface-muted);
+  --bg-card-elevated: var(--bg-surface);
+  --bg-input: var(--bg-canvas);
+  --bg-input-hover: var(--bg-surface-muted);
+  --border: var(--border-subtle);
+  --border-hover: var(--border-ink);
+  --border-focus: var(--border-ink);
+  --text-main: var(--ink-primary);
+  --text-muted: var(--ink-secondary);
+  --text-dim: var(--ink-muted);
+}
+
+/* Smooth View Transitions Circular Reveal */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* Suppress element-level CSS transitions during ViewTransition snapshot capture */
+html.theme-instant-snap,
+html.theme-instant-snap *,
+html.theme-instant-snap *::before,
+html.theme-instant-snap *::after {
+  transition: none !important;
+}
+
+/* Transient Fallback Transition (for browsers without View Transitions) */
+html.theme-switching,
+html.theme-switching * {
+  transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease, fill 200ms ease, stroke 200ms ease !important;
 }
