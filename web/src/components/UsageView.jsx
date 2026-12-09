@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   BarChart3, Activity, Layers, UserCheck, RefreshCw, Zap, Clock,
-  Radio, AlertTriangle, Trash2, Search, Server, CheckCircle2, AlertCircle
+  Radio, AlertTriangle, Trash2, Search, Server, CheckCircle2, AlertCircle, Workflow
 } from 'lucide-react';
 import TopologyGraph from './TopologyGraph';
 import CustomSelect from './CustomSelect';
@@ -233,7 +233,7 @@ export default function UsageView() {
       if (logSourceFilter !== 'all' && src !== logSourceFilter) return false;
       if (logStatusFilter !== 'all' && log.status !== logStatusFilter) return false;
       if (q) {
-        const hay = `${log.model || ''} ${log.requested_model || ''} ${log.account_name || ''} ${log.provider || ''}`.toLowerCase();
+        const hay = `${log.model || ''} ${log.requested_model || ''} ${log.account_name || ''} ${log.provider || ''} ${log.flow_slug || ''} ${log.flow_step || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -272,6 +272,7 @@ export default function UsageView() {
   const breakdownRows = useMemo(() => {
     if (breakdownTab === 'account') return summary?.byAccount || [];
     if (breakdownTab === 'model') return summary?.byModel || [];
+    if (breakdownTab === 'flow') return summary?.byFlow || [];
     return summary?.byProvider || [];
   }, [breakdownTab, summary]);
 
@@ -647,6 +648,14 @@ export default function UsageView() {
               <Server size={13} />
               <span>Theo Provider</span>
             </button>
+            <button
+              type="button"
+              className={`usage-btn-pill is-sm ${breakdownTab === 'flow' ? 'is-active' : ''}`}
+              onClick={() => setBreakdownTab('flow')}
+            >
+              <Workflow size={13} />
+              <span>Theo Flow</span>
+            </button>
           </div>
 
           <span className="usage-panel-meta">
@@ -668,9 +677,12 @@ export default function UsageView() {
                       ? 'Tài khoản (Gmail)'
                       : breakdownTab === 'model'
                       ? 'Model'
+                      : breakdownTab === 'flow'
+                      ? 'Flow (/flow)'
                       : 'Provider'}
                   </th>
-                  {breakdownTab !== 'provider' && <th>Provider</th>}
+                  {breakdownTab === 'flow' && <th>Tỷ lệ OK</th>}
+                  {breakdownTab !== 'provider' && breakdownTab !== 'flow' && <th>Provider</th>}
                   <th>Số Requests</th>
                   <th>Prompt Tokens</th>
                   <th>Completion Tokens</th>
@@ -684,8 +696,12 @@ export default function UsageView() {
                     ? `${row.account_id}-${row.account_name}-${row.provider}`
                     : breakdownTab === 'model'
                     ? `${row.model}-${row.provider}`
+                    : breakdownTab === 'flow'
+                    ? `flow-${row.flow_slug || 'untagged'}`
                     : row.provider;
                   const rowTokens = Number(row.total_tokens || 0);
+                  const rowReqs = Number(row.requests || 0);
+                  const flowOkPct = rowReqs > 0 ? Math.round((Number(row.ok_requests || 0) / rowReqs) * 100) : 100;
                   const sharePct = totalTokensOverall > 0 ? Math.round((rowTokens / totalTokensOverall) * 100) : 0;
                   const barPct = breakdownMaxTokens > 0 ? Math.max(rowTokens > 0 ? 4 : 0, Math.round((rowTokens / breakdownMaxTokens) * 100)) : 0;
 
@@ -696,9 +712,20 @@ export default function UsageView() {
                           ? row.account_name
                           : breakdownTab === 'model'
                           ? row.model
+                          : breakdownTab === 'flow'
+                          ? (row.flow_slug && row.flow_slug !== 'untagged'
+                            ? <span className="usage-badge is-mono is-mint">/flow {row.flow_slug}</span>
+                            : <span style={{ color: 'var(--ink-secondary)' }}>Trực tiếp (Không gắn Flow)</span>)
                           : row.provider}
                       </td>
-                      {breakdownTab !== 'provider' && (
+                      {breakdownTab === 'flow' && (
+                        <td>
+                          <span className={`usage-badge is-mono ${flowOkPct >= 90 ? 'is-mint' : 'is-sky'}`}>
+                            {flowOkPct}% OK
+                          </span>
+                        </td>
+                      )}
+                      {breakdownTab !== 'provider' && breakdownTab !== 'flow' && (
                         <td>
                           <span className="usage-badge is-mono is-muted">{row.provider}</span>
                         </td>
@@ -791,7 +818,7 @@ export default function UsageView() {
                 className="usage-search-input"
                 value={logSearch}
                 onChange={(e) => setLogSearch(e.target.value)}
-                placeholder="Tìm model, email, provider..."
+                placeholder="Tìm model, /flow, email, provider..."
               />
             </div>
           </div>
@@ -852,6 +879,11 @@ export default function UsageView() {
                               ? `${log.requested_model} ➔ ${log.model}`
                               : log.model}
                           </span>
+                          {log.flow_slug && (
+                            <span className="usage-badge is-mono is-mint">
+                              /flow {log.flow_slug}{log.flow_step ? `:${log.flow_step}` : ''}
+                            </span>
+                          )}
                           {log.is_downgraded ? (
                             <span className="usage-badge is-danger">
                               <AlertTriangle size={11} /> Hạ model

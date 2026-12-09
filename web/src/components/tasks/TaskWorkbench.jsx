@@ -82,9 +82,10 @@ export default function TaskWorkbench({
               Bước {selectedStage.stageIndex}/{pipelineStages.length || 1}
             </span>
             <h2 className="tasks-stage-detail-title">{selectedStage.name}</h2>
-            {selectedStage.model && (
-              <span className="tasks-mono-chip">{selectedStage.model}</span>
-            )}
+            {selectedStage.model &&
+              selectedStage.model.trim().toLowerCase() !== String(selectedStage.combo || '').trim().toLowerCase() && (
+                <span className="tasks-mono-chip">{selectedStage.model}</span>
+              )}
             {selectedStage.combo && (
               <span className={`tasks-combo-badge ${comboTheme.variantClass}`}>
                 {selectedStage.combo}

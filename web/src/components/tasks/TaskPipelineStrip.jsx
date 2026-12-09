@@ -73,9 +73,10 @@ export default function TaskPipelineStrip({
             <span className={`tasks-combo-badge ${comboTheme.variantClass}`}>
               <ComboIcon size={11} />
               <span>{parentCombo.id}</span>
-              {parentCombo.model && (
-                <span className="tasks-combo-model">• {parentCombo.model}</span>
-              )}
+              {parentCombo.model &&
+                parentCombo.model.trim().toLowerCase() !== String(parentCombo.id || '').trim().toLowerCase() && (
+                  <span className="tasks-combo-model">• {parentCombo.model}</span>
+                )}
             </span>
           )}
 
