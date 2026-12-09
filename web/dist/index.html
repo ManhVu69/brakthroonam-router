@@ -8,11 +8,22 @@
     <meta name="site-kind" content="software" />
     <meta name="description" content="Brakthroonam Router - Local AI Gateway & Multi-Provider Fallback" />
     <title>Brakthroonam Router • Local Gateway</title>
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('ai_router_theme_mode') || 'light';
+          var dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var theme = dark ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.style.colorScheme = theme;
+        } catch (_) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <script type="module" crossorigin src="/assets/index-B-6fqdPk.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DBeVUnyG.css">
+    <script type="module" crossorigin src="/assets/index--90k-2vF.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-hE_JO0If.css">
   </head>
   <body>
     <div id="root"></div>
