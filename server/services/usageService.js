@@ -4,6 +4,7 @@ const os = require('os');
 const { execSync } = require('child_process');
 const Database = require('better-sqlite3');
 const { getDb } = require('../db');
+const { resolveFlowCommand } = require('./workflowService');
 
 // In-memory active request tracking for real-time Topology Graph
 const activeRequests = new Map();
@@ -107,14 +108,123 @@ function roleToCombo(role = '') {
   if (r.includes('review')) return 'combo-review';
   if (r.includes('test')) return 'combo-test';
   if (r.includes('plan')) return 'combo-plan';
-  if (r.includes('ask')) return 'combo-ask';
+  if (r.includes('ask') || r.includes('advisor')) return 'combo-ask';
   return 'combo-code';
+}
+
+function mapStepKeyToAgentRole(stepKey = '') {
+  const key = String(stepKey || '').toLowerCase();
+  if (key.includes('plan') || key.includes('spec') || key.includes('debug')) return 'planner';
+  if (key.includes('test') || key.includes('security')) return 'tester';
+  if (key.includes('review')) return 'reviewer';
+  if (key.includes('ask') || key.includes('docs')) return 'advisor';
+  if (key.includes('code') || key.includes('deploy')) return 'coder';
+  return null;
+}
+
+function cleanToolArgValue(val) {
+  if (typeof val !== 'string') return val;
+  try {
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith('{') && val.endsWith('}')) ||
+      (val.startsWith('[') && val.endsWith(']'))
+    ) {
+      return JSON.parse(val);
+    }
+  } catch {}
+  return val;
+}
+
+function isPlanArtifactPath(filePath = '') {
+  const p = String(filePath || '').trim();
+  if (!p) return false;
+  const inBrain = /[\\\/]\.gemini[\\\/]antigravity[\\\/]brain[\\\/]/i.test(p);
+  const inPlansMd = /[\\\/]plans[\\\/].+\.md$/i.test(p);
+  return inBrain || inPlansMd;
+}
+
+function isBuildOrTestCommand(cmdStr = '') {
+  return /\b(build|compile|test|lint|oxlint|eslint|check|vitest|jest|tsc|pytest|cargo\s+test|go\s+test)\b|tests[\\\/]/i.test(String(cmdStr || ''));
+}
+
+function isCodeEditToolCall(tc) {
+  if (!tc) return false;
+  if (tc.name === 'edit_file') return true;
+  if (tc.name === 'write_file') {
+    const args = tc.args || tc.parameters || {};
+    return !isPlanArtifactPath(cleanToolArgValue(args.Path) || '');
+  }
+  return false;
+}
+
+function isBuildOrTestToolCall(tc) {
+  if (!tc || tc.name !== 'run_command') return false;
+  const args = tc.args || tc.parameters || {};
+  const cmd = cleanToolArgValue(args.CommandLine) || cleanToolArgValue(args.toolSummary) || '';
+  return isBuildOrTestCommand(cmd);
+}
+
+function isReviewToolCall(tc) {
+  if (!tc || !tc.name) return false;
+  const name = String(tc.name);
+  if (name.includes('browser') || name.includes('webview')) return true;
+  const args = tc.args || tc.parameters || {};
+  if (name === 'read_file') {
+    const rawPath = String(cleanToolArgValue(args.Path) || '');
+    return /browser_evidence|screenshot/i.test(rawPath);
+  }
+  if (name === 'invoke_subagent') {
+    const meta = `${cleanToolArgValue(args.TypeName) || ''} ${cleanToolArgValue(args.Role) || ''}`;
+    return /browser|review|inspect|verify|qa/i.test(meta);
+  }
+  return false;
+}
+
+function isSubagentTranscriptFile(transFile) {
+  let fd = null;
+  try {
+    if (!fs.existsSync(transFile)) return false;
+    fd = fs.openSync(transFile, 'r');
+    const buf = Buffer.alloc(512);
+    const bytesRead = fs.readSync(fd, buf, 0, 512, 0);
+    fs.closeSync(fd);
+    fd = null;
+    const chunk = buf.toString('utf8', 0, bytesRead);
+    return chunk.includes('"source":"SYSTEM"') && chunk.includes('sender=');
+  } catch {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    return false;
+  }
+}
+
+function classifyStepToolCallsRole(toolCalls = [], {
+  hasCodeEditInTurn = false,
+  hasTestRunInTurn = false,
+  isReadOnlyFlow = false
+} = {}) {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0 || isReadOnlyFlow) {
+    return null;
+  }
+  if (toolCalls.some(isCodeEditToolCall)) {
+    return 'coder';
+  }
+  if (toolCalls.some(isBuildOrTestToolCall)) {
+    return 'tester';
+  }
+  if (toolCalls.some(isReviewToolCall) && (hasCodeEditInTurn || hasTestRunInTurn)) {
+    return 'reviewer';
+  }
+  return null;
 }
 
 function detectRoleFromTranscript(lines) {
   if (!Array.isArray(lines) || lines.length === 0) return null;
   let detectedRole = null;
   let detectedSummary = '';
+  let detectedFlowSlug = null;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     try {
@@ -124,20 +234,43 @@ function detectRoleFromTranscript(lines) {
       // Strictly verify this is a real user prompt, NOT a tool output echoing user request text
       if (s.source !== 'USER_EXPLICIT' && s.type !== 'USER_INPUT') continue;
 
-      const content = (s.content || '').toLowerCase();
+      const rawContent = String(s.content || '');
+      const content = rawContent.toLowerCase();
+
+      const flowMatch = rawContent.match(/(?:^|\s)([/#]flow(?=$|[\s:])[^\r\n]*)/i);
+      if (flowMatch) {
+        const normalized = flowMatch[1].replace(/^#flow\b/i, '/flow').trim();
+        const resolved = resolveFlowCommand(normalized);
+        if (resolved && resolved.matched) {
+          detectedFlowSlug = resolved.flowSlug || 'custom';
+          const firstKey = resolved.steps?.[0]?.key || '';
+          detectedRole = mapStepKeyToAgentRole(firstKey) || (detectedFlowSlug === 'todo' ? 'todo' : 'coder');
+          detectedSummary = resolved.flowName
+            ? `Điều phối /flow ${detectedFlowSlug} (${resolved.flowName})`
+            : 'Điều phối Multi-Flow (/flow)';
+          break;
+        }
+        detectedFlowSlug = 'custom';
+        detectedRole = 'coder';
+        detectedSummary = 'Điều phối Multi-Flow (/flow)';
+        break;
+      }
 
       if (content.includes('/todo') || content.includes('#todo')) {
         detectedRole = 'todo';
+        detectedFlowSlug = 'todo';
         detectedSummary = 'Chu trình phát triển toàn diện (/todo)';
         break;
       }
       if (content.includes('/ask') || content.includes('#ask') || content.includes('ck:ask')) {
         detectedRole = 'ask';
+        detectedFlowSlug = 'ask';
         detectedSummary = 'Tư vấn kỹ thuật chuyên sâu qua 4 chuyên gia kiến trúc (/ask)';
         break;
       }
       if (content.includes('/planning') || content.includes('#planning') || content.includes('ck:plan')) {
         detectedRole = 'planner';
+        detectedFlowSlug = 'planning';
         detectedSummary = 'Thiết kế kiến trúc & lập kế hoạch (/planning)';
         break;
       }
@@ -153,17 +286,18 @@ function detectRoleFromTranscript(lines) {
       }
       if (content.includes('/fix') || content.includes('#fix')) {
         detectedRole = 'coder';
+        detectedFlowSlug = 'fix';
         detectedSummary = 'Sửa lỗi & khắc phục bug theo vết (/fix)';
         break;
       }
     } catch {}
   }
 
-  return detectedRole ? { role: detectedRole, summary: detectedSummary } : null;
+  return detectedRole ? { role: detectedRole, summary: detectedSummary, flowSlug: detectedFlowSlug } : null;
 }
 
 function detectAntigravityLiveSession() {
-  const baseDir = path.join(os.homedir(), '.gemini', 'antigravity');
+  const baseDir = path.join(process.env.AI_ROUTER_HOME_DIR || os.homedir(), '.gemini', 'antigravity');
   const brainDir = path.join(baseDir, 'brain');
   if (!fs.existsSync(brainDir)) return null;
 
@@ -178,6 +312,7 @@ function detectAntigravityLiveSession() {
     for (const d of dirs) {
       const transFile = path.join(brainDir, d, '.system_generated', 'logs', 'transcript.jsonl');
       if (fs.existsSync(transFile)) {
+        if (isSubagentTranscriptFile(transFile)) continue;
         try {
           const stat = fs.statSync(transFile);
           if (stat.mtimeMs > newestMtime) {
@@ -262,50 +397,94 @@ function detectAntigravityLiveSession() {
         const l = lines[i];
         if (!l.includes('USER_INPUT') && !l.includes('USER_EXPLICIT')) continue;
         const s = JSON.parse(l);
-        if (s.source === 'USER_EXPLICIT' || s.type === 'USER_INPUT') {
+        if ((s.source === 'USER_EXPLICIT' || s.type === 'USER_INPUT') && s.source !== 'MODEL') {
           lastUserStepIdx = i;
           break;
         }
       } catch {}
     }
 
-    if (!phaseDetected) {
-      const transRole = detectRoleFromTranscript(lines);
-      if (transRole) {
-        role = transRole.role;
-        promptPreview = transRole.summary;
-      }
+    const transRole = detectRoleFromTranscript(lines);
+    if (!phaseDetected && transRole) {
+      role = transRole.role;
+      promptPreview = transRole.summary;
     }
 
-    // 3. Dynamic Real-time Phase Resolution from recent tool calls (ONLY in the current turn)
-    const scanStart = Math.max(lastUserStepIdx >= 0 ? lastUserStepIdx : 0, lines.length - 15);
-    for (let i = lines.length - 1; i >= scanStart; i--) {
-      try {
-        const s = JSON.parse(lines[i]);
-        const toolStr = (JSON.stringify(s.tool_calls || '') + ' ' + (s.thinking || '') + ' ' + (s.content || '')).toLowerCase();
+    // 3. Scan current turn for explicit [FLOW:...] markers and structured tool_calls
+    const turnStart = lastUserStepIdx >= 0 ? lastUserStepIdx : Math.max(0, lines.length - 25);
+    const markerRe = /\[FLOW:([a-z0-9_-]+)\s*[·\-|]\s*B(?:ước|uoc)\s*\d+\s*\/\s*\d+\s*:\s*([a-z0-9_-]+)\]/i;
+    let markerDetected = false;
+    let markerStepKey = null;
 
-        // Check if currently taking screenshots, reading png, or reviewing
-        if (toolStr.includes('screenshot') || toolStr.includes('.png') || toolStr.includes('reviewer') || toolStr.includes('thẩm định')) {
-          role = 'reviewer';
-          promptPreview = 'Thẩm định mã nguồn & chụp ảnh màn hình kiểm chứng (/review)';
-          phaseDetected = true;
-          break;
-        }
-        // Check if currently running tests / build
-        if (toolStr.includes('npm test') || toolStr.includes('npm run build') || toolStr.includes('vitest') || toolStr.includes('pytest') || toolStr.includes('kiểm thử')) {
-          role = 'tester';
-          promptPreview = 'Chạy kiểm thử tự động, build verification & linter (/test)';
-          phaseDetected = true;
-          break;
-        }
-        // Check if currently writing or editing files
-        if (toolStr.includes('edit_file') || toolStr.includes('write_file')) {
-          role = 'coder';
-          promptPreview = 'Lập trình & chỉnh sửa mã nguồn (/code)';
-          phaseDetected = true;
+    for (let i = lines.length - 1; i >= turnStart; i--) {
+      const l = lines[i];
+      if (!l.includes('[FLOW:')) continue;
+      try {
+        const s = JSON.parse(l);
+        const content = typeof s.content === 'string' ? s.content : '';
+        const match = content.match(markerRe);
+        if (match) {
+          markerStepKey = String(match[2] || '').toLowerCase();
           break;
         }
       } catch {}
+    }
+
+    if (!phaseDetected && markerStepKey) {
+      const markerRole = mapStepKeyToAgentRole(markerStepKey);
+      if (markerRole) {
+        role = markerRole;
+        promptPreview = `Đang thực thi bước ${markerStepKey} (/flow)`;
+        markerDetected = true;
+      }
+    }
+
+    const isReadOnlyFlow = Boolean(
+      transRole?.flowSlug === 'ask' ||
+      transRole?.flowSlug === 'planning' ||
+      role === 'ask' ||
+      role === 'advisor'
+    );
+
+    const turnToolSteps = [];
+    let hasCodeEditInTurn = false;
+    let hasTestRunInTurn = false;
+
+    for (let i = turnStart; i < lines.length; i++) {
+      try {
+        const s = JSON.parse(lines[i]);
+        if ((s.source === 'MODEL' || s.type === 'PLANNER_RESPONSE') && Array.isArray(s.tool_calls) && s.tool_calls.length > 0) {
+          turnToolSteps.push(s.tool_calls);
+          if (s.tool_calls.some(isCodeEditToolCall)) {
+            hasCodeEditInTurn = true;
+          }
+          if (s.tool_calls.some((tc) => isBuildOrTestToolCall(tc) || (hasCodeEditInTurn && tc?.name === 'run_command'))) {
+            hasTestRunInTurn = true;
+          }
+        }
+      } catch {}
+    }
+
+    if (!phaseDetected && !markerDetected) {
+      for (let i = turnToolSteps.length - 1; i >= 0; i--) {
+        const inferredRole = classifyStepToolCallsRole(turnToolSteps[i], {
+          hasCodeEditInTurn,
+          hasTestRunInTurn,
+          isReadOnlyFlow
+        });
+        if (inferredRole) {
+          role = inferredRole;
+          if (inferredRole === 'coder') {
+            promptPreview = 'Lập trình & chỉnh sửa mã nguồn (/code)';
+          } else if (inferredRole === 'tester') {
+            promptPreview = 'Chạy kiểm thử tự động, build verification & linter (/test)';
+          } else if (inferredRole === 'reviewer') {
+            promptPreview = 'Thẩm định mã nguồn & kiểm chứng kết quả (/review)';
+          }
+          phaseDetected = true;
+          break;
+        }
+      }
     }
 
     if (role === 'todo') {
@@ -358,7 +537,7 @@ function syncAntigravityUsage(options = {}) {
   if (!force && (now - lastAgSyncTime < 3000)) return;
   lastAgSyncTime = now;
 
-  const baseDir = path.join(os.homedir(), '.gemini', 'antigravity');
+  const baseDir = path.join(process.env.AI_ROUTER_HOME_DIR || os.homedir(), '.gemini', 'antigravity');
   const brainDir = overrideBrainDir || path.join(baseDir, 'brain');
   if (!fs.existsSync(brainDir)) return;
 
@@ -438,8 +617,9 @@ function syncAntigravityUsage(options = {}) {
   const insertStmt = db.prepare(`
     INSERT INTO usage_logs (
       timestamp, provider, account_id, account_name, model, requested_model, agent_role,
-      prompt_tokens, completion_tokens, total_tokens, duration_ms, status, source, external_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      prompt_tokens, completion_tokens, total_tokens, duration_ms, status, source, external_id,
+      flow_slug, flow_step
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   try {
@@ -469,13 +649,51 @@ function syncAntigravityUsage(options = {}) {
       const transRole = detectRoleFromTranscript(lines);
       let convRole = transRole?.role || pipelineRole;
       if (convRole === 'todo') convRole = 'planner';
+      const convFlowSlug = transRole?.flowSlug || null;
+      let turnRole = convRole;
+      let turnFlowSlug = convFlowSlug;
+      let activeMarkerStep = null;
+      let activeMarkerSlug = convFlowSlug;
+      let hasCodeEditInTurn = false;
+      let hasTestRunInTurn = false;
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
+        if (line.includes('USER_INPUT') || line.includes('USER_EXPLICIT')) {
+          try {
+            const userStep = JSON.parse(line);
+            if ((userStep.source === 'USER_EXPLICIT' || userStep.type === 'USER_INPUT') && userStep.source !== 'MODEL') {
+              hasCodeEditInTurn = false;
+              hasTestRunInTurn = false;
+              activeMarkerStep = null;
+              const lineRole = detectRoleFromTranscript([line]);
+              if (lineRole) {
+                turnRole = lineRole.role === 'todo' ? 'planner' : lineRole.role;
+                turnFlowSlug = lineRole.flowSlug || convFlowSlug;
+                activeMarkerSlug = lineRole.flowSlug || convFlowSlug;
+              }
+            }
+          } catch {}
+        }
+        if (line.includes('[FLOW:')) {
+          const markerMatch = line.match(/\[FLOW:([a-z0-9_-]+)\s*[·\-|]\s*B(?:ước|uoc)\s*\d+\s*\/\s*\d+\s*:\s*([a-z0-9_-]+)\]/i);
+          if (markerMatch) {
+            activeMarkerSlug = String(markerMatch[1] || '').toLowerCase() || activeMarkerSlug;
+            activeMarkerStep = String(markerMatch[2] || '').toLowerCase() || null;
+          }
+        }
         if (!line.includes('"PLANNER_RESPONSE"') && !line.includes('"input_tokens"')) continue;
 
         try {
           const step = JSON.parse(line);
+          if (step.source === 'MODEL' && Array.isArray(step.tool_calls) && step.tool_calls.length > 0) {
+            if (step.tool_calls.some(isCodeEditToolCall)) {
+              hasCodeEditInTurn = true;
+            }
+            if (step.tool_calls.some((tc) => isBuildOrTestToolCall(tc) || (hasCodeEditInTurn && tc?.name === 'run_command'))) {
+              hasTestRunInTurn = true;
+            }
+          }
           if (step.source === 'MODEL' && (step.input_tokens || step.output_tokens)) {
             const extId = `ag-${d}-${step.step_index}`;
             const exists = checkStmt.get(extId);
@@ -493,15 +711,20 @@ function syncAntigravityUsage(options = {}) {
                 continue;
               }
 
-              let stepRole = convRole;
-              const toolStr = JSON.stringify(step.tool_calls || '').toLowerCase();
-              if (toolStr.includes('screenshot') || toolStr.includes('.png') || toolStr.includes('reviewer') || toolStr.includes('thẩm định')) {
-                stepRole = 'reviewer';
-              } else if (toolStr.includes('npm test') || toolStr.includes('npm run build') || toolStr.includes('vitest') || toolStr.includes('pytest') || toolStr.includes('kiểm thử')) {
-                stepRole = 'tester';
-              } else if (toolStr.includes('edit_file') || toolStr.includes('write_file')) {
-                stepRole = 'coder';
-              }
+              const isReadOnlyTurn = Boolean(
+                activeMarkerSlug === 'ask' ||
+                activeMarkerSlug === 'planning' ||
+                turnFlowSlug === 'ask' ||
+                turnFlowSlug === 'planning' ||
+                turnRole === 'ask' ||
+                turnRole === 'advisor'
+              );
+              const inferredRole = classifyStepToolCallsRole(step.tool_calls, {
+                hasCodeEditInTurn,
+                hasTestRunInTurn,
+                isReadOnlyFlow: isReadOnlyTurn
+              });
+              const stepRole = mapStepKeyToAgentRole(activeMarkerStep) || inferredRole || turnRole;
 
               toInsert.push({
                 ts,
@@ -510,7 +733,9 @@ function syncAntigravityUsage(options = {}) {
                 pTokens,
                 cTokens,
                 tTokens,
-                extId
+                extId,
+                flowSlug: activeMarkerSlug,
+                flowStep: activeMarkerStep
               });
             }
           }
@@ -535,7 +760,9 @@ function syncAntigravityUsage(options = {}) {
             0,
             'ok',
             'transcript',
-            item.extId
+            item.extId,
+            item.flowSlug || null,
+            item.flowStep || null
           );
         }
       });
@@ -663,18 +890,31 @@ function logUsage({
   http_status = 200,
   attempts_json = null,
   is_downgraded = 0,
+  flow_slug = null,
+  flow_step = null,
   timestamp = null
 }) {
   const db = getDb();
   const total_tokens = prompt_tokens + completion_tokens;
   const tsIso = normalizeIsoTimestamp(timestamp);
+
+  let resolvedFlowSlug = flow_slug ? String(flow_slug).trim().toLowerCase() : null;
+  let resolvedFlowStep = flow_step ? String(flow_step).trim().toLowerCase() : null;
+  if (!resolvedFlowSlug && typeof requested_model === 'string' && /^flow:/i.test(requested_model.trim())) {
+    const parts = requested_model.trim().slice(5).split(':');
+    resolvedFlowSlug = parts[0] ? parts[0].trim().toLowerCase() : null;
+    if (!resolvedFlowStep && parts[1]) {
+      resolvedFlowStep = parts[1].trim().toLowerCase();
+    }
+  }
+
   db.prepare(`
     INSERT INTO usage_logs (
       timestamp, provider, account_id, account_name, model, requested_model, agent_role,
       prompt_tokens, completion_tokens, total_tokens,
       duration_ms, status, source, original_account, account_tier,
-      swap_reason, http_status, attempts_json, is_downgraded
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      swap_reason, http_status, attempts_json, is_downgraded, flow_slug, flow_step
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     tsIso,
     provider,
@@ -694,7 +934,9 @@ function logUsage({
     swap_reason,
     http_status,
     attempts_json,
-    is_downgraded ? 1 : 0
+    is_downgraded ? 1 : 0,
+    resolvedFlowSlug,
+    resolvedFlowStep
   );
 }
 
@@ -774,12 +1016,28 @@ function getUsageSummary() {
     ORDER BY total_tokens DESC
   `).all();
 
+  // Breakdown by /flow slug
+  const byFlow = db.prepare(`
+    SELECT
+      COALESCE(NULLIF(flow_slug, ''), 'untagged') as flow_slug,
+      COUNT(*) as requests,
+      SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) as ok_requests,
+      COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
+      COALESCE(SUM(completion_tokens), 0) as completion_tokens,
+      COALESCE(SUM(total_tokens), 0) as total_tokens,
+      MAX(timestamp) as last_used
+    FROM usage_logs
+    GROUP BY COALESCE(NULLIF(flow_slug, ''), 'untagged')
+    ORDER BY total_tokens DESC
+  `).all();
+
   return {
     totals,
     byModel,
     byAccount,
     byProvider,
     bySource,
+    byFlow,
     activeRequests: getActiveRequests()
   };
 }
@@ -799,6 +1057,10 @@ function getRecentLogs(limit = 50, filters = {}) {
     where.push('provider = ?');
     params.push(String(filters.provider));
   }
+  if (filters && filters.flow_slug && filters.flow_slug !== 'all') {
+    where.push("COALESCE(NULLIF(flow_slug, ''), 'untagged') = ?");
+    params.push(String(filters.flow_slug));
+  }
   if (filters && (filters.status === 'ok' || filters.status === 'error')) {
     where.push('status = ?');
     params.push(filters.status);
@@ -806,14 +1068,14 @@ function getRecentLogs(limit = 50, filters = {}) {
   const q = filters && typeof filters.q === 'string' ? filters.q.trim().toLowerCase() : '';
   if (q) {
     const like = `%${q}%`;
-    where.push("(LOWER(model) LIKE ? OR LOWER(COALESCE(requested_model, '')) LIKE ? OR LOWER(account_name) LIKE ? OR LOWER(provider) LIKE ?)");
-    params.push(like, like, like, like);
+    where.push("(LOWER(model) LIKE ? OR LOWER(COALESCE(requested_model, '')) LIKE ? OR LOWER(account_name) LIKE ? OR LOWER(provider) LIKE ? OR LOWER(COALESCE(flow_slug, '')) LIKE ? OR LOWER(COALESCE(flow_step, '')) LIKE ?)");
+    params.push(like, like, like, like, like, like);
   }
 
   const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
   return db.prepare(`
     SELECT id, timestamp, provider, account_id, account_name, model,
-           requested_model, agent_role,
+           requested_model, agent_role, flow_slug, flow_step,
            prompt_tokens, completion_tokens, total_tokens, duration_ms, status, external_id,
            source, original_account, account_tier, swap_reason, http_status, attempts_json, is_downgraded
     FROM usage_logs
@@ -848,6 +1110,9 @@ module.exports = {
   removeActiveRequest,
   getActiveRequests,
   detectRunningAgents,
+  detectRoleFromTranscript,
+  detectAntigravityLiveSession,
+  roleToCombo,
   logUsage,
   getUsageSummary,
   getRecentLogs,

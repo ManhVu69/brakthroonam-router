@@ -594,9 +594,15 @@ function syncCodexAgentsRules() {
   const paths = getTargetPaths();
   const codexRulesPath = path.join(getHomeDir(), '.codex', 'AGENTS_RULES.md');
   const codexSkillsDir = paths.codex;
-  if (!fs.existsSync(codexSkillsDir)) return;
+  if (!fs.existsSync(codexSkillsDir)) {
+    if (fs.existsSync(codexRulesPath)) {
+      fs.rmSync(codexRulesPath, { force: true });
+    }
+    return;
+  }
 
   const sections = [];
+  const commandLabels = [];
   const titles = {
     todo: '## 1. /todo (Feature Pipeline)',
     fix: '## 2. /fix (Bug Fixing Loop)',
@@ -608,12 +614,20 @@ function syncCodexAgentsRules() {
     const skillFile = path.join(codexSkillsDir, id, 'SKILL.md');
     if (fs.existsSync(skillFile)) {
       sections.push(`${titles[id]}\n${fs.readFileSync(skillFile, 'utf8')}`);
+      commandLabels.push(`/${id}`);
     }
+  }
+
+  const flowSkillFile = path.join(codexSkillsDir, 'flow', 'SKILL.md');
+  if (fs.existsSync(flowSkillFile)) {
+    sections.push(`## 5. /flow (Multi-Flow Orchestrator)\n${fs.readFileSync(flowSkillFile, 'utf8')}`);
+    commandLabels.push('/flow');
   }
 
   if (sections.length > 0) {
     fs.mkdirSync(path.dirname(codexRulesPath), { recursive: true });
-    const content = `# BRAKTHROONAM ROUTER AGENT COMMAND RULES (/todo, /fix, /planning, /ask)\n\n${sections.join('\n\n')}\n`;
+    const headerList = commandLabels.length > 0 ? commandLabels.join(', ') : '/todo, /fix, /planning, /ask';
+    const content = `# BRAKTHROONAM ROUTER AGENT COMMAND RULES (${headerList})\n\n${sections.join('\n\n')}\n`;
     fs.writeFileSync(codexRulesPath, content, 'utf8');
   } else if (fs.existsSync(codexRulesPath)) {
     fs.rmSync(codexRulesPath, { force: true });
@@ -1424,6 +1438,7 @@ module.exports = {
   parseSkillMarkdown,
   buildSkillMarkdown,
   syncSkills,
+  syncCodexAgentsRules,
   syncAllGlobalSkills,
   getGlobalSkillsStatus,
   listAllGlobalSkills,

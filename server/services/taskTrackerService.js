@@ -1,6 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { resolveFlowCommand } = require('./workflowService');
+const { getComboByName, ROLE_COMBO_MAP } = require('./comboService');
+const { loadRoles } = require('./skillSyncService');
 
 const CACHE_MAX_ENTRIES = 200;
 const subagentFlagCache = new Map();
@@ -19,6 +22,52 @@ function getAntigravityBaseDir() {
 function clearSessionCache() {
   subagentFlagCache.clear();
   sessionParseCache.clear();
+}
+
+/**
+ * Resolve the primary model configured for a combo (SQLite combos -> agent roles -> fallback).
+ * Never echoes the combo name itself as the model ID.
+ */
+function resolveModelForCombo(comboName, fallbackModel = '') {
+  const cleanCombo = String(comboName || '').trim();
+  const cleanFallback = String(fallbackModel || '').trim();
+  if (!cleanCombo) return cleanFallback;
+
+  try {
+    const combo = getComboByName(cleanCombo);
+    if (combo && Array.isArray(combo.models) && combo.models.length > 0) {
+      const primary = String(combo.models[0] || '').trim();
+      if (primary && primary.toLowerCase() !== cleanCombo.toLowerCase()) {
+        return primary;
+      }
+    }
+  } catch {}
+
+  const mapping = ROLE_COMBO_MAP && ROLE_COMBO_MAP[cleanCombo];
+  if (mapping) {
+    try {
+      const roles = loadRoles();
+      if (roles && typeof roles === 'object') {
+        for (const roleKey of mapping.roleKeys || []) {
+          const roleModel = String(roles[roleKey]?.primaryModel || '').trim();
+          if (roleModel && roleModel.toLowerCase() !== cleanCombo.toLowerCase()) {
+            return roleModel;
+          }
+        }
+        if (mapping.policyField) {
+          const policyModel = String(roles.pipelinePolicy?.[mapping.policyField] || '').trim();
+          if (policyModel && policyModel.toLowerCase() !== cleanCombo.toLowerCase()) {
+            return policyModel;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (cleanFallback && cleanFallback.toLowerCase() !== cleanCombo.toLowerCase()) {
+    return cleanFallback;
+  }
+  return '';
 }
 
 /**
@@ -126,10 +175,26 @@ function isSubagentConversation(baseDir, convId) {
 }
 
 /**
- * Detect command type (/todo, /fix, /ask, /planning) from a user prompt.
+ * Extract /flow command metadata (either registered flow or ad-hoc chain) if prompt invokes /flow.
+ */
+function detectFlowMeta(prompt = '') {
+  if (!prompt) return null;
+  const flowMatch = String(prompt).match(/(?:^|\s)([/#]flow(?=$|[\s:])[^\r\n]*)/i);
+  if (!flowMatch) return null;
+  const normalizedCmd = flowMatch[1].replace(/^#flow\b/i, '/flow').trim();
+  const resolved = resolveFlowCommand(normalizedCmd);
+  return resolved;
+}
+
+/**
+ * Detect command type (/flow ..., /todo, /fix, /ask, /planning) from a user prompt.
  */
 function detectCommandType(prompt = '') {
   if (!prompt) return '/todo';
+  const flowMeta = detectFlowMeta(prompt);
+  if (flowMeta && flowMeta.matched) {
+    return flowMeta.commandType || '/flow';
+  }
   if (/\/(fix)\b|#(fix)\b/i.test(prompt)) return '/fix';
   if (/\/(ask)\b|#(ask)\b/i.test(prompt)) return '/ask';
   if (/\/(planning|plan)\b|#(planning|plan)\b/i.test(prompt)) return '/planning';
@@ -140,10 +205,15 @@ function detectCommandType(prompt = '') {
 /**
  * Strip command markers for display title.
  */
-function cleanPromptTitle(prompt = '', commandType = '/todo') {
+function cleanPromptTitle(prompt = '', commandType = '/todo', flowMeta = null) {
+  if (flowMeta && flowMeta.matched) {
+    if (flowMeta.promptRemainder) return flowMeta.promptRemainder;
+    if (flowMeta.flowName) return flowMeta.flowName;
+  }
+
   const cleaned = String(prompt || '')
-    .replace(/\/(todo|ask|fix|plan|planning|review)\b/gi, '')
-    .replace(/#(todo|ask|fix|plan|planning|review)\b/gi, '')
+    .replace(/\/(todo|ask|fix|plan|planning|review|flow)\b/gi, '')
+    .replace(/#(todo|ask|fix|plan|planning|review|flow)\b/gi, '')
     .trim();
 
   if (cleaned) return cleaned;
@@ -199,8 +269,11 @@ function parseTranscriptTailCached(transFile) {
       }
     }
 
-    const commandType = detectCommandType(lastUserPrompt);
-    const cleanTitle = cleanPromptTitle(lastUserPrompt, commandType);
+    const flowMeta = detectFlowMeta(lastUserPrompt);
+    const commandType = flowMeta && flowMeta.matched
+      ? (flowMeta.commandType || '/flow')
+      : detectCommandType(lastUserPrompt);
+    const cleanTitle = cleanPromptTitle(lastUserPrompt, commandType, flowMeta);
 
     const currentTurnToolCalls = [];
     const allRecentToolCalls = [];
@@ -554,6 +627,76 @@ function assessTaskRisk(taskTitle = '') {
   };
 }
 
+function parseFlowProgressMarkers(rawStepsAfterPrompt = []) {
+  const markers = [];
+  const markerRe = /\[FLOW:([a-z0-9_-]+)\s*[·\-|]\s*B(?:ước|uoc)\s*(\d+)\s*\/\s*(\d+)\s*:\s*([a-z0-9_-]+)\]/gi;
+  rawStepsAfterPrompt.forEach((stepObj, idx) => {
+    const content = typeof stepObj?.content === 'string' ? stepObj.content : '';
+    if (!content || !content.includes('[FLOW:')) return;
+    let match;
+    markerRe.lastIndex = 0;
+    while ((match = markerRe.exec(content)) !== null) {
+      markers.push({
+        flowSlug: String(match[1] || '').toLowerCase(),
+        stepNum: Number(match[2] || 1),
+        totalSteps: Number(match[3] || 1),
+        stepKey: String(match[4] || '').toLowerCase(),
+        stepIndex: stepObj.step_index != null ? stepObj.step_index : idx,
+        createdAt: stepObj.created_at || null
+      });
+    }
+  });
+  return markers;
+}
+
+function resolveDynamicFlowToolStageId(stageDefs = [], tc, state, markers = []) {
+  if (!stageDefs.length) return 'plan';
+
+  // Prefer explicit [FLOW:...] progress marker emitted at or before tc.stepIndex
+  if (markers.length > 0 && tc.stepIndex != null) {
+    let activeMarker = null;
+    for (const m of markers) {
+      if (m.stepIndex <= tc.stepIndex) {
+        activeMarker = m;
+      }
+    }
+    if (activeMarker) {
+      const byNum = stageDefs[activeMarker.stepNum - 1];
+      if (byNum && (!activeMarker.stepKey || byNum.stepKey === activeMarker.stepKey)) {
+        return byNum.id;
+      }
+      const byKey = stageDefs.find((s) => s.stepKey === activeMarker.stepKey);
+      if (byKey) return byKey.id;
+    }
+  }
+
+  const findStage = (...keys) => stageDefs.find((s) => keys.includes(s.stepKey));
+  if (tc.name === 'ask_question' || tc.name === 'exit_plan_mode') {
+    return (stageDefs.find((s) => s.requireApproval) || findStage('plan', 'spec') || stageDefs[0]).id;
+  }
+  if (tc.name === 'write_file' && isPlanArtifactPath(cleanArgValue(tc.args?.Path) || '')) {
+    return (findStage('plan', 'spec', 'debug') || stageDefs[0]).id;
+  }
+  if (isCodeEditTool(tc)) {
+    state.seenCodeEdit = true;
+    return (findStage('code', 'fix', 'deploy') || stageDefs[Math.min(1, stageDefs.length - 1)] || stageDefs[0]).id;
+  }
+  if (tc.name === 'run_command') {
+    const cmd = cleanArgValue(tc.args?.CommandLine) || cleanArgValue(tc.args?.toolSummary) || '';
+    if (isBuildOrTestCommand(cmd) || state.seenCodeEdit) {
+      state.seenTestRun = true;
+      return (findStage('test', 'security', 'review') || stageDefs[stageDefs.length - 1]).id;
+    }
+    return (findStage('debug', 'plan', 'code') || stageDefs[0]).id;
+  }
+  if (isReviewTool(tc) && (state.seenCodeEdit || state.seenTestRun)) {
+    return (findStage('review', 'security') || stageDefs[stageDefs.length - 1]).id;
+  }
+  return (state.seenCodeEdit
+    ? (findStage('code') || stageDefs[0])
+    : stageDefs[0]).id;
+}
+
 /**
  * Map a single tool call to its corresponding stageId for the active workflow.
  */
@@ -624,7 +767,8 @@ function buildPipelineStages({
   commandType = '/todo',
   isAgentActuallyWorking = false,
   recentToolCalls = [],
-  lastUserPrompt = ''
+  lastUserPrompt = '',
+  rawStepsAfterPrompt = []
 }) {
   const firstEditIdx = recentToolCalls.findIndex(isCodeEditTool);
   const hasCodeEdit = firstEditIdx !== -1;
@@ -652,8 +796,109 @@ function buildPipelineStages({
 
   let workflowMeta;
   let stageDefs;
+  let dynamicMarkers = [];
+  let isDynamicFlow = false;
 
-  if (commandType === '/ask') {
+  const flowResolved = /^\/flow\b/i.test(String(commandType || '').trim())
+    ? (detectFlowMeta(lastUserPrompt) || resolveFlowCommand(commandType))
+    : null;
+
+  if (flowResolved && flowResolved.matched && Array.isArray(flowResolved.steps) && flowResolved.steps.length > 0) {
+    isDynamicFlow = true;
+    dynamicMarkers = parseFlowProgressMarkers(rawStepsAfterPrompt);
+    const total = flowResolved.steps.length;
+    const keyCounts = new Map();
+    const assignedIds = flowResolved.steps.map((s) => {
+      const k = String(s.key || 'step').toLowerCase();
+      const seen = keyCounts.get(k) || 0;
+      keyCounts.set(k, seen + 1);
+      return seen === 0 ? k : `${k}_${seen + 1}`;
+    });
+
+    let activeStepIdx = 0;
+    if (dynamicMarkers.length > 0) {
+      let maxIdx = 0;
+      for (const m of dynamicMarkers) {
+        const candidateByNum = m.stepNum >= 1 && m.stepNum <= total ? m.stepNum - 1 : -1;
+        const candidateByKey = flowResolved.steps.findIndex((s) => s.key === m.stepKey);
+        const resolvedIdx = candidateByNum !== -1 && flowResolved.steps[candidateByNum]?.key === m.stepKey
+          ? candidateByNum
+          : (candidateByKey !== -1 ? candidateByKey : candidateByNum);
+        if (resolvedIdx > maxIdx) maxIdx = resolvedIdx;
+      }
+      activeStepIdx = maxIdx;
+    } else if (!isAgentActuallyWorking) {
+      const approvalIdx = flowResolved.steps.findIndex((s) => s.requireApproval);
+      if (approvalIdx !== -1 && approvalIdx < total - 1 && (hasAskQuestion || !hasCodeEdit)) {
+        activeStepIdx = approvalIdx;
+      } else {
+        activeStepIdx = total - 1;
+      }
+    } else if (isReviewingNow) {
+      const idx = flowResolved.steps.findIndex((s) => s.key === 'review' || s.key === 'security');
+      activeStepIdx = idx !== -1 ? idx : total - 1;
+    } else if (isTestingNow) {
+      const idx = flowResolved.steps.findIndex((s) => s.key === 'test');
+      activeStepIdx = idx !== -1 ? idx : Math.max(0, total - 1);
+    } else if (isEditingNow || hasCodeEdit) {
+      const idx = flowResolved.steps.findIndex((s) => s.key === 'code' || s.key === 'fix');
+      activeStepIdx = idx !== -1 ? idx : Math.min(1, total - 1);
+    } else if (isAskingQuestionNow || isExitPlanModeNow) {
+      const idx = flowResolved.steps.findIndex((s) => s.requireApproval);
+      activeStepIdx = idx !== -1 ? idx : 0;
+    }
+
+    workflowMeta = {
+      command: flowResolved.commandType || commandType,
+      label: flowResolved.flowName || flowResolved.commandType || '/flow',
+      mode: flowResolved.flowMode === 'readonly' ? 'readonly' : 'standard',
+      isCustomFlow: true,
+      flowSlug: flowResolved.flowSlug || null,
+      flowMode: flowResolved.mode || 'registered'
+    };
+
+    stageDefs = flowResolved.steps.map((s, idx) => {
+      let status = 'pending';
+      if (!isAgentActuallyWorking) {
+        if (idx < activeStepIdx) {
+          status = 'completed';
+        } else if (idx === activeStepIdx) {
+          const stoppedAtGate =
+            Boolean(s.requireApproval) &&
+            idx < total - 1 &&
+            (hasAskQuestion || dynamicMarkers.length > 0 || !hasCodeEdit);
+          status = stoppedAtGate ? 'waiting_approval' : 'completed';
+        } else {
+          status = 'pending';
+        }
+      } else {
+        if (idx < activeStepIdx) status = 'completed';
+        else if (idx === activeStepIdx) status = s.requireApproval && isAskingQuestionNow ? 'waiting_approval' : 'running';
+        else status = 'pending';
+      }
+
+      const shortName = s.key
+        ? s.key.charAt(0).toUpperCase() + s.key.slice(1)
+        : `Bước ${idx + 1}`;
+
+      const comboRef = s.comboRef || 'combo-code';
+
+      return {
+        id: assignedIds[idx],
+        stepKey: s.key,
+        shortName,
+        name: s.title,
+        role: s.runAsSubagent ? `Subagent (${s.subagentModel || 'inherit'})` : (s.skillRef ? `Skill: ${s.skillRef}` : 'Workflow Step'),
+        combo: comboRef,
+        model: resolveModelForCombo(comboRef, ''),
+        status,
+        description: s.instruction || s.outputContract || s.title,
+        outputContract: s.outputContract || '',
+        requireApproval: Boolean(s.requireApproval),
+        runAsSubagent: Boolean(s.runAsSubagent)
+      };
+    });
+  } else if (commandType === '/ask') {
     workflowMeta = { command: '/ask', label: 'Tư vấn kiến trúc /ask', mode: 'readonly' };
     let researchStatus = 'pending';
     let adviseStatus = 'pending';
@@ -676,7 +921,7 @@ function buildPipelineStages({
         name: 'Khảo sát bối cảnh',
         role: 'Context & Evidence',
         combo: 'combo-ask',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-ask', 'gemini-3.8-flash-high'),
         status: researchStatus,
         description: 'Đọc mã nguồn, cấu hình và bằng chứng thực tế ở chế độ chỉ đọc.'
       },
@@ -686,7 +931,7 @@ function buildPipelineStages({
         name: 'Phân tích & Tư vấn 4 góc nhìn',
         role: 'Principal Advisor',
         combo: 'combo-ask',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-ask', 'gemini-3.8-flash-high'),
         status: adviseStatus,
         description: 'Tổng hợp kiến trúc, lựa chọn kỹ thuật, mở rộng và rủi ro.'
       }
@@ -717,7 +962,7 @@ function buildPipelineStages({
         name: 'Khảo sát & Bóc tách',
         role: 'Codebase Analysis',
         combo: 'combo-plan',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-plan', 'gemini-3.8-flash-high'),
         status: analyzeStatus,
         description: 'Đọc các module liên quan và xác định phạm vi tác động.'
       },
@@ -727,7 +972,7 @@ function buildPipelineStages({
         name: 'Thiết kế & Chờ duyệt',
         role: 'Architect Planner',
         combo: 'combo-plan',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-plan', 'gemini-3.8-flash-high'),
         status: planStatus,
         description: 'Lập phương án kiến trúc, ma trận kiểm thử và dừng lại chờ duyệt.'
       }
@@ -762,7 +1007,7 @@ function buildPipelineStages({
         name: 'Khoanh vùng & Sửa lỗi',
         role: 'Lead Coder',
         combo: 'combo-code',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-code', 'gemini-3.8-flash-high'),
         status: codeStatus,
         description: 'Khoanh vùng nguyên nhân gốc và áp dụng bản vá tối giản.'
       },
@@ -772,7 +1017,7 @@ function buildPipelineStages({
         name: 'Kiểm thử bản vá',
         role: 'Automated Tester',
         combo: 'combo-test',
-        model: 'gemini-3.8-flash',
+        model: resolveModelForCombo('combo-test', 'gemini-3.8-flash'),
         status: testStatus,
         description: 'Chạy build, lint và bộ test xác minh bản vá.'
       },
@@ -782,7 +1027,7 @@ function buildPipelineStages({
         name: 'Thẩm định tác động',
         role: 'Parallel Reviewer',
         combo: 'combo-review',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-review', 'gemini-3.8-flash-high'),
         status: reviewStatus,
         description: 'Xác minh bản vá qua trình duyệt hoặc rà soát tác động phụ.'
       }
@@ -844,7 +1089,7 @@ function buildPipelineStages({
         name: 'Lập kế hoạch',
         role: 'Architect Planner',
         combo: 'combo-plan',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-plan', 'gemini-3.8-flash-high'),
         status: planStatus,
         description: 'Khảo sát mã nguồn, xác định phạm vi và thiết kế phương án.'
       },
@@ -854,7 +1099,7 @@ function buildPipelineStages({
         name: 'Duyệt kế hoạch',
         role: 'Adaptive Gate',
         combo: 'combo-plan',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-plan', 'gemini-3.8-flash-high'),
         status: approvalStatus,
         risk,
         description: 'Kiểm soát mức độ rủi ro trước khi chỉnh sửa mã nguồn.'
@@ -865,7 +1110,7 @@ function buildPipelineStages({
         name: 'Triển khai mã',
         role: 'Lead Coder',
         combo: 'combo-code',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-code', 'gemini-3.8-flash-high'),
         status: codeStatus,
         description: 'Thực hiện chỉnh sửa mã nguồn theo đúng phạm vi đã duyệt.'
       },
@@ -875,7 +1120,7 @@ function buildPipelineStages({
         name: 'Kiểm thử & Build',
         role: 'Automated Tester',
         combo: 'combo-test',
-        model: 'gemini-3.8-flash',
+        model: resolveModelForCombo('combo-test', 'gemini-3.8-flash'),
         status: testStatus,
         description: 'Chạy build, linter và unit/API tests xác thực thay đổi.'
       },
@@ -885,7 +1130,7 @@ function buildPipelineStages({
         name: 'Thẩm định',
         role: 'Parallel Reviewer',
         combo: 'combo-review',
-        model: 'gemini-3.8-flash-high',
+        model: resolveModelForCombo('combo-review', 'gemini-3.8-flash-high'),
         status: reviewStatus,
         description: 'Kiểm chứng trực quan trên trình duyệt và rà soát chất lượng.'
       }
@@ -905,7 +1150,9 @@ function buildPipelineStages({
 
   const classifierState = { seenCodeEdit: false, seenTestRun: false };
   const fullTimeline = recentToolCalls.map((tc, idx) => {
-    const stageId = resolveToolStageId(commandType, tc, classifierState);
+    const stageId = isDynamicFlow
+      ? resolveDynamicFlowToolStageId(stageDefs, tc, classifierState, dynamicMarkers)
+      : resolveToolStageId(commandType, tc, classifierState);
     const formatted = formatToolCallAction(tc);
     const entry = {
       id: `tl-${tc.stepIndex ?? idx}-${idx}`,
@@ -1029,13 +1276,27 @@ function buildRealSubagents(activeToolCalls = [], rawStepsAfterPrompt = [], isAg
 /**
  * Derive parentCombo metadata from commandType & active/completed stages.
  */
-function deriveParentCombo({ commandType, pipelineStages, isAgentActuallyWorking, cleanTitle, mtimeMs }) {
+function deriveParentCombo({ commandType, workflowMeta, pipelineStages, isAgentActuallyWorking, cleanTitle, mtimeMs }) {
   let comboId = 'combo-todo';
   let comboName = 'Todo Full-Lifecycle Pipeline';
   let detectedRole = 'todo_orchestrator';
   let model = 'gemini-3.8-flash-high';
 
-  if (commandType === '/ask') {
+  if (workflowMeta?.isCustomFlow && Array.isArray(pipelineStages) && pipelineStages.length > 0) {
+    const activeStage = pipelineStages.find((s) => s.status === 'running' || s.status === 'waiting_approval') ||
+      [...pipelineStages].reverse().find((s) => s.status === 'completed') ||
+      pipelineStages[0];
+    comboId = activeStage?.combo || 'combo-code';
+    comboName = `${activeStage?.name || workflowMeta.label} (${commandType})`;
+    const stepKey = String(activeStage?.stepKey || activeStage?.id || '').toLowerCase();
+    detectedRole =
+      stepKey.includes('plan') || stepKey.includes('spec') ? 'planner'
+        : stepKey.includes('test') || stepKey.includes('security') ? 'tester'
+          : stepKey.includes('review') ? 'reviewer'
+            : stepKey.includes('ask') || stepKey.includes('docs') ? 'advisor'
+              : 'coder';
+    model = activeStage?.model || resolveModelForCombo(comboId, '');
+  } else if (commandType === '/ask') {
     comboId = 'combo-ask';
     comboName = 'Principal Advisor (/ask)';
     detectedRole = 'ask';
@@ -1094,11 +1355,16 @@ function deriveParentCombo({ commandType, pipelineStages, isAgentActuallyWorking
     }
   }
 
+  const resolvedModel = resolveModelForCombo(comboId, model);
+  const safeModel = resolvedModel && resolvedModel.toLowerCase() !== String(comboId || '').toLowerCase()
+    ? resolvedModel
+    : '';
+
   return {
     id: comboId,
     name: comboName,
     role: detectedRole,
-    model,
+    model: safeModel,
     status: isAgentActuallyWorking ? 'running' : 'completed',
     taskSummary: cleanTitle,
     updatedAt: mtimeMs
@@ -1137,6 +1403,7 @@ function getAntigravityActiveSessionHierarchy(targetConversationId = null) {
     isAgentActuallyWorking,
     recentToolCalls: activeToolCalls,
     lastUserPrompt: parsed.lastUserPrompt,
+    rawStepsAfterPrompt: parsed.rawStepsAfterPrompt,
     project
   });
 
@@ -1169,6 +1436,7 @@ function getAntigravityActiveSessionHierarchy(targetConversationId = null) {
 
   const parentCombo = deriveParentCombo({
     commandType: parsed.commandType,
+    workflowMeta,
     pipelineStages,
     isAgentActuallyWorking,
     cleanTitle: parsed.cleanTitle,
@@ -1227,6 +1495,7 @@ function getIdleHierarchy() {
     isAgentActuallyWorking: false,
     recentToolCalls: [],
     lastUserPrompt: '',
+    rawStepsAfterPrompt: [],
     project: defaultProj
   });
 
@@ -1240,7 +1509,7 @@ function getIdleHierarchy() {
     task: {
       id: 'task-standby',
       command: '/todo',
-      title: 'Sẵn sàng tiếp nhận tác vụ mới (/todo, /fix, /ask, /planning)',
+      title: 'Sẵn sàng tiếp nhận tác vụ mới (/flow <tên>, /todo, /fix, /ask, /planning)',
       status: 'idle',
       updatedAt: now
     },
@@ -1393,6 +1662,7 @@ module.exports = {
   getActiveAntigravityConversationId,
   getAllAntigravitySessions,
   buildPipelineStages,
+  resolveModelForCombo,
   maskSecrets,
   clearSessionCache
 };

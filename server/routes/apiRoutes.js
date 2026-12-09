@@ -58,7 +58,11 @@ const {
   getFlowSyncPreview,
   getFlowSyncStatus,
   syncFlowSkill,
-  unsyncFlowSkill
+  unsyncFlowSkill,
+  autoSyncInstalledTargets,
+  resolveFlowCommand,
+  exportWorkflowsBundle,
+  importWorkflowsBundle
 } = require('../services/workflowService');
 
 // Disable all HTTP caching for API endpoints so real-time updates and auto-refresh always fetch latest data
@@ -1423,6 +1427,24 @@ router.post('/clients/antigravity/configure', async (req, res) => {
 });
 
 // --- 18. MULTI-FLOW ORCHESTRATOR (/api/workflows) ---
+function shouldAutoSync(req) {
+  return Boolean(req.body?.autoSync || req.query?.autoSync === '1' || req.query?.autoSync === 'true');
+}
+
+function buildMutationSyncPayload(req) {
+  if (shouldAutoSync(req)) {
+    const autoSync = autoSyncInstalledTargets();
+    return {
+      autoSync,
+      syncStatus: autoSync.syncStatus
+    };
+  }
+  return {
+    autoSync: null,
+    syncStatus: getFlowSyncStatus()
+  };
+}
+
 router.get('/workflows', (req, res) => {
   try {
     res.json({
@@ -1437,6 +1459,41 @@ router.get('/workflows', (req, res) => {
 router.get('/workflows/preview', (req, res) => {
   try {
     res.json(getFlowSyncPreview());
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.get('/workflows/export', (req, res) => {
+  try {
+    const bundle = exportWorkflowsBundle();
+    if (req.query?.download === '1' || req.query?.download === 'true') {
+      res.setHeader('Content-Disposition', 'attachment; filename="brakthroonam-flows-export.json"');
+    }
+    res.json(bundle);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/simulate', (req, res) => {
+  try {
+    const input = req.body?.command ?? req.body?.input ?? '';
+    const allowLegacy = Boolean(req.body?.allowLegacy);
+    res.json(resolveFlowCommand(input, { allowLegacy }));
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/import', (req, res) => {
+  try {
+    const imported = importWorkflowsBundle(req.body || {});
+    const syncPayload = buildMutationSyncPayload(req);
+    res.json({
+      ...imported,
+      ...syncPayload
+    });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });
   }
@@ -1464,7 +1521,7 @@ router.post('/workflows', (req, res) => {
     const workflow = createWorkflow(req.body || {});
     res.json({
       workflow,
-      syncStatus: getFlowSyncStatus()
+      ...buildMutationSyncPayload(req)
     });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });
@@ -1476,7 +1533,7 @@ router.put('/workflows/:id', (req, res) => {
     const workflow = updateWorkflow(req.params.id, req.body || {});
     res.json({
       workflow,
-      syncStatus: getFlowSyncStatus()
+      ...buildMutationSyncPayload(req)
     });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });
@@ -1489,7 +1546,7 @@ router.patch('/workflows/:id/toggle', (req, res) => {
     const workflow = toggleWorkflow(req.params.id, rawActive);
     res.json({
       workflow,
-      syncStatus: getFlowSyncStatus()
+      ...buildMutationSyncPayload(req)
     });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });
@@ -1501,7 +1558,7 @@ router.post('/workflows/:id/duplicate', (req, res) => {
     const workflow = duplicateWorkflow(req.params.id);
     res.json({
       workflow,
-      syncStatus: getFlowSyncStatus()
+      ...buildMutationSyncPayload(req)
     });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });
@@ -1513,7 +1570,7 @@ router.delete('/workflows/:id', (req, res) => {
     const result = deleteWorkflow(req.params.id);
     res.json({
       ...result,
-      syncStatus: getFlowSyncStatus()
+      ...buildMutationSyncPayload(req)
     });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });

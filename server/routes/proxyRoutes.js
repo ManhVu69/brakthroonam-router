@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { getDb } = require('../db');
 const { getComboByName, listCombos, orderComboModels } = require('../services/comboService');
+const { listWorkflows, getWorkflowBySlug } = require('../services/workflowService');
 const { detectProviderForModel, getAllCatalogModels, buildCandidateRouteChain } = require('../services/providerService');
 const { getActiveAccountsForProvider, recordAccountSuccess, recordAccountError } = require('../services/accountService');
 const { handleQuotaExhausted } = require('../services/antigravitySyncService');
@@ -77,12 +78,80 @@ function classifyUpstreamError(err) {
 
 function inferAgentRole(requestedModel = '') {
   const lower = String(requestedModel || '').toLowerCase();
-  if (lower.includes('plan')) return 'planner';
-  if (lower.includes('code')) return 'coder';
-  if (lower.includes('test')) return 'tester';
+  if (lower.includes('plan') || lower.includes('spec')) return 'planner';
+  if (lower.includes('code') || lower.includes('debug')) return 'coder';
+  if (lower.includes('test') || lower.includes('security')) return 'tester';
   if (lower.includes('review')) return 'reviewer';
-  if (lower.includes('ask')) return 'advisor';
+  if (lower.includes('ask') || lower.includes('docs')) return 'advisor';
   return 'general';
+}
+
+function resolveFlowRouting(requestedModel = '', headers = {}) {
+  const rawModel = String(requestedModel || '').trim();
+  const headerFlow = String(headers['x-ai-router-flow'] || '').trim().toLowerCase();
+  const headerStep = String(headers['x-ai-router-step'] || '').trim().toLowerCase();
+
+  let slug = '';
+  let stepKey = '';
+  let fromFlowSyntax = false;
+
+  if (/^flow:/i.test(rawModel)) {
+    fromFlowSyntax = true;
+    const parts = rawModel.slice(5).split(':');
+    slug = String(parts[0] || '').trim().toLowerCase();
+    stepKey = String(parts[1] || headerStep || '').trim().toLowerCase();
+  } else if (rawModel.toLowerCase() === 'flow' && headerFlow) {
+    fromFlowSyntax = true;
+    slug = headerFlow;
+    stepKey = headerStep;
+  }
+
+  if (fromFlowSyntax) {
+    if (!slug) {
+      return {
+        isFlowModel: true,
+        error: 'Virtual model "flow:<slug>" thiếu tên flow.'
+      };
+    }
+    const wf = getWorkflowBySlug(slug);
+    if (!wf) {
+      return {
+        isFlowModel: true,
+        error: `Flow '${slug}' không tồn tại.`
+      };
+    }
+    if (!wf.isActive) {
+      return {
+        isFlowModel: true,
+        error: `Flow '${slug}' hiện đang tắt.`
+      };
+    }
+    const steps = Array.isArray(wf.steps) ? wf.steps : [];
+    const matchedStep = stepKey
+      ? steps.find((s) => String(s.key || '').toLowerCase() === stepKey)
+      : steps[0];
+    const resolvedStepKey = matchedStep?.key || stepKey || steps[0]?.key || null;
+    const resolvedComboName =
+      matchedStep?.comboRef ||
+      steps.find((s) => s.comboRef)?.comboRef ||
+      'combo-code';
+
+    return {
+      isFlowModel: true,
+      flowSlug: wf.slug,
+      flowStep: resolvedStepKey,
+      effectiveModelTarget: resolvedComboName,
+      workflow: wf,
+      step: matchedStep || null
+    };
+  }
+
+  return {
+    isFlowModel: false,
+    flowSlug: headerFlow || null,
+    flowStep: headerStep || null,
+    effectiveModelTarget: rawModel
+  };
 }
 
 function normalizeRequestBody(rawBody, outputFormat) {
@@ -167,6 +236,18 @@ router.get('/models', checkApiKey, (req, res) => {
     });
   }
 
+  const activeFlows = listWorkflows().filter((wf) => wf.isActive);
+  for (const wf of activeFlows) {
+    models.push({
+      id: `flow:${wf.slug}`,
+      object: 'model',
+      created: 1700000000,
+      owned_by: 'ai-router-flow',
+      name: `Flow /flow ${wf.slug} — ${wf.name}`,
+      description: `Virtual Flow route (${wf.mode}): ${(wf.steps || []).map((s) => `${s.key}[${s.comboRef || 'combo-code'}]`).join(' → ')}`
+    });
+  }
+
   res.json({ object: 'list', data: models });
 });
 
@@ -182,13 +263,25 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
     : (outputFormat === 'anthropic' ? 'claude-3-7-sonnet' : 'gemini-4-hydrogen-high');
   const requestedModel = body.model || defaultModel;
 
-  // 1. Resolve Combo or dynamic candidate chain
-  const combo = getComboByName(requestedModel);
+  // 1. Resolve Flow virtual route (flow:<slug> or flow:<slug>:<step>) & Combo/direct chain
+  const flowRoute = resolveFlowRouting(requestedModel, req.headers);
+  if (flowRoute.error) {
+    return sendProxyError(
+      res,
+      400,
+      flowRoute.error,
+      'invalid_request_error',
+      outputFormat
+    );
+  }
+
+  const effectiveTarget = flowRoute.effectiveModelTarget || requestedModel;
+  const combo = getComboByName(effectiveTarget);
   if (combo && combo.is_active === 0) {
     return sendProxyError(
       res,
       400,
-      `Combo '${requestedModel}' is currently disabled.`,
+      `Combo '${effectiveTarget}' is currently disabled.`,
       'invalid_request_error',
       outputFormat
     );
@@ -204,12 +297,14 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
       model: m
     }));
   } else {
-    candidateChain = buildCandidateRouteChain(requestedModel);
+    candidateChain = buildCandidateRouteChain(effectiveTarget);
   }
 
   let lastError = null;
   let requestHandled = false;
-  const agentRole = inferAgentRole(requestedModel);
+  const agentRole = inferAgentRole(
+    flowRoute.flowStep ? `${flowRoute.flowStep} ${effectiveTarget}` : effectiveTarget
+  );
 
   // Outer Loop: Cross-Provider Candidate Chain
   for (let cIdx = 0; cIdx < candidateChain.length; cIdx++) {
@@ -242,9 +337,15 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
         res.setHeader('X-AI-Router-Provider', providerId);
         res.setHeader('X-AI-Router-Role', agentRole);
         res.setHeader('X-AI-Router-Strategy', comboStrategy);
+        if (flowRoute.flowSlug) {
+          res.setHeader('X-AI-Router-Flow', flowRoute.flowSlug);
+        }
+        if (flowRoute.flowStep) {
+          res.setHeader('X-AI-Router-Step', flowRoute.flowStep);
+        }
         res.setHeader(
           'Access-Control-Expose-Headers',
-          'X-AI-Router-Account, X-AI-Router-Model, X-AI-Router-Provider, X-AI-Router-Role, X-AI-Router-Strategy'
+          'X-AI-Router-Account, X-AI-Router-Model, X-AI-Router-Provider, X-AI-Router-Role, X-AI-Router-Strategy, X-AI-Router-Flow, X-AI-Router-Step'
         );
       } catch (_) {}
 
@@ -282,7 +383,9 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
           prompt_tokens: tokenStats.promptTokens,
           completion_tokens: tokenStats.completionTokens,
           duration_ms: durationMs,
-          status: 'ok'
+          status: 'ok',
+          flow_slug: flowRoute.flowSlug,
+          flow_step: flowRoute.flowStep
         });
 
         requestHandled = true;
@@ -498,5 +601,6 @@ router.post('/messages', checkApiKey, (req, res) => {
 });
 
 router.runComboDiagnostics = runComboDiagnostics;
+router.resolveFlowRouting = resolveFlowRouting;
 
 module.exports = router;

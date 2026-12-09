@@ -2,11 +2,25 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { getDb } = require('../db');
-const { getAgentTargetsMeta } = require('./skillSyncService');
+const { getAgentTargetsMeta, syncCodexAgentsRules } = require('./skillSyncService');
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const STEP_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const RESERVED_SLUGS = new Set(['list', 'help', 'all', 'sync', 'preview', 'new', 'create']);
+const RESERVED_SLUGS = new Set(['list', 'help', 'all', 'sync', 'preview', 'new', 'create', 'export', 'import', 'simulate']);
+const VALID_SUBAGENT_MODELS = new Set(['inherit', 'pro', 'flash', 'flash_lite']);
+
+const STEP_CONTRACT_DEFAULTS = {
+  plan: 'Danh sách file tác động, luồng dữ liệu, phản biện Devil\'s Advocate và ma trận kiểm thử.',
+  debug: 'Bằng chứng tái hiện lỗi, stack trace hoặc call stack và nguyên nhân gốc rễ (RCA).',
+  spec: 'Tài liệu đặc tả yêu cầu, schema dữ liệu, edge case và tiêu chí nghiệm thu.',
+  code: 'Mã nguồn sạch đã lưu trên đĩa, tái sử dụng helper có sẵn và tuân thủ design tokens.',
+  test: 'Kết quả chạy linter, build và bộ test liên quan (0 lỗi, nêu rõ phạm vi kiểm chứng).',
+  security: 'Báo cáo rà soát bảo mật OWASP, kiểm tra secret/input validation và phương án khắc phục.',
+  review: 'Báo cáo thẩm định 3 góc nhìn (nghiệp vụ, kiến trúc, bảo mật) hoặc bản vá sửa lỗi nếu phát hiện vấn đề.',
+  docs: 'Tài liệu kỹ thuật, README hoặc ghi chú API được cập nhật khớp hoàn toàn với mã nguồn.',
+  deploy: 'Cấu hình build/deploy, biến môi trường, kiểm tra healthcheck và phương án rollback.',
+  ask: 'Phân tích trade-off qua 4 góc nhìn chuyên gia và khuyến nghị kiến trúc tối ưu (không sửa code).'
+};
 
 const DEFAULT_WORKFLOWS = [
   {
@@ -27,36 +41,48 @@ const DEFAULT_WORKFLOWS = [
         key: 'plan',
         title: 'Lập kế hoạch & phản biện',
         instruction: 'Phân tích yêu cầu, xác định scope (in-scope / out-of-scope), liệt kê file sửa đổi, luồng dữ liệu và phản biện ngược (Devil\'s Advocate & Pre-Mortem) trước khi code.',
+        outputContract: STEP_CONTRACT_DEFAULTS.plan,
         skillRef: '',
         comboRef: 'combo-plan',
-        requireApproval: true
+        requireApproval: true,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       },
       {
         id: 'step_todo_code',
         key: 'code',
         title: 'Triển khai mã nguồn',
         instruction: 'Triển khai mã nguồn sạch, tái sử dụng helper có sẵn, tuân thủ kiến trúc dự án và design tokens.',
+        outputContract: STEP_CONTRACT_DEFAULTS.code,
         skillRef: '',
         comboRef: 'combo-code',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       },
       {
         id: 'step_todo_test',
         key: 'test',
         title: 'Kiểm thử & xác minh build',
         instruction: 'Chạy linter, build và bộ test tự động liên quan; xác minh không phát sinh lỗi hay hồi quy.',
+        outputContract: STEP_CONTRACT_DEFAULTS.test,
         skillRef: '',
         comboRef: 'combo-test',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       },
       {
         id: 'step_todo_review',
         key: 'review',
         title: 'Thẩm định đa chiều',
         instruction: 'Thẩm định mã nguồn theo 3 góc nhìn: đúng nghiệp vụ & chức năng, kiến trúc Clean Code và bảo mật OWASP.',
+        outputContract: STEP_CONTRACT_DEFAULTS.review,
         skillRef: '',
         comboRef: 'combo-review',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: true,
+        subagentModel: 'pro'
       }
     ]
   },
@@ -78,36 +104,48 @@ const DEFAULT_WORKFLOWS = [
         key: 'debug',
         title: 'Khoanh vùng nguyên nhân gốc (RCA)',
         instruction: 'Tái hiện lỗi, đọc log / stack trace và lần theo call stack để xác định chính xác nguyên nhân gốc rễ trước khi sửa.',
+        outputContract: STEP_CONTRACT_DEFAULTS.debug,
         skillRef: '',
         comboRef: 'combo-plan',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       },
       {
         id: 'step_fix_code',
         key: 'code',
         title: 'Sửa đúng trọng tâm lỗi',
         instruction: 'Áp dụng bản vá tối giản đúng vào nguyên nhân đã xác định, không sửa lan man gây rủi ro hồi quy.',
+        outputContract: STEP_CONTRACT_DEFAULTS.code,
         skillRef: '',
         comboRef: 'combo-code',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       },
       {
         id: 'step_fix_test',
         key: 'test',
         title: 'Chạy test & xác minh bản vá',
         instruction: 'Chạy test tái hiện lỗi, kiểm thử hồi quy, lint và build để chắc chắn lỗi đã được khắc phục.',
+        outputContract: STEP_CONTRACT_DEFAULTS.test,
         skillRef: '',
         comboRef: 'combo-test',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       },
       {
         id: 'step_fix_review',
         key: 'review',
         title: 'Kiểm tra tác động phụ',
         instruction: 'Rà soát diff để xác nhận sửa triệt để nguyên nhân gốc và không phát sinh tác dụng phụ sang luồng liên quan.',
+        outputContract: STEP_CONTRACT_DEFAULTS.review,
         skillRef: '',
         comboRef: 'combo-review',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       }
     ]
   },
@@ -129,9 +167,12 @@ const DEFAULT_WORKFLOWS = [
         key: 'plan',
         title: 'Thiết kế kiến trúc & phản biện',
         instruction: 'Xác định mục tiêu, danh sách file dự kiến, thiết kế luồng dữ liệu, phản biện Devil\'s Advocate và ma trận kiểm thử; dừng lại ở bản kế hoạch, tuyệt đối không sửa code.',
+        outputContract: STEP_CONTRACT_DEFAULTS.plan,
         skillRef: '',
         comboRef: 'combo-plan',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       }
     ]
   },
@@ -153,9 +194,12 @@ const DEFAULT_WORKFLOWS = [
         key: 'ask',
         title: 'Phân tích đa góc nhìn',
         instruction: 'Đánh giá bài toán và trade-off qua 4 góc nhìn chuyên gia (Systems Designer, Tech Strategist, Scalability Consultant, Risk Analyst) và đề xuất hướng đi tối ưu; tuyệt đối không chỉnh sửa mã nguồn.',
+        outputContract: STEP_CONTRACT_DEFAULTS.ask,
         skillRef: '',
         comboRef: 'combo-ask',
-        requireApproval: false
+        requireApproval: false,
+        runAsSubagent: false,
+        subagentModel: 'inherit'
       }
     ]
   }
@@ -187,6 +231,37 @@ function normalizeSlug(raw) {
   return cleaned;
 }
 
+function normalizeSubagentModel(raw) {
+  const val = String(raw ?? 'inherit').trim().toLowerCase();
+  return VALID_SUBAGENT_MODELS.has(val) ? val : 'inherit';
+}
+
+function hydrateStoredStep(step, workflowId = '') {
+  const key = String(step?.key || '').trim().toLowerCase();
+  const isDefaultTodoReview = workflowId === 'wf_todo' && key === 'review';
+  return {
+    id: String(step?.id || `step_${crypto.randomUUID().slice(0, 8)}`),
+    key,
+    title: String(step?.title || '').trim(),
+    instruction: String(step?.instruction || '').trim(),
+    outputContract:
+      step?.outputContract !== undefined
+        ? String(step.outputContract || '').trim()
+        : (STEP_CONTRACT_DEFAULTS[key] || ''),
+    skillRef: String(step?.skillRef || '').trim(),
+    comboRef: String(step?.comboRef || '').trim(),
+    requireApproval: Boolean(step?.requireApproval),
+    runAsSubagent:
+      step?.runAsSubagent !== undefined
+        ? Boolean(step.runAsSubagent)
+        : isDefaultTodoReview,
+    subagentModel:
+      step?.subagentModel !== undefined
+        ? normalizeSubagentModel(step.subagentModel)
+        : (isDefaultTodoReview ? 'pro' : 'inherit')
+  };
+}
+
 function normalizeSteps(rawSteps) {
   if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
     throw createWorkflowError(400, 'Flow phải có ít nhất 1 bước thực thi.');
@@ -207,14 +282,22 @@ function normalizeSteps(rawSteps) {
       throw createWorkflowError(400, `Bước #${idx + 1} (${key}) phải có tên bước.`);
     }
 
+    const outputContract =
+      step?.outputContract !== undefined
+        ? String(step.outputContract ?? '').trim()
+        : (STEP_CONTRACT_DEFAULTS[key] || '');
+
     return {
       id: String(step?.id || `step_${crypto.randomUUID().slice(0, 8)}`),
       key,
       title,
       instruction: String(step?.instruction ?? '').trim(),
+      outputContract,
       skillRef: String(step?.skillRef ?? '').trim(),
       comboRef: String(step?.comboRef ?? '').trim(),
-      requireApproval: Boolean(step?.requireApproval)
+      requireApproval: Boolean(step?.requireApproval),
+      runAsSubagent: Boolean(step?.runAsSubagent),
+      subagentModel: normalizeSubagentModel(step?.subagentModel)
     };
   });
 }
@@ -260,7 +343,7 @@ function rowToWorkflow(row) {
   let steps = [];
   try {
     const parsed = JSON.parse(row.steps_json || '[]');
-    steps = Array.isArray(parsed) ? parsed : [];
+    steps = Array.isArray(parsed) ? parsed.map((s) => hydrateStoredStep(s, row.id)) : [];
   } catch {
     steps = [];
   }
@@ -495,8 +578,12 @@ function collectStepBlocks(activeFlows = []) {
           key,
           title: step.title,
           instruction: step.instruction,
+          outputContract: step.outputContract || STEP_CONTRACT_DEFAULTS[key] || '',
           skillRef: step.skillRef || '',
           comboRef: step.comboRef || '',
+          runAsSubagent: Boolean(step.runAsSubagent),
+          subagentModel: normalizeSubagentModel(step.subagentModel),
+          requireApproval: Boolean(step.requireApproval),
           fromFlows: [flow.slug]
         });
       } else {
@@ -512,6 +599,8 @@ function collectStepBlocks(activeFlows = []) {
 
 function renderSingleFlowMarkdown(flow) {
   const modeLabel = flow.mode === 'readonly' ? 'Read-Only (Chỉ phân tích, không sửa code)' : 'Thực thi (Được phép chỉnh sửa mã nguồn)';
+  const steps = flow.steps || [];
+  const totalSteps = steps.length;
   const lines = [
     `# Flow: /flow ${flow.slug} — ${flow.name}`,
     '',
@@ -521,6 +610,11 @@ function renderSingleFlowMarkdown(flow) {
     flow.loopEnabled && flow.mode !== 'readonly'
       ? `- **Vòng lặp kiểm chứng:** Tối đa ${flow.maxRetries} lần${flow.circuitBreakerRca ? ` · Ngắt mạch & báo cáo RCA ở lần ${flow.maxRetries + 1}` : ''}`
       : '- **Vòng lặp:** Chạy tuần tự 1 lượt',
+    `- **Gateway Model Hint:** \`flow:${flow.slug}\` hoặc \`flow:${flow.slug}:<mã-bước>\``,
+    '',
+    '## Quy Tắc Điều Phối Bắt Buộc',
+    `- **Progress Marker:** Khi bắt đầu mỗi bước, PHẢI in rõ dòng \`[FLOW:${flow.slug} · Bước i/${totalSteps}: <mã-bước>]\` để dashboard \`#tasks\` theo dõi tiến độ theo thời gian thực.`,
+    '- **Cổng duyệt minh bạch:** Ở bước có gắn cờ **Cổng duyệt bắt buộc**, PHẢI trình bày bản tóm tắt kết quả cùng **Đầu ra bắt buộc (Output Contract)** đã hoàn thành, sau đó **dừng lượt trả lời** chờ người dùng xác nhận trước khi sang bước kế tiếp.',
     ''
   ].filter((l) => l !== null);
 
@@ -534,22 +628,34 @@ function renderSingleFlowMarkdown(flow) {
 
   lines.push('## Trình Tự Các Bước', '');
 
-  (flow.steps || []).forEach((step, idx) => {
-    lines.push(`### ${idx + 1}. \`${step.key}\` — ${step.title}`);
+  steps.forEach((step, idx) => {
+    const stepNum = idx + 1;
+    const contract = step.outputContract || STEP_CONTRACT_DEFAULTS[step.key] || '';
+    lines.push(`### ${stepNum}. \`${step.key}\` — ${step.title}`);
+    lines.push(`- **Progress Marker:** \`[FLOW:${flow.slug} · Bước ${stepNum}/${totalSteps}: ${step.key}]\``);
     if (step.instruction) {
       lines.push(step.instruction);
     } else {
       lines.push(`Thực hiện nhiệm vụ thuộc bước "${step.title}".`);
     }
+    if (contract) {
+      lines.push(`- **Đầu ra bắt buộc (Output Contract):** ${contract}`);
+    }
     if (step.skillRef) {
       lines.push(`- **Skill tham chiếu:** \`${step.skillRef}\` (đọc \`SKILL.md\` của skill này trước khi thực hiện nếu có sẵn).`);
     }
     if (step.comboRef) {
-      lines.push(`- **Combo ưu tiên (khi gọi Gateway /v1):** \`${step.comboRef}\``);
+      lines.push(`- **Combo ưu tiên (khi gọi Gateway /v1):** \`${step.comboRef}\` (tương đương \`model: "flow:${flow.slug}:${step.key}"\`)`);
+    }
+    if (step.runAsSubagent) {
+      const subModel = normalizeSubagentModel(step.subagentModel);
+      lines.push(
+        `- **Thực thi Subagent độc lập:** Ủy quyền bước này qua \`invoke_subagent\` (model gợi ý: \`${subModel}\`) với ngữ cảnh sạch để tránh nhiễm context từ các bước trước; đối chiếu Output Contract trước khi đi tiếp.`
+      );
     }
     if (step.requireApproval) {
       lines.push(
-        '- **Cổng duyệt bắt buộc:** Trình bày rõ kết quả bước này và dừng lại chờ người dùng xác nhận trước khi sang bước tiếp theo.'
+        '- **Cổng duyệt bắt buộc:** Trình bày rõ kết quả & Output Contract bước này và DỪNG lại chờ người dùng xác nhận trước khi sang bước tiếp theo.'
       );
     }
     lines.push('');
@@ -584,10 +690,14 @@ function renderFlowMasterSkill(activeFlows = []) {
 
   const stepRows = stepBlocks.length > 0
     ? stepBlocks.map((b) => {
-        const attachments = [b.skillRef ? `skill:${b.skillRef}` : '', b.comboRef ? `combo:${b.comboRef}` : '']
+        const attachments = [
+          b.skillRef ? `skill:${b.skillRef}` : '',
+          b.comboRef ? `combo:${b.comboRef}` : '',
+          b.runAsSubagent ? `subagent:${b.subagentModel || 'inherit'}` : ''
+        ]
           .filter(Boolean)
           .join(', ') || '—';
-        const goal = b.instruction || b.title;
+        const goal = b.outputContract || b.instruction || b.title;
         return `| \`${escapeTableCell(b.key)}\` | ${escapeTableCell(b.title)} | ${escapeTableCell(attachments)} | ${escapeTableCell(goal)} |`;
       })
     : ['| *(Trống)* | - | - | - |'];
@@ -607,7 +717,7 @@ Tài liệu này điều phối mọi quy trình được cấu hình từ Brakt
 Khi người dùng gọi \`/flow <các tham số...> <nội dung yêu cầu>\`, hãy tách các từ khóa đầu ngay sau \`/flow\` theo 3 trường hợp:
 
 1. **Chế độ 1 — Flow dựng sẵn (\`/flow <tên-flow> <yêu cầu>\`):**
-   - Nếu từ khóa đầu tiên khớp một \`slug\` trong bảng **Danh Sách Flow Đang Bật** bên dưới (ví dụ: \`/flow todo ...\`, \`/flow fix ...\`, \`/flow ui-build ...\`), hãy đọc ngay file \`flows/<slug>.md\` nằm cùng thư mục skill \`flow/\` và tuân thủ nghiêm ngặt từng bước, cổng duyệt và quy tắc vòng lặp trong file đó.
+   - Nếu từ khóa đầu tiên khớp một \`slug\` trong bảng **Danh Sách Flow Đang Bật** bên dưới (ví dụ: \`/flow todo ...\`, \`/flow fix ...\`, \`/flow ui-build ...\`), hãy đọc ngay file \`flows/<slug>.md\` nằm cùng thư mục skill \`flow/\` và tuân thủ nghiêm ngặt từng bước, Output Contract, cổng duyệt và quy tắc vòng lặp trong file đó.
 2. **Chế độ 2 — Ghép bước nóng (\`/flow <bước-1> <bước-2> <bước-3> <yêu cầu>\`):**
    - Nếu từ khóa đầu không phải một tên flow nhưng các từ khóa liên tiếp ngay sau \`/flow\` khớp các mã trong bảng **Bước Ghép Nóng (Ad-hoc Step Blocks)** (ví dụ: \`/flow plan code test ...\`, \`/flow ask review ...\`), hãy xâu chuỗi và thực thi lần lượt từng bước từ trái sang phải cho yêu cầu của người dùng.
 3. **Chế độ 3 — Liệt kê (\`/flow\` hoặc \`/flow list\`):**
@@ -621,9 +731,16 @@ ${flowRows.join('\n')}
 
 ## 3. Bước Ghép Nóng (Ad-hoc Step Blocks)
 
-| Mã Bước | Tên Bước | Gắn Kèm | Mục Tiêu Thực Thi |
+| Mã Bước | Tên Bước | Gắn Kèm | Đầu Ra / Mục Tiêu |
 | --- | --- | --- | --- |
 ${stepRows.join('\n')}
+
+## 4. Progress Marker, Subagent & Gateway Routing
+
+- **Progress Marker (BẮT BUỘC):** Trước khi thực hiện bước thứ \`i/N\`, luôn in dòng \`[FLOW:<slug> · Bước i/N: <mã-bước>]\` (hoặc \`[FLOW:custom · Bước i/N: <mã-bước>]\` nếu đang ghép bước nóng) để bảng \`#tasks\` bám sát tiến độ từng bước.
+- **Cổng duyệt minh bạch:** Nếu bước có cờ \`requireApproval\`, trình bày rõ kết quả & Output Contract rồi dừng lượt chờ người dùng duyệt trước khi đi tiếp.
+- **Subagent độc lập:** Nếu bước gắn \`subagent:<model>\`, hãy ủy quyền qua \`invoke_subagent\` với ngữ cảnh sạch để tránh nhiễm context.
+- **Gateway Virtual Model:** Khi gọi proxy \`/v1\`, có thể truyền \`model: "flow:<slug>"\` hoặc \`"flow:<slug>:<mã-bước>"\` để Router tự chọn đúng Combo ưu tiên.
 `;
 }
 
@@ -777,6 +894,14 @@ function syncFlowSkill(requestedTargets = null) {
     }
   }
 
+  if (targetKeys.includes('codex')) {
+    try {
+      syncCodexAgentsRules();
+    } catch {
+      // Non-fatal if codex rules fail to update
+    }
+  }
+
   return {
     success: true,
     syncedTargets: targetKeys,
@@ -802,6 +927,14 @@ function unsyncFlowSkill(targetKey) {
     fs.rmSync(flowDir, { recursive: true, force: true });
   }
 
+  if (cleanKey === 'codex') {
+    try {
+      syncCodexAgentsRules();
+    } catch {
+      // Non-fatal if codex rules fail to update
+    }
+  }
+
   return {
     success: true,
     unsyncedTarget: cleanKey,
@@ -809,8 +942,401 @@ function unsyncFlowSkill(targetKey) {
   };
 }
 
+function autoSyncInstalledTargets() {
+  const currentStatus = getFlowSyncStatus();
+  if (!currentStatus.installedTargets || currentStatus.installedTargets.length === 0) {
+    return {
+      synced: false,
+      targets: [],
+      syncStatus: currentStatus
+    };
+  }
+  const result = syncFlowSkill(currentStatus.installedTargets);
+  return {
+    synced: true,
+    targets: result.syncedTargets,
+    syncStatus: result.syncStatus
+  };
+}
+
+function enrichResolvedSteps(steps = [], flowSlug = 'custom') {
+  const totalSteps = steps.length;
+  return steps.map((step, idx) => {
+    const stepNumber = idx + 1;
+    const key = String(step.key || `step-${stepNumber}`).toLowerCase();
+    return {
+      ...step,
+      stepNumber,
+      totalSteps,
+      progressMarker: `[FLOW:${flowSlug} · Bước ${stepNumber}/${totalSteps}: ${key}]`,
+      resolvedGatewayModel: `flow:${flowSlug}:${key}`,
+      effectiveCombo: step.comboRef || 'combo-code'
+    };
+  });
+}
+
+function resolveFlowCommand(rawInput = '', options = {}) {
+  const allowLegacy = Boolean(options?.allowLegacy);
+  const trimmed = String(rawInput || '').trim();
+  const allWorkflows = listWorkflows();
+  const activeFlows = allWorkflows.filter((f) => f.isActive);
+  const blockMap = new Map(collectStepBlocks(activeFlows).map((b) => [b.key, b]));
+
+  if (!trimmed) {
+    return {
+      matched: false,
+      mode: 'empty',
+      reason: 'Chưa nhập lệnh /flow.',
+      steps: [],
+      promptRemainder: ''
+    };
+  }
+
+  const legacyMatch = trimmed.match(/^\/(todo|fix|planning|ask)(?=$|[\s:])([\s\S]*)$/i);
+  if (allowLegacy && legacyMatch) {
+    const slug = legacyMatch[1].toLowerCase();
+    const matchedFlow =
+      activeFlows.find((f) => f.slug === slug) ||
+      allWorkflows.find((f) => f.slug === slug);
+    const remainder = String(legacyMatch[2] || '').replace(/^[:\s]+/, '').trim();
+    if (matchedFlow) {
+      return {
+        matched: true,
+        mode: 'legacy',
+        commandType: `/${slug}`,
+        flowSlug: matchedFlow.slug,
+        flowName: matchedFlow.name,
+        flowMode: matchedFlow.mode,
+        loopEnabled: matchedFlow.loopEnabled,
+        maxRetries: matchedFlow.maxRetries,
+        circuitBreakerRca: matchedFlow.circuitBreakerRca,
+        steps: enrichResolvedSteps(matchedFlow.steps, matchedFlow.slug),
+        tokensConsumed: [slug],
+        promptRemainder: remainder,
+        gatewayHeaderHint: `flow:${matchedFlow.slug}`
+      };
+    }
+  }
+
+  const flowPrefixMatch = trimmed.match(/^\/flow(?=$|[\s:])([\s\S]*)$/i);
+  if (!flowPrefixMatch) {
+    return {
+      matched: false,
+      mode: 'not_flow',
+      reason: 'Lệnh phải bắt đầu bằng /flow.',
+      steps: [],
+      promptRemainder: trimmed
+    };
+  }
+
+  const afterFlow = String(flowPrefixMatch[1] || '').replace(/^[:\s]+/, '').trim();
+  if (!afterFlow) {
+    return {
+      matched: true,
+      mode: 'list',
+      commandType: '/flow',
+      flowSlug: null,
+      flowName: 'Danh sách Flows đang bật',
+      flowMode: 'readonly',
+      loopEnabled: false,
+      maxRetries: 0,
+      circuitBreakerRca: false,
+      steps: [],
+      activeFlows: activeFlows.map((f) => ({
+        slug: f.slug,
+        name: f.name,
+        mode: f.mode,
+        stepKeys: (f.steps || []).map((s) => s.key)
+      })),
+      availableStepBlocks: Array.from(blockMap.keys()),
+      tokensConsumed: [],
+      promptRemainder: ''
+    };
+  }
+
+  // Tokenize leading segments preserving byte/char offsets for clean remainder slicing
+  const rawTokens = [];
+  const tokenRe = /\S+/g;
+  let m;
+  while ((m = tokenRe.exec(afterFlow)) !== null && rawTokens.length < 16) {
+    const cleanToken = m[0].replace(/[:.,;!?]+$/g, '').toLowerCase();
+    rawTokens.push({
+      raw: m[0],
+      clean: cleanToken,
+      start: m.index,
+      end: m.index + m[0].length
+    });
+  }
+
+  const first = rawTokens[0];
+  if (!first) {
+    return {
+      matched: true,
+      mode: 'list',
+      commandType: '/flow',
+      flowSlug: null,
+      flowName: 'Danh sách Flows đang bật',
+      steps: [],
+      tokensConsumed: [],
+      promptRemainder: ''
+    };
+  }
+
+  if (first.clean === 'list' || first.clean === 'help') {
+    return {
+      matched: true,
+      mode: 'list',
+      commandType: '/flow',
+      flowSlug: null,
+      flowName: 'Danh sách Flows đang bật',
+      flowMode: 'readonly',
+      loopEnabled: false,
+      maxRetries: 0,
+      circuitBreakerRca: false,
+      steps: [],
+      activeFlows: activeFlows.map((f) => ({
+        slug: f.slug,
+        name: f.name,
+        mode: f.mode,
+        stepKeys: (f.steps || []).map((s) => s.key)
+      })),
+      availableStepBlocks: Array.from(blockMap.keys()),
+      tokensConsumed: [first.clean],
+      promptRemainder: afterFlow.slice(first.end).trim()
+    };
+  }
+
+  // Mode 1: Active registered workflow
+  const activeFlow = activeFlows.find((f) => f.slug === first.clean);
+  if (activeFlow) {
+    const promptRemainder = afterFlow.slice(first.end).replace(/^[:\s]+/, '').trim();
+    return {
+      matched: true,
+      mode: 'registered',
+      commandType: `/flow ${activeFlow.slug}`,
+      flowSlug: activeFlow.slug,
+      flowName: activeFlow.name,
+      flowMode: activeFlow.mode,
+      loopEnabled: activeFlow.loopEnabled,
+      maxRetries: activeFlow.maxRetries,
+      circuitBreakerRca: activeFlow.circuitBreakerRca,
+      steps: enrichResolvedSteps(activeFlow.steps, activeFlow.slug),
+      tokensConsumed: [activeFlow.slug],
+      promptRemainder,
+      gatewayHeaderHint: `flow:${activeFlow.slug}`
+    };
+  }
+
+  // Check if first token matches a disabled workflow
+  const inactiveFlow = allWorkflows.find((f) => f.slug === first.clean && !f.isActive);
+  if (inactiveFlow) {
+    return {
+      matched: false,
+      mode: 'inactive',
+      commandType: `/flow ${inactiveFlow.slug}`,
+      flowSlug: inactiveFlow.slug,
+      flowName: inactiveFlow.name,
+      reason: `Flow "/flow ${inactiveFlow.slug}" hiện đang tắt. Hãy bật lại flow này trước khi sử dụng.`,
+      steps: [],
+      tokensConsumed: [inactiveFlow.slug],
+      promptRemainder: afterFlow.slice(first.end).replace(/^[:\s]+/, '').trim()
+    };
+  }
+
+  // Mode 2: Ad-hoc step block chaining (/flow plan code test ...)
+  const matchedBlocks = [];
+  let lastMatchedEnd = 0;
+  for (const tok of rawTokens) {
+    if (!tok.clean || !blockMap.has(tok.clean)) break;
+    matchedBlocks.push(blockMap.get(tok.clean));
+    lastMatchedEnd = tok.end;
+  }
+
+  if (matchedBlocks.length > 0) {
+    const consumedKeys = matchedBlocks.map((b) => b.key);
+    const adhocSteps = matchedBlocks.map((b, idx) => ({
+      id: `adhoc_${idx + 1}_${b.key}`,
+      key: b.key,
+      title: b.title,
+      instruction: b.instruction,
+      outputContract: b.outputContract || STEP_CONTRACT_DEFAULTS[b.key] || '',
+      skillRef: b.skillRef || '',
+      comboRef: b.comboRef || '',
+      requireApproval: Boolean(b.requireApproval),
+      runAsSubagent: Boolean(b.runAsSubagent),
+      subagentModel: normalizeSubagentModel(b.subagentModel)
+    }));
+
+    const promptRemainder = afterFlow.slice(lastMatchedEnd).replace(/^[:\s]+/, '').trim();
+    return {
+      matched: true,
+      mode: 'adhoc',
+      commandType: `/flow ${consumedKeys.join(' ')}`,
+      flowSlug: 'custom',
+      flowName: `Ghép bước nóng (${consumedKeys.join(' → ')})`,
+      flowMode: 'standard',
+      loopEnabled: consumedKeys.includes('test') && consumedKeys.includes('code'),
+      maxRetries: 3,
+      circuitBreakerRca: true,
+      steps: enrichResolvedSteps(adhocSteps, 'custom'),
+      tokensConsumed: consumedKeys,
+      promptRemainder,
+      gatewayHeaderHint: 'flow:custom'
+    };
+  }
+
+  return {
+    matched: false,
+    mode: 'unmatched',
+    commandType: '/flow',
+    flowSlug: null,
+    reason: `Không tìm thấy flow "/flow ${first.clean}" hoặc mã bước ghép nóng hợp lệ.`,
+    unknownToken: first.clean,
+    availableFlows: activeFlows.map((f) => f.slug),
+    availableStepBlocks: Array.from(blockMap.keys()),
+    steps: [],
+    tokensConsumed: [],
+    promptRemainder: afterFlow
+  };
+}
+
+function exportWorkflowsBundle() {
+  const workflows = listWorkflows();
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    app: 'Brakthroonam Router',
+    count: workflows.length,
+    workflows
+  };
+}
+
+function importWorkflowsBundle(payload = {}) {
+  const db = getDb();
+  ensureDefaultWorkflows(db);
+
+  const mode = payload?.mode === 'overwrite' ? 'overwrite' : 'merge';
+  const rawList = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.workflows)
+      ? payload.workflows
+      : null;
+
+  if (!rawList || rawList.length === 0) {
+    throw createWorkflowError(400, 'File JSON import phải chứa mảng "workflows" không rỗng.');
+  }
+
+  const seenSlugs = new Set();
+  const normalizedItems = rawList.map((item, idx) => {
+    const slug = normalizeSlug(item?.slug ?? item?.name);
+    if (seenSlugs.has(slug)) {
+      throw createWorkflowError(400, `File import chứa slug trùng lặp "/flow ${slug}" tại mục #${idx + 1}.`);
+    }
+    seenSlugs.add(slug);
+
+    const name = String(item?.name ?? '').trim();
+    if (!name) {
+      throw createWorkflowError(400, `Flow "${slug}" trong file import thiếu tên flow.`);
+    }
+
+    const flowMode = item?.mode === 'readonly' ? 'readonly' : 'standard';
+    const isActive = item?.isActive === false || item?.is_active === 0 ? 0 : 1;
+    const loopEnabled = flowMode === 'readonly' ? 0 : (item?.loopEnabled || item?.loop_enabled ? 1 : 0);
+    const maxRetries = clampRetries(item?.maxRetries ?? item?.max_retries);
+    const circuitBreakerRca =
+      item?.circuitBreakerRca === false || item?.circuit_breaker_rca === 0 ? 0 : 1;
+    const steps = normalizeSteps(item?.steps);
+
+    return {
+      slug,
+      name,
+      description: String(item?.description ?? '').trim(),
+      mode: flowMode,
+      isActive,
+      loopEnabled,
+      maxRetries,
+      circuitBreakerRca,
+      steps
+    };
+  });
+
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  const findBySlugStmt = db.prepare('SELECT id FROM workflows WHERE slug = ?');
+  const maxOrderStmt = db.prepare('SELECT COALESCE(MAX(sort_order), 0) as maxOrder FROM workflows');
+  const insertStmt = db.prepare(`
+    INSERT INTO workflows (
+      id, slug, name, description, mode, is_active, is_builtin,
+      loop_enabled, max_retries, circuit_breaker_rca, steps_json, sort_order
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+  `);
+  const updateStmt = db.prepare(`
+    UPDATE workflows
+    SET name = ?, description = ?, mode = ?, is_active = ?,
+        loop_enabled = ?, max_retries = ?, circuit_breaker_rca = ?, steps_json = ?,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `);
+
+  const runImport = db.transaction((items) => {
+    let sortCursor = Number(maxOrderStmt.get()?.maxOrder || 0);
+    for (const item of items) {
+      const existing = findBySlugStmt.get(item.slug);
+      if (existing) {
+        if (mode === 'overwrite') {
+          updateStmt.run(
+            item.name,
+            item.description,
+            item.mode,
+            item.isActive,
+            item.loopEnabled,
+            item.maxRetries,
+            item.circuitBreakerRca,
+            JSON.stringify(item.steps),
+            existing.id
+          );
+          updated++;
+        } else {
+          skipped++;
+        }
+      } else {
+        sortCursor++;
+        insertStmt.run(
+          `wf_${crypto.randomUUID().slice(0, 8)}`,
+          item.slug,
+          item.name,
+          item.description,
+          item.mode,
+          item.isActive,
+          item.loopEnabled,
+          item.maxRetries,
+          item.circuitBreakerRca,
+          JSON.stringify(item.steps),
+          sortCursor
+        );
+        created++;
+      }
+    }
+  });
+
+  runImport(normalizedItems);
+
+  return {
+    success: true,
+    mode,
+    created,
+    updated,
+    skipped,
+    totalProcessed: normalizedItems.length,
+    workflows: listWorkflows()
+  };
+}
+
 module.exports = {
   DEFAULT_WORKFLOWS,
+  STEP_CONTRACT_DEFAULTS,
   listWorkflows,
   getWorkflowById,
   getWorkflowBySlug,
@@ -825,5 +1351,9 @@ module.exports = {
   getFlowSyncPreview,
   getFlowSyncStatus,
   syncFlowSkill,
-  unsyncFlowSkill
+  unsyncFlowSkill,
+  autoSyncInstalledTargets,
+  resolveFlowCommand,
+  exportWorkflowsBundle,
+  importWorkflowsBundle
 };
