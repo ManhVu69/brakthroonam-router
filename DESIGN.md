@@ -9,7 +9,7 @@
 ## 2. Layout Skeleton
 - **Shell:** Compact left sidebar (`220px`, bordered panel, no illustrations) + sticky topbar (`52px`) + fluid main workspace.
 - **Container:** Max-width `1360px`, page padding `16px`–`24px`, grid `12-col`, gap `16px`.
-- **Responsive / Theme:** `<768px` sidebar collapses to drawer | Light-only warm cream palette.
+- **Responsive / Theme:** `<768px` sidebar collapses to drawer | Light (Warm Cream `#fefbf0`) + Dark (Deep Moss Editorial `#0e1715`) via `tokens.css` `[data-theme="dark"]`.
 
 ## 3. Component Signatures (Reference `tokens.css` only)
 - **Button (Pill):** `--bg-surface`, `--ink-primary`, `--border-width` solid `--border-ink`, `--radius-pill`, uppercase `--text-xs` `--tracking-caps`, padding `8px 18px` | Hover: `--bg-nav-active` + `--shadow-ink-sm` | Focus: `2px` outline `--border-ink` offset `2px` | Disabled: `opacity: 0.45`, no shadow.
