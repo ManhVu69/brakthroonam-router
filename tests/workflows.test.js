@@ -13,6 +13,9 @@ const express = require('express');
 const { getDb } = require('../server/db');
 const skillSync = require('../server/services/skillSyncService');
 const apiRoutes = require('../server/routes/apiRoutes');
+const proxyRoutes = require('../server/routes/proxyRoutes');
+const taskTrackerService = require('../server/services/taskTrackerService');
+const usageService = require('../server/services/usageService');
 
 function requestJson(baseUrl, method, reqPath, body = null) {
   return new Promise((resolve, reject) => {
@@ -213,6 +216,276 @@ async function runTests() {
       assert.strictEqual(flowSkill.isCore, false);
       assert.strictEqual(flowSkill.installedTargets.antigravity, true);
     });
+
+    await testCase('Test 6 - Rich Markdown, Output Contracts, Subagent guidance & Codex AGENTS_RULES.md sync', async () => {
+      const codexSync = await requestJson(baseUrl, 'POST', '/api/workflows/sync', { targets: ['codex'] });
+      assert.strictEqual(codexSync.status, 200);
+      assert.strictEqual(codexSync.data.syncStatus.targets.codex.installed, true);
+
+      const previewRes = await requestJson(baseUrl, 'GET', '/api/workflows/preview');
+      assert.strictEqual(previewRes.status, 200);
+      const todoFile = previewRes.data.flowFiles.find((f) => f.slug === 'todo');
+      assert(todoFile, 'todo flow markdown should exist in preview');
+      assert(todoFile.content.includes('[FLOW:todo · Bước 1/4: plan]'), 'should contain progress marker instruction');
+      assert(todoFile.content.includes('Đầu ra bắt buộc (Output Contract)'), 'should contain Output Contract');
+      assert(todoFile.content.includes('Thực thi Subagent độc lập'), 'default todo review step should include subagent instructions');
+      assert(todoFile.content.includes('model gợi ý: `pro`'), 'default todo review subagent should specify pro model');
+      assert(todoFile.content.includes('flow:todo'), 'should include Gateway model hint');
+
+      const codexRulesPath = path.join(tmpHome, '.codex', 'AGENTS_RULES.md');
+      assert(fs.existsSync(codexRulesPath), 'Codex AGENTS_RULES.md should exist after codex /flow sync');
+      const rulesText = fs.readFileSync(codexRulesPath, 'utf8');
+      assert(rulesText.includes('## 5. /flow (Multi-Flow Orchestrator)'), 'AGENTS_RULES.md should embed /flow orchestrator section');
+
+      const codexUnsync = await requestJson(baseUrl, 'POST', '/api/workflows/unsync', { target: 'codex' });
+      assert.strictEqual(codexUnsync.status, 200);
+      assert(!fs.existsSync(codexRulesPath), 'AGENTS_RULES.md should be removed when codex has neither core skills nor /flow');
+    });
+
+    await testCase('Test 7 - /flow Simulator & Auto-Sync on Save', async () => {
+      // Simulate registered flow
+      const regSim = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', {
+        command: '/flow todo Thêm chức năng đăng nhập'
+      });
+      assert.strictEqual(regSim.status, 200);
+      assert.strictEqual(regSim.data.matched, true);
+      assert.strictEqual(regSim.data.mode, 'registered');
+      assert.strictEqual(regSim.data.flowSlug, 'todo');
+      assert.strictEqual(regSim.data.steps.length, 4);
+      assert.strictEqual(regSim.data.promptRemainder, 'Thêm chức năng đăng nhập');
+      assert.strictEqual(regSim.data.steps[3].runAsSubagent, true);
+      assert.strictEqual(regSim.data.steps[3].subagentModel, 'pro');
+
+      // Simulate ad-hoc chaining
+      const adhocSim = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', {
+        command: '/flow plan code test Tối ưu bảng Usage'
+      });
+      assert.strictEqual(adhocSim.status, 200);
+      assert.strictEqual(adhocSim.data.matched, true);
+      assert.strictEqual(adhocSim.data.mode, 'adhoc');
+      assert.deepStrictEqual(adhocSim.data.steps.map((s) => s.key), ['plan', 'code', 'test']);
+      assert.strictEqual(adhocSim.data.promptRemainder, 'Tối ưu bảng Usage');
+
+      // Simulate /flow list & unknown command
+      const listSim = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', { command: '/flow list' });
+      assert.strictEqual(listSim.status, 200);
+      assert.strictEqual(listSim.data.mode, 'list');
+
+      const unknownSim = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', { command: '/flow nonexistent hello' });
+      assert.strictEqual(unknownSim.status, 200);
+      assert.strictEqual(unknownSim.data.matched, false);
+
+      // Simulate inactive flow
+      const inactiveSim = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', { command: '/flow ui-build Fix button' });
+      assert.strictEqual(inactiveSim.status, 200);
+      assert.strictEqual(inactiveSim.data.matched, false);
+      assert.strictEqual(inactiveSim.data.mode, 'inactive');
+
+      // Auto-sync on PUT when antigravity is already installed & claude is NOT installed
+      const listRes = await requestJson(baseUrl, 'GET', '/api/workflows');
+      const customWf = listRes.data.workflows.find((w) => w.slug === 'ui-build');
+      const autoRes = await requestJson(baseUrl, 'PUT', `/api/workflows/${customWf.id}`, {
+        isActive: true,
+        name: 'UI Build Auto-Synced',
+        steps: [
+          ...customWf.steps,
+          {
+            key: 'benchmark',
+            title: 'Đo tốc độ dựng trang',
+            instruction: 'Đo LCP và kiểm tra bundle size.',
+            outputContract: 'Bảng LCP <= 1.2s',
+            comboRef: 'combo-test',
+            runAsSubagent: true,
+            subagentModel: 'flash'
+          }
+        ],
+        autoSync: true
+      });
+      assert.strictEqual(autoRes.status, 200);
+      assert.strictEqual(autoRes.data.autoSync.synced, true);
+      assert.deepStrictEqual(autoRes.data.autoSync.targets, ['antigravity']);
+      assert.strictEqual(autoRes.data.syncStatus.targets.antigravity.inSync, true);
+      assert.strictEqual(autoRes.data.syncStatus.targets.claude.installed, false);
+
+      const paths = skillSync.getTargetPaths();
+      const syncedCustomMd = fs.readFileSync(path.join(paths.antigravity, 'flow', 'flows', 'ui-build.md'), 'utf8');
+      assert(syncedCustomMd.includes('Đo LCP và kiểm tra bundle size.'), 'autoSync should immediately write updated flow to installed target');
+      assert(syncedCustomMd.includes('Bảng LCP <= 1.2s'), 'autoSync markdown should contain custom outputContract');
+    });
+
+    await testCase('Test 8 - Export & Import JSON (merge & overwrite)', async () => {
+      const exportRes = await requestJson(baseUrl, 'GET', '/api/workflows/export');
+      assert.strictEqual(exportRes.status, 200);
+      assert(Array.isArray(exportRes.data.workflows) && exportRes.data.workflows.length >= 5);
+
+      // Merge mode skips existing 'todo' and creates 'perf-audit'
+      const mergeRes = await requestJson(baseUrl, 'POST', '/api/workflows/import', {
+        mode: 'merge',
+        workflows: [
+          {
+            slug: 'todo',
+            name: 'Should Be Skipped In Merge',
+            steps: [{ key: 'plan', title: 'X', instruction: 'Y' }]
+          },
+          {
+            slug: 'perf-audit',
+            name: 'Performance Audit Flow',
+            description: 'Audit SQL & React rendering.',
+            mode: 'readonly',
+            steps: [
+              {
+                key: 'profile',
+                title: 'Profile CPU & Queries',
+                instruction: 'Collect slow query timings',
+                outputContract: 'Top 5 bottlenecks table',
+                comboRef: 'combo-plan',
+                runAsSubagent: true,
+                subagentModel: 'flash_lite'
+              }
+            ]
+          }
+        ]
+      });
+      assert.strictEqual(mergeRes.status, 200);
+      assert.strictEqual(mergeRes.data.created, 1);
+      assert.strictEqual(mergeRes.data.skipped, 1);
+      assert.strictEqual(mergeRes.data.updated, 0);
+      assert.strictEqual(mergeRes.data.workflows.find((w) => w.slug === 'todo').name, 'Feature Pipeline');
+
+      // Overwrite mode updates existing 'perf-audit'
+      const overwriteRes = await requestJson(baseUrl, 'POST', '/api/workflows/import', {
+        mode: 'overwrite',
+        workflows: [
+          {
+            slug: 'perf-audit',
+            name: 'Performance Audit V2',
+            mode: 'readonly',
+            steps: [
+              {
+                key: 'profile',
+                title: 'Deep Flamegraph Audit',
+                instruction: 'Analyze flamegraphs & bundles',
+                comboRef: 'combo-review'
+              }
+            ]
+          }
+        ]
+      });
+      assert.strictEqual(overwriteRes.status, 200);
+      assert.strictEqual(overwriteRes.data.updated, 1);
+      assert.strictEqual(overwriteRes.data.workflows.find((w) => w.slug === 'perf-audit').name, 'Performance Audit V2');
+
+      // Invalid import returns 400
+      const badImport = await requestJson(baseUrl, 'POST', '/api/workflows/import', { workflows: [] });
+      assert.strictEqual(badImport.status, 400);
+    });
+
+    await testCase('Test 9 - taskTrackerService builds dynamic /flow stages & parses [FLOW:...] markers', () => {
+      const stagesResult = taskTrackerService.buildPipelineStages({
+        commandType: '/flow ui-build',
+        isAgentActuallyWorking: true,
+        lastUserPrompt: '/flow ui-build Thiết kế lại trang Checkout',
+        rawStepsAfterPrompt: [
+          {
+            step_index: 2,
+            content: '[FLOW:ui-build · Bước 1/3: design] Đã chốt layout\n[FLOW:ui-build · Bước 2/3: code] Đang viết Checkout.jsx',
+            created_at: '2026-12-08T10:00:00Z'
+          }
+        ],
+        recentToolCalls: [
+          { stepIndex: 2, name: 'read_file', args: { Path: 'DESIGN.md' }, createdAt: '2026-12-08T10:00:01Z' },
+          { stepIndex: 3, name: 'edit_file', args: { Path: 'Checkout.jsx' }, createdAt: '2026-12-08T10:00:05Z' }
+        ]
+      });
+
+      assert.strictEqual(stagesResult.workflowMeta.isCustomFlow, true);
+      assert.strictEqual(stagesResult.workflowMeta.flowSlug, 'ui-build');
+      assert.strictEqual(stagesResult.stages.length, 3);
+      assert.strictEqual(stagesResult.stages[0].status, 'completed');
+      assert.strictEqual(stagesResult.stages[1].status, 'running');
+      assert.strictEqual(stagesResult.stages[2].status, 'pending');
+      assert.strictEqual(stagesResult.stages[2].key || stagesResult.stages[2].stepKey, 'benchmark');
+      assert.strictEqual(stagesResult.stages[2].runAsSubagent, true);
+
+      // Ad-hoc flow stages
+      const adhocStages = taskTrackerService.buildPipelineStages({
+        commandType: '/flow plan code test',
+        isAgentActuallyWorking: false,
+        lastUserPrompt: 'Làm ơn chạy /flow plan code test Bổ sung dark mode',
+        rawStepsAfterPrompt: [
+          { step_index: 5, content: '[FLOW:custom · Bước 3/3: test] Tất cả test đã pass', created_at: '2026-12-08T10:05:00Z' }
+        ],
+        recentToolCalls: []
+      });
+      assert.strictEqual(adhocStages.stages.length, 3);
+      assert.deepStrictEqual(adhocStages.stages.map((s) => s.stepKey), ['plan', 'code', 'test']);
+      assert.strictEqual(adhocStages.stages[2].status, 'completed');
+    });
+
+    await testCase('Test 10 - proxyRoutes flow:<slug>:<step> routing & usageService byFlow attribution', () => {
+      const routeReview = proxyRoutes.resolveFlowRouting('flow:todo:review', {});
+      assert.strictEqual(routeReview.isFlowModel, true);
+      assert.strictEqual(routeReview.flowSlug, 'todo');
+      assert.strictEqual(routeReview.flowStep, 'review');
+      assert.strictEqual(routeReview.effectiveModelTarget, 'combo-review');
+
+      const routeHeader = proxyRoutes.resolveFlowRouting('gemini-4-hydrogen-high', {
+        'x-ai-router-flow': 'ui-build',
+        'x-ai-router-step': 'benchmark'
+      });
+      assert.strictEqual(routeHeader.isFlowModel, false);
+      assert.strictEqual(routeHeader.flowSlug, 'ui-build');
+      assert.strictEqual(routeHeader.flowStep, 'benchmark');
+      assert.strictEqual(routeHeader.effectiveModelTarget, 'gemini-4-hydrogen-high');
+
+      const routeMissing = proxyRoutes.resolveFlowRouting('flow:does-not-exist', {});
+      assert(routeMissing.error, 'missing flow virtual model should return an error');
+
+      usageService.logUsage({
+        provider: 'gemini',
+        account_id: 'acc_flow_1',
+        account_name: 'flow@example.com',
+        model: 'gemini-3.8-flash-high',
+        requested_model: 'flow:todo:review',
+        agent_role: 'reviewer',
+        prompt_tokens: 1200,
+        completion_tokens: 400,
+        duration_ms: 850,
+        status: 'ok'
+      });
+
+      usageService.logUsage({
+        provider: 'claude',
+        account_id: 'acc_flow_2',
+        account_name: 'claude-flow@example.com',
+        model: 'claude-sonnet-5-5',
+        requested_model: 'combo-code',
+        agent_role: 'coder',
+        prompt_tokens: 600,
+        completion_tokens: 200,
+        duration_ms: 510,
+        status: 'ok',
+        flow_slug: 'ui-build',
+        flow_step: 'code'
+      });
+
+      const summary = usageService.getUsageSummary();
+      assert(Array.isArray(summary.byFlow), 'getUsageSummary should return byFlow array');
+      const todoBucket = summary.byFlow.find((r) => r.flow_slug === 'todo');
+      const uiBucket = summary.byFlow.find((r) => r.flow_slug === 'ui-build');
+      assert(todoBucket && todoBucket.total_tokens === 1600, 'todo bucket should aggregate 1600 tokens');
+      assert(uiBucket && uiBucket.total_tokens === 800, 'ui-build bucket should aggregate 800 tokens');
+
+      const filteredLogs = usageService.getRecentLogs(20, { flow_slug: 'todo' });
+      assert.strictEqual(filteredLogs.length, 1);
+      assert.strictEqual(filteredLogs[0].flow_slug, 'todo');
+      assert.strictEqual(filteredLogs[0].flow_step, 'review');
+
+      const detectedTranscriptFlow = usageService.detectRoleFromTranscript([
+        JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '/flow perf-audit Kiểm tra query' })
+      ]);
+      assert.strictEqual(detectedTranscriptFlow.flowSlug, 'perf-audit');
+    });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -220,7 +493,7 @@ async function runTests() {
   if (process.exitCode) {
     process.exit(1);
   }
-  console.log(`\n🎉 ALL ${passed}/5 WORKFLOW MULTI-FLOW TESTS PASSED!`);
+  console.log(`\n🎉 ALL ${passed}/10 WORKFLOW MULTI-FLOW TESTS PASSED!`);
 }
 
 runTests().finally(() => {

@@ -13,6 +13,8 @@ const {
   getRecentLogs,
   getHourlyChartData,
   syncAntigravityUsage,
+  detectAntigravityLiveSession,
+  roleToCombo,
   markLogsCleared,
   parseUtcTimestampMs
 } = require('../server/services/usageService');
@@ -262,11 +264,203 @@ function runTests() {
     assert(parseUtcTimestampMs(recentSpace) > 0);
     console.log('✅ PASS: Test 5 - Summary metrics, bySource, byProvider & 24h hourly chart aggregation');
   }
+
+  // Test 6: detectAntigravityLiveSession & syncAntigravityUsage do not falsely attribute combo-review from read_file/edit_file text
+  {
+    const prevHomeDir = process.env.AI_ROUTER_HOME_DIR;
+    const liveHomeDir = path.join(tempDir, 'live-home');
+    const liveBrainDir = path.join(liveHomeDir, '.gemini', 'antigravity', 'brain');
+    process.env.AI_ROUTER_HOME_DIR = liveHomeDir;
+
+    const writeLiveConv = (convId, steps) => {
+      fs.rmSync(liveBrainDir, { recursive: true, force: true });
+      const logDir = path.join(liveBrainDir, convId, '.system_generated', 'logs');
+      fs.mkdirSync(logDir, { recursive: true });
+      const transFile = path.join(logDir, 'transcript.jsonl');
+      fs.writeFileSync(transFile, steps.map((s) => JSON.stringify(s)).join('\n') + '\n', 'utf8');
+      return transFile;
+    };
+
+    try {
+      db.prepare("DELETE FROM settings WHERE key = 'usage_cleared_at'").run();
+      db.prepare("DELETE FROM usage_logs").run();
+
+      const nowIso = new Date().toISOString();
+
+      // 6.1: /flow fix only called read_file whose GENERIC output mentions "thẩm định" & "Reviewer 1" -> planner / combo-plan
+      writeLiveConv('conv-fix-read-only', [
+        {
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: nowIso,
+          content: '<USER_REQUEST>\n/flow fix: sửa lỗi nhỏ\n</USER_REQUEST>'
+        },
+        {
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: nowIso,
+          input_tokens: 1500,
+          output_tokens: 120,
+          tool_calls: [{ name: 'read_file', args: { Path: '"d:\\\\startup\\\\ai-router\\\\server\\\\services\\\\skillSyncService.js"' } }]
+        },
+        {
+          step_index: 2,
+          source: 'MODEL',
+          type: 'GENERIC',
+          created_at: nowIso,
+          content: 'Reviewer 1 — Thẩm định mã nguồn & kiểm chứng kết quả (/review)'
+        }
+      ]);
+
+      const readSession = detectAntigravityLiveSession();
+      assert(readSession, 'detectAntigravityLiveSession should find conv-fix-read-only');
+      assert.strictEqual(readSession.agentRole, 'planner');
+      assert.strictEqual(readSession.requestedModel, 'combo-plan');
+
+      // 6.2: /flow fix called edit_file whose Replacement mentions "Parallel Reviewer" and "thẩm định" -> coder / combo-code
+      writeLiveConv('conv-fix-edit-review-text', [
+        {
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: nowIso,
+          content: '<USER_REQUEST>\n/flow fix: sửa hiển thị\n</USER_REQUEST>'
+        },
+        {
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: nowIso,
+          input_tokens: 2100,
+          output_tokens: 240,
+          tool_calls: [
+            {
+              name: 'edit_file',
+              args: {
+                Path: '"d:\\\\startup\\\\ai-router\\\\web\\\\src\\\\components\\\\TopologyGraph.jsx"',
+                Replacement: '"Parallel Reviewer thẩm định"'
+              }
+            }
+          ]
+        }
+      ]);
+
+      const editSession = detectAntigravityLiveSession();
+      assert(editSession, 'detectAntigravityLiveSession should find conv-fix-edit-review-text');
+      assert.strictEqual(editSession.agentRole, 'coder');
+      assert.strictEqual(editSession.requestedModel, 'combo-code');
+
+      syncAntigravityUsage({ force: true, brainDir: liveBrainDir });
+      const syncedRow = db.prepare("SELECT * FROM usage_logs WHERE external_id = 'ag-conv-fix-edit-review-text-1'").get();
+      assert(syncedRow, 'syncAntigravityUsage should import step 1');
+      assert.strictEqual(syncedRow.agent_role, 'coder');
+
+      // 6.3: /flow fix after edit_file + build -> tester / combo-test; then browser review -> reviewer / combo-review
+      writeLiveConv('conv-fix-test-stage', [
+        {
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: nowIso,
+          content: '<USER_REQUEST>\n/flow fix: kiểm thử\n</USER_REQUEST>'
+        },
+        {
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: nowIso,
+          tool_calls: [{ name: 'edit_file', args: { Path: '"d:\\\\startup\\\\ai-router\\\\server\\\\index.js"' } }]
+        },
+        {
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: nowIso,
+          tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm.cmd run build"', toolSummary: '"Build app"' } }]
+        }
+      ]);
+
+      const testSession = detectAntigravityLiveSession();
+      assert.strictEqual(testSession.agentRole, 'tester');
+      assert.strictEqual(testSession.requestedModel, 'combo-test');
+
+      writeLiveConv('conv-fix-review-stage', [
+        {
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: nowIso,
+          content: '<USER_REQUEST>\n/flow fix: kiểm thử\n</USER_REQUEST>'
+        },
+        {
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: nowIso,
+          tool_calls: [{ name: 'edit_file', args: { Path: '"d:\\\\startup\\\\ai-router\\\\server\\\\index.js"' } }]
+        },
+        {
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: nowIso,
+          tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm.cmd run build"', toolSummary: '"Build app"' } }]
+        },
+        {
+          step_index: 3,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: nowIso,
+          tool_calls: [{ name: 'invoke_subagent', args: { TypeName: '"browser"', Role: '"UI Reviewer"', Prompt: '"Verify"' } }]
+        }
+      ]);
+
+      const reviewSession = detectAntigravityLiveSession();
+      assert.strictEqual(reviewSession.agentRole, 'reviewer');
+      assert.strictEqual(reviewSession.requestedModel, 'combo-review');
+
+      // 6.4: /flow ask reading files + browser inspection stays advisor / combo-ask
+      writeLiveConv('conv-ask-readonly', [
+        {
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: nowIso,
+          content: '<USER_REQUEST>\n/flow ask: đánh giá kiến trúc\n</USER_REQUEST>'
+        },
+        {
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: nowIso,
+          tool_calls: [
+            { name: 'read_file', args: { Path: '"d:\\\\startup\\\\ai-router\\\\web\\\\src\\\\App.jsx"' } },
+            { name: 'invoke_subagent', args: { TypeName: '"browser"', Role: '"UI Inspector"', Prompt: '"Inspect"' } }
+          ]
+        }
+      ]);
+
+      const askSession = detectAntigravityLiveSession();
+      assert.strictEqual(askSession.agentRole, 'advisor');
+      assert.strictEqual(askSession.requestedModel, 'combo-ask');
+      assert.strictEqual(roleToCombo('advisor'), 'combo-ask');
+
+      console.log('✅ PASS: Test 6 - Structured live/sync role classification avoids false combo-review');
+    } finally {
+      if (prevHomeDir === undefined) {
+        delete process.env.AI_ROUTER_HOME_DIR;
+      } else {
+        process.env.AI_ROUTER_HOME_DIR = prevHomeDir;
+      }
+    }
+  }
 }
 
 try {
   runTests();
-  console.log('\n🎉 ALL 5/5 USAGE & ANALYTICS TESTS PASSED!');
+  console.log('\n🎉 ALL 6/6 USAGE & ANALYTICS TESTS PASSED!');
 } finally {
   cleanup();
 }

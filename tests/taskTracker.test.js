@@ -11,9 +11,11 @@ process.env.DATA_DIR = tmpDb;
 
 const express = require('express');
 const { getDb } = require('../server/db');
+const comboService = require('../server/services/comboService');
 const apiRoutes = require('../server/routes/apiRoutes');
 const {
   getLiveTaskExecution,
+  resolveModelForCombo,
   maskSecrets,
   clearSessionCache
 } = require('../server/services/taskTrackerService');
@@ -505,6 +507,40 @@ async function runTests() {
         await new Promise((resolve) => server.close(resolve));
       }
     });
+
+    await testCase('Test 9 - /flow ask resolves real combo primary model without echoing combo name', async () => {
+      comboService.createCombo({
+        name: 'combo-ask',
+        models: ['claude-opus-5-5-high', 'gemini-3-flash']
+      });
+
+      const convId = '99999999-9999-9999-9999-999999999999';
+      writeTranscript(convId, [
+        {
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: '2026-12-08T08:00:00Z',
+          content: '<USER_REQUEST>\n/flow ask: kiểm tra model combo\n</USER_REQUEST>'
+        },
+        {
+          step_index: 1,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          created_at: '2026-12-08T08:00:10Z',
+          content: 'Đã phân tích.'
+        }
+      ]);
+
+      const data = getLiveTaskExecution(convId);
+      assert.strictEqual(data.workflowMeta.command, '/flow ask');
+      assert.strictEqual(data.pipelineStages.length, 1);
+      assert.strictEqual(data.pipelineStages[0].combo, 'combo-ask');
+      assert.strictEqual(data.pipelineStages[0].model, 'claude-opus-5-5-high');
+      assert.strictEqual(data.parentCombo.id, 'combo-ask');
+      assert.strictEqual(data.parentCombo.model, 'claude-opus-5-5-high');
+      assert.strictEqual(resolveModelForCombo('combo-unmapped-custom', ''), '');
+    });
   } finally {
     try {
       fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -515,7 +551,7 @@ async function runTests() {
   if (process.exitCode && process.exitCode !== 0) {
     process.exit(process.exitCode);
   }
-  console.log(`\n🎉 ALL ${passed}/8 TASK TRACKER TESTS PASSED!`);
+  console.log(`\n🎉 ALL ${passed}/9 TASK TRACKER TESTS PASSED!`);
 }
 
 runTests();
