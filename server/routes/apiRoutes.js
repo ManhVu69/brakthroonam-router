@@ -48,7 +48,6 @@ const {
   clearQuotaCache,
   invalidateAccountQuotaCache
 } = require('../services/liveQuotaService');
-const { getLiveTaskExecution } = require('../services/taskTrackerService');
 const {
   listWorkflows,
   getWorkflowById,
@@ -1291,62 +1290,6 @@ router.post('/quota-tracker/batch-toggle', (req, res) => {
   } catch (_) {}
 
   res.json({ success: true, action });
-});
-
-// --- 8. TASK & SUBAGENT EXECUTION TRACKER ---
-router.get('/tasks/live', (req, res) => {
-  try {
-    const convId = req.query.conversationId || req.query.id || null;
-    const data = getLiveTaskExecution(convId);
-    res.json(data || { success: false, message: 'No active task found' });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Realtime Server-Sent Events (SSE) Stream
-router.get('/tasks/stream', (req, res) => {
-  const origin = req.headers.origin;
-  const headers = {
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
-    'Connection': 'keep-alive'
-  };
-
-  if (typeof origin === 'string' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
-    headers['Access-Control-Allow-Origin'] = origin;
-    headers['Vary'] = 'Origin';
-  }
-
-  res.writeHead(200, headers);
-
-  const convId = req.query.conversationId || req.query.id || null;
-  let lastPayload = '';
-  let tickCount = 0;
-
-  const sendUpdate = () => {
-    try {
-      tickCount += 1;
-      const data = getLiveTaskExecution(convId);
-      if (!data) return;
-
-      const payload = JSON.stringify(data);
-      if (payload !== lastPayload) {
-        lastPayload = payload;
-        res.write(`data: ${payload}\n\n`);
-      } else if (tickCount % 4 === 0) {
-        res.write(': keepalive\n\n');
-      }
-    } catch {}
-  };
-
-  sendUpdate();
-  const interval = setInterval(sendUpdate, 1500);
-
-  req.on('close', () => {
-    clearInterval(interval);
-    res.end();
-  });
 });
 
 // --- 16. ANTIGRAVITY MITM AUTO-SWITCH CONFIGURATION ---

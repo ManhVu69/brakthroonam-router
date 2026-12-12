@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, ListTodo, Radio, AlertTriangle, Sparkles, Workflow, Sun, Moon } from 'lucide-react';
+import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Radio, AlertTriangle, Sparkles, Workflow, Sun, Moon } from 'lucide-react';
 import { getStoredThemeMode, resolveEffectiveTheme, setThemeMode, subscribeThemeChanges } from '../utils/theme';
 
 export default function Sidebar({ currentTab, setCurrentTab, status }) {
@@ -54,7 +54,6 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
     { id: 'skills', label: 'Skills', icon: Sparkles },
     { id: 'combos', label: 'Combos', icon: Cpu },
     { id: 'workflow', label: 'Workflow', icon: Workflow },
-    { id: 'tasks', label: 'Task Execution', icon: ListTodo },
     { id: 'usage', label: 'Usage & Analytics', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
     { id: 'donate', label: 'Donate & Support', icon: Heart },

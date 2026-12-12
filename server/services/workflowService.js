@@ -907,7 +907,7 @@ function renderSingleFlowMarkdown(flow) {
     `- **Gateway Model Hint:** \`flow:${flow.slug}\` hoặc \`flow:${flow.slug}:<mã-bước>\``,
     '',
     '## Quy Tắc Điều Phối Bắt Buộc',
-    `- **Progress Marker:** Khi bắt đầu mỗi bước, PHẢI in rõ dòng \`[FLOW:${flow.slug} · Bước i/${totalSteps}: <mã-bước>]\` để dashboard \`#tasks\` theo dõi tiến độ theo thời gian thực.`,
+    `- **Progress Marker:** Khi bắt đầu mỗi bước, PHẢI in rõ dòng \`[FLOW:${flow.slug} · Bước i/${totalSteps}: <mã-bước>]\` giúp theo dõi tiến độ từng bước trong hội thoại và thống kê \`#usage\`.`,
     '- **Cổng duyệt minh bạch:** Ở bước có gắn cờ **Cổng duyệt bắt buộc**, PHẢI trình bày bản tóm tắt kết quả cùng **Đầu ra bắt buộc (Output Contract)** đã hoàn thành, sau đó **dừng lượt trả lời** chờ người dùng xác nhận trước khi sang bước kế tiếp.',
     ''
   ].filter((l) => l !== null);
@@ -1063,7 +1063,7 @@ ${stepRows.join('\n')}
 
 ## 4. Progress Marker, Subagent & Gateway Routing
 
-- **Progress Marker (BẮT BUỘC):** Trước khi thực hiện bước thứ \`i/N\`, luôn in dòng \`[FLOW:<slug> · Bước i/N: <mã-bước>]\` (hoặc \`[FLOW:custom · Bước i/N: <mã-bước>]\` nếu đang ghép bước nóng) để bảng \`#tasks\` bám sát tiến độ từng bước.
+- **Progress Marker (BẮT BUỘC):** Trước khi thực hiện bước thứ \`i/N\`, luôn in dòng \`[FLOW:<slug> · Bước i/N: <mã-bước>]\` (hoặc \`[FLOW:custom · Bước i/N: <mã-bước>]\` nếu đang ghép bước nóng) giúp theo dõi tiến độ từng bước trong hội thoại và thống kê \`#usage\`.
 - **Cổng duyệt minh bạch:** Nếu bước có cờ \`requireApproval\`, trình bày rõ kết quả & Output Contract rồi dừng lượt chờ người dùng duyệt trước khi đi tiếp.
 - **Subagent độc lập:** Nếu bước gắn \`subagent:<model>\`, hãy ủy quyền qua \`invoke_subagent\` với ngữ cảnh sạch để tránh nhiễm context.
 - **Gateway Virtual Model:** Khi gọi proxy \`/v1\`, có thể truyền \`model: "flow:<slug>"\` hoặc \`"flow:<slug>:<mã-bước>"\` để Router tự chọn đúng Combo ưu tiên.
