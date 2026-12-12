@@ -414,6 +414,7 @@ function detectAntigravityLiveSession() {
     const turnStart = lastUserStepIdx >= 0 ? lastUserStepIdx : Math.max(0, lines.length - 25);
     const markerRe = /\[FLOW:([a-z0-9_-]+)\s*[·\-|]\s*B(?:ước|uoc)\s*\d+\s*\/\s*\d+\s*:\s*([a-z0-9_-]+)\]/i;
     let markerDetected = false;
+    let markerSlug = null;
     let markerStepKey = null;
 
     for (let i = lines.length - 1; i >= turnStart; i--) {
@@ -424,6 +425,7 @@ function detectAntigravityLiveSession() {
         const content = typeof s.content === 'string' ? s.content : '';
         const match = content.match(markerRe);
         if (match) {
+          markerSlug = String(match[1] || '').toLowerCase() || null;
           markerStepKey = String(match[2] || '').toLowerCase();
           break;
         }
@@ -512,6 +514,8 @@ function detectAntigravityLiveSession() {
       id: `antigravity-live-${newestConvDir}`,
       conversationId: newestConvDir,
       agentRole: role,
+      flowSlug: markerSlug || transRole?.flowSlug || null,
+      flowStep: markerStepKey || null,
       model: model,
       requestedModel: roleToCombo(role),
       provider: 'antigravity',
@@ -529,6 +533,100 @@ function detectAntigravityLiveSession() {
   } catch (err) {
     return null;
   }
+}
+
+const activeFlowContextCache = new Map();
+
+function _clearFlowContextCache() {
+  activeFlowContextCache.clear();
+}
+
+function detectActiveFlowContext() {
+  const homeKey = process.env.AI_ROUTER_HOME_DIR || os.homedir();
+  const cached = activeFlowContextCache.get(homeKey);
+  const now = Date.now();
+  if (cached && (now - cached.ts) < 1500) {
+    return cached.value;
+  }
+
+  let value = null;
+  try {
+    const live = detectAntigravityLiveSession();
+    if (live && (live.flowSlug || live.flowStep)) {
+      value = {
+        flowSlug: live.flowSlug || null,
+        flowStep: live.flowStep || null
+      };
+    }
+  } catch {
+    value = null;
+  }
+
+  activeFlowContextCache.set(homeKey, { ts: now, value });
+  return value;
+}
+
+function getFlowTelemetryMap(days = 7) {
+  const db = getDb();
+  const windowDays = Math.min(90, Math.max(1, parseInt(days, 10) || 7));
+  const modifier = `-${windowDays} days`;
+
+  const aggRows = db.prepare(`
+    SELECT
+      LOWER(TRIM(flow_slug)) as flow_slug,
+      COUNT(*) as runs,
+      SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) as ok_runs,
+      COALESCE(SUM(total_tokens), 0) as total_tokens,
+      COALESCE(AVG(total_tokens), 0) as avg_tokens,
+      COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms ELSE NULL END), 0) as avg_duration_ms,
+      MAX(timestamp) as last_used
+    FROM usage_logs
+    WHERE flow_slug IS NOT NULL AND TRIM(flow_slug) != ''
+      AND datetime(timestamp) >= datetime('now', ?)
+    GROUP BY LOWER(TRIM(flow_slug))
+  `).all(modifier);
+
+  const stepRows = db.prepare(`
+    SELECT
+      LOWER(TRIM(flow_slug)) as flow_slug,
+      LOWER(TRIM(flow_step)) as flow_step,
+      COALESCE(SUM(total_tokens), 0) as step_tokens
+    FROM usage_logs
+    WHERE flow_slug IS NOT NULL AND TRIM(flow_slug) != ''
+      AND flow_step IS NOT NULL AND TRIM(flow_step) != ''
+      AND datetime(timestamp) >= datetime('now', ?)
+    GROUP BY LOWER(TRIM(flow_slug)), LOWER(TRIM(flow_step))
+    ORDER BY step_tokens DESC
+  `).all(modifier);
+
+  const topStepBySlug = new Map();
+  for (const row of stepRows) {
+    if (!topStepBySlug.has(row.flow_slug)) {
+      topStepBySlug.set(row.flow_slug, {
+        topStep: row.flow_step,
+        topStepTokens: Number(row.step_tokens || 0)
+      });
+    }
+  }
+
+  const telemetry = {};
+  for (const r of aggRows) {
+    const runs = Number(r.runs || 0);
+    const okRuns = Number(r.ok_runs || 0);
+    const top = topStepBySlug.get(r.flow_slug);
+    telemetry[r.flow_slug] = {
+      runs,
+      okRuns,
+      okRate: runs > 0 ? Math.round((okRuns / runs) * 100) : 100,
+      totalTokens: Number(r.total_tokens || 0),
+      avgTokens: Math.round(Number(r.avg_tokens || 0)),
+      avgDurationMs: Math.round(Number(r.avg_duration_ms || 0)),
+      topStep: top ? top.topStep : null,
+      topStepTokens: top ? top.topStepTokens : 0,
+      lastUsed: r.last_used || null
+    };
+  }
+  return telemetry;
 }
 
 function syncAntigravityUsage(options = {}) {
@@ -1112,6 +1210,9 @@ module.exports = {
   detectRunningAgents,
   detectRoleFromTranscript,
   detectAntigravityLiveSession,
+  detectActiveFlowContext,
+  _clearFlowContextCache,
+  getFlowTelemetryMap,
   roleToCombo,
   logUsage,
   getUsageSummary,

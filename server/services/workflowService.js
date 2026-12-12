@@ -6,8 +6,16 @@ const { getAgentTargetsMeta, syncCodexAgentsRules } = require('./skillSyncServic
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const STEP_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const RESERVED_SLUGS = new Set(['list', 'help', 'all', 'sync', 'preview', 'new', 'create', 'export', 'import', 'simulate']);
+const PARALLEL_GROUP_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+const RESERVED_SLUGS = new Set([
+  'list', 'help', 'all', 'sync', 'preview', 'new', 'create',
+  'export', 'import', 'import-url', 'simulate', 'preflight',
+  'reset-builtins', 'telemetry', 'project', 'versions'
+]);
 const VALID_SUBAGENT_MODELS = new Set(['inherit', 'pro', 'flash', 'flash_lite']);
+const VALID_APPROVAL_MODES = new Set(['off', 'always', 'adaptive']);
+const MAX_VERSION_HISTORY = 20;
+const MAX_URL_IMPORT_BYTES = 512 * 1024;
 
 const STEP_CONTRACT_DEFAULTS = {
   plan: 'Danh sách file tác động, luồng dữ liệu, phản biện Devil\'s Advocate và ma trận kiểm thử.',
@@ -236,9 +244,54 @@ function normalizeSubagentModel(raw) {
   return VALID_SUBAGENT_MODELS.has(val) ? val : 'inherit';
 }
 
+function normalizeApprovalMode(step) {
+  const raw = String(step?.approvalMode ?? '').trim().toLowerCase();
+  if (VALID_APPROVAL_MODES.has(raw)) return raw;
+  return step?.requireApproval ? 'always' : 'off';
+}
+
+function normalizeParallelGroup(raw) {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s]+/g, '-')
+    .replace(/-+/g, '-');
+  if (!cleaned) return '';
+  return PARALLEL_GROUP_RE.test(cleaned) ? cleaned : '';
+}
+
+function normalizeGuardrails(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  let forbiddenPaths = [];
+  if (Array.isArray(src.forbiddenPaths)) {
+    forbiddenPaths = src.forbiddenPaths
+      .map((p) => String(p ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 20);
+  } else if (typeof src.forbiddenPaths === 'string') {
+    forbiddenPaths = src.forbiddenPaths
+      .split(/[,\n]+/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+  const budgetRaw = parseInt(src.maxTokenBudget, 10);
+  const maxTokenBudget = Number.isFinite(budgetRaw) && budgetRaw > 0
+    ? Math.min(5000000, budgetRaw)
+    : 0;
+  return {
+    testCmd: String(src.testCmd ?? '').trim().slice(0, 200),
+    buildCmd: String(src.buildCmd ?? '').trim().slice(0, 200),
+    lintCmd: String(src.lintCmd ?? '').trim().slice(0, 200),
+    forbiddenPaths,
+    maxTokenBudget
+  };
+}
+
 function hydrateStoredStep(step, workflowId = '') {
   const key = String(step?.key || '').trim().toLowerCase();
   const isDefaultTodoReview = workflowId === 'wf_todo' && key === 'review';
+  const approvalMode = normalizeApprovalMode(step);
   return {
     id: String(step?.id || `step_${crypto.randomUUID().slice(0, 8)}`),
     key,
@@ -250,7 +303,10 @@ function hydrateStoredStep(step, workflowId = '') {
         : (STEP_CONTRACT_DEFAULTS[key] || ''),
     skillRef: String(step?.skillRef || '').trim(),
     comboRef: String(step?.comboRef || '').trim(),
-    requireApproval: Boolean(step?.requireApproval),
+    approvalMode,
+    requireApproval: approvalMode !== 'off',
+    parallelGroup: normalizeParallelGroup(step?.parallelGroup),
+    condition: String(step?.condition ?? '').trim().slice(0, 240),
     runAsSubagent:
       step?.runAsSubagent !== undefined
         ? Boolean(step.runAsSubagent)
@@ -286,6 +342,7 @@ function normalizeSteps(rawSteps) {
       step?.outputContract !== undefined
         ? String(step.outputContract ?? '').trim()
         : (STEP_CONTRACT_DEFAULTS[key] || '');
+    const approvalMode = normalizeApprovalMode(step);
 
     return {
       id: String(step?.id || `step_${crypto.randomUUID().slice(0, 8)}`),
@@ -295,7 +352,10 @@ function normalizeSteps(rawSteps) {
       outputContract,
       skillRef: String(step?.skillRef ?? '').trim(),
       comboRef: String(step?.comboRef ?? '').trim(),
-      requireApproval: Boolean(step?.requireApproval),
+      approvalMode,
+      requireApproval: approvalMode !== 'off',
+      parallelGroup: normalizeParallelGroup(step?.parallelGroup),
+      condition: String(step?.condition ?? '').trim().slice(0, 240),
       runAsSubagent: Boolean(step?.runAsSubagent),
       subagentModel: normalizeSubagentModel(step?.subagentModel)
     };
@@ -348,6 +408,13 @@ function rowToWorkflow(row) {
     steps = [];
   }
 
+  let guardrails = normalizeGuardrails({});
+  try {
+    guardrails = normalizeGuardrails(JSON.parse(row.guardrails_json || '{}'));
+  } catch {
+    guardrails = normalizeGuardrails({});
+  }
+
   return {
     id: row.id,
     slug: row.slug,
@@ -360,9 +427,150 @@ function rowToWorkflow(row) {
     maxRetries: Number(row.max_retries || 3),
     circuitBreakerRca: Boolean(row.circuit_breaker_rca),
     steps,
+    guardrails,
     sortOrder: Number(row.sort_order || 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at
+  };
+}
+
+function recordWorkflowVersion(db, existingWorkflow, note = '') {
+  if (!existingWorkflow || !existingWorkflow.id) return null;
+  const maxRow = db
+    .prepare('SELECT COALESCE(MAX(version_num), 0) as maxVer FROM workflow_versions WHERE workflow_id = ?')
+    .get(existingWorkflow.id);
+  const nextVer = Number(maxRow?.maxVer || 0) + 1;
+  const versionId = `wfv_${crypto.randomUUID().slice(0, 10)}`;
+  const snapshot = {
+    slug: existingWorkflow.slug,
+    name: existingWorkflow.name,
+    description: existingWorkflow.description || '',
+    mode: existingWorkflow.mode === 'readonly' ? 'readonly' : 'standard',
+    isActive: Boolean(existingWorkflow.isActive),
+    loopEnabled: Boolean(existingWorkflow.loopEnabled),
+    maxRetries: Number(existingWorkflow.maxRetries || 3),
+    circuitBreakerRca: Boolean(existingWorkflow.circuitBreakerRca),
+    guardrails: normalizeGuardrails(existingWorkflow.guardrails),
+    steps: existingWorkflow.steps || []
+  };
+
+  db.prepare(`
+    INSERT INTO workflow_versions (
+      id, workflow_id, version_num, slug, name, snapshot_json, note
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    versionId,
+    existingWorkflow.id,
+    nextVer,
+    existingWorkflow.slug,
+    existingWorkflow.name,
+    JSON.stringify(snapshot),
+    String(note || '').trim()
+  );
+
+  db.prepare(`
+    DELETE FROM workflow_versions
+    WHERE workflow_id = ?
+      AND id NOT IN (
+        SELECT id FROM workflow_versions
+        WHERE workflow_id = ?
+        ORDER BY version_num DESC
+        LIMIT ?
+      )
+  `).run(existingWorkflow.id, existingWorkflow.id, MAX_VERSION_HISTORY);
+
+  return { id: versionId, versionNum: nextVer };
+}
+
+function listWorkflowVersions(workflowId) {
+  const db = getDb();
+  const wf = getWorkflowById(workflowId);
+  if (!wf) {
+    throw createWorkflowError(404, `Không tìm thấy flow "${workflowId}".`);
+  }
+  const rows = db
+    .prepare('SELECT * FROM workflow_versions WHERE workflow_id = ? ORDER BY version_num DESC LIMIT ?')
+    .all(workflowId, MAX_VERSION_HISTORY);
+
+  return rows.map((r) => {
+    let snap = {};
+    try {
+      snap = JSON.parse(r.snapshot_json || '{}');
+    } catch {
+      snap = {};
+    }
+    const steps = Array.isArray(snap.steps) ? snap.steps : [];
+    return {
+      id: r.id,
+      workflowId: r.workflow_id,
+      versionNum: Number(r.version_num || 1),
+      slug: r.slug,
+      name: r.name,
+      mode: snap.mode === 'readonly' ? 'readonly' : 'standard',
+      note: r.note || '',
+      stepCount: steps.length,
+      stepKeys: steps.map((s) => s.key).filter(Boolean),
+      createdAt: r.created_at
+    };
+  });
+}
+
+function restoreWorkflowVersion(workflowId, versionId) {
+  const db = getDb();
+  const existing = getWorkflowById(workflowId);
+  if (!existing) {
+    throw createWorkflowError(404, `Không tìm thấy flow "${workflowId}".`);
+  }
+  const verRow = db
+    .prepare('SELECT * FROM workflow_versions WHERE id = ? AND workflow_id = ?')
+    .get(versionId, workflowId);
+  if (!verRow) {
+    throw createWorkflowError(404, `Không tìm thấy phiên bản "${versionId}" của flow này.`);
+  }
+
+  let snap;
+  try {
+    snap = JSON.parse(verRow.snapshot_json || '{}');
+  } catch {
+    throw createWorkflowError(400, 'Dữ liệu snapshot phiên bản bị hỏng.');
+  }
+
+  const targetSlug = normalizeSlug(snap.slug || existing.slug);
+  const conflict = db.prepare('SELECT id FROM workflows WHERE slug = ? AND id != ?').get(targetSlug, workflowId);
+  if (conflict) {
+    throw createWorkflowError(409, `Slug "/flow ${targetSlug}" hiện đang được dùng bởi flow khác.`);
+  }
+
+  const restoredSteps = normalizeSteps(snap.steps);
+  const restoredGuardrails = normalizeGuardrails(snap.guardrails);
+  const restoredMode = snap.mode === 'readonly' ? 'readonly' : 'standard';
+
+  recordWorkflowVersion(db, existing, `Trước khi khôi phục v${verRow.version_num}`);
+
+  db.prepare(`
+    UPDATE workflows
+    SET slug = ?, name = ?, description = ?, mode = ?, is_active = ?,
+        loop_enabled = ?, max_retries = ?, circuit_breaker_rca = ?,
+        steps_json = ?, guardrails_json = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `).run(
+    targetSlug,
+    String(snap.name || existing.name).trim(),
+    String(snap.description ?? '').trim(),
+    restoredMode,
+    snap.isActive === false ? 0 : 1,
+    restoredMode === 'readonly' ? 0 : (snap.loopEnabled ? 1 : 0),
+    clampRetries(snap.maxRetries),
+    snap.circuitBreakerRca === false ? 0 : 1,
+    JSON.stringify(restoredSteps),
+    JSON.stringify(restoredGuardrails),
+    workflowId
+  );
+
+  return {
+    workflow: getWorkflowById(workflowId),
+    restoredVersion: Number(verRow.version_num || 1),
+    versions: listWorkflowVersions(workflowId)
   };
 }
 
@@ -409,6 +617,7 @@ function createWorkflow(payload = {}) {
   }
 
   const steps = normalizeSteps(payload.steps);
+  const guardrails = normalizeGuardrails(payload.guardrails);
   const mode = payload.mode === 'readonly' ? 'readonly' : 'standard';
   const isActive = payload.isActive === false || payload.is_active === 0 ? 0 : 1;
   const loopEnabled = mode === 'readonly' ? 0 : (payload.loopEnabled || payload.loop_enabled ? 1 : 0);
@@ -422,8 +631,8 @@ function createWorkflow(payload = {}) {
   db.prepare(`
     INSERT INTO workflows (
       id, slug, name, description, mode, is_active, is_builtin,
-      loop_enabled, max_retries, circuit_breaker_rca, steps_json, sort_order
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+      loop_enabled, max_retries, circuit_breaker_rca, steps_json, guardrails_json, sort_order
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     slug,
@@ -435,6 +644,7 @@ function createWorkflow(payload = {}) {
     maxRetries,
     circuitBreakerRca,
     JSON.stringify(steps),
+    JSON.stringify(guardrails),
     sortOrder
   );
 
@@ -460,6 +670,7 @@ function updateWorkflow(id, payload = {}) {
   }
 
   const steps = payload.steps !== undefined ? normalizeSteps(payload.steps) : existing.steps;
+  const guardrails = payload.guardrails !== undefined ? normalizeGuardrails(payload.guardrails) : normalizeGuardrails(existing.guardrails);
   const mode = payload.mode !== undefined ? (payload.mode === 'readonly' ? 'readonly' : 'standard') : existing.mode;
   const description = payload.description !== undefined ? String(payload.description ?? '').trim() : existing.description;
   const isActive =
@@ -481,11 +692,13 @@ function updateWorkflow(id, payload = {}) {
       ? (payload.circuitBreakerRca === false || payload.circuit_breaker_rca === 0 ? 0 : 1)
       : (existing.circuitBreakerRca ? 1 : 0);
 
+  recordWorkflowVersion(db, existing, String(payload.versionNote || 'Trước khi cập nhật').trim());
+
   db.prepare(`
     UPDATE workflows
     SET slug = ?, name = ?, description = ?, mode = ?, is_active = ?,
         loop_enabled = ?, max_retries = ?, circuit_breaker_rca = ?, steps_json = ?,
-        updated_at = CURRENT_TIMESTAMP
+        guardrails_json = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `).run(
     slug,
@@ -497,6 +710,7 @@ function updateWorkflow(id, payload = {}) {
     maxRetries,
     circuitBreakerRca,
     JSON.stringify(steps),
+    JSON.stringify(guardrails),
     id
   );
 
@@ -546,6 +760,7 @@ function duplicateWorkflow(id) {
     loopEnabled: existing.loopEnabled,
     maxRetries: existing.maxRetries,
     circuitBreakerRca: existing.circuitBreakerRca,
+    guardrails: existing.guardrails,
     steps: clonedSteps
   });
 }
@@ -556,8 +771,74 @@ function deleteWorkflow(id) {
   if (!existing) {
     throw createWorkflowError(404, `Không tìm thấy flow "${id}".`);
   }
+  db.prepare('DELETE FROM workflow_versions WHERE workflow_id = ?').run(id);
   db.prepare('DELETE FROM workflows WHERE id = ?').run(id);
   return { success: true, id };
+}
+
+function resetBuiltinWorkflows() {
+  const db = getDb();
+  ensureDefaultWorkflows(db);
+
+  const upsertBuiltin = db.transaction(() => {
+    for (const item of DEFAULT_WORKFLOWS) {
+      const byIdRow = db.prepare('SELECT * FROM workflows WHERE id = ?').get(item.id);
+      const bySlugRow = db.prepare('SELECT * FROM workflows WHERE slug = ?').get(item.slug);
+      const targetRow = byIdRow || bySlugRow;
+
+      if (targetRow) {
+        recordWorkflowVersion(db, rowToWorkflow(targetRow), 'Trước khi khôi phục flow gốc');
+        if (byIdRow && bySlugRow && byIdRow.id !== bySlugRow.id) {
+          db.prepare('DELETE FROM workflows WHERE id = ?').run(bySlugRow.id);
+        }
+        db.prepare(`
+          UPDATE workflows
+          SET slug = ?, name = ?, description = ?, mode = ?, is_active = ?, is_builtin = 1,
+              loop_enabled = ?, max_retries = ?, circuit_breaker_rca = ?,
+              steps_json = ?, guardrails_json = '{}', sort_order = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(
+          item.slug,
+          item.name,
+          item.description,
+          item.mode,
+          item.is_active,
+          item.loop_enabled,
+          item.max_retries,
+          item.circuit_breaker_rca,
+          JSON.stringify(item.steps),
+          item.sort_order,
+          targetRow.id
+        );
+      } else {
+        db.prepare(`
+          INSERT INTO workflows (
+            id, slug, name, description, mode, is_active, is_builtin,
+            loop_enabled, max_retries, circuit_breaker_rca, steps_json, guardrails_json, sort_order
+          ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, '{}', ?)
+        `).run(
+          item.id,
+          item.slug,
+          item.name,
+          item.description,
+          item.mode,
+          item.is_active,
+          item.loop_enabled,
+          item.max_retries,
+          item.circuit_breaker_rca,
+          JSON.stringify(item.steps),
+          item.sort_order
+        );
+      }
+    }
+  });
+
+  upsertBuiltin();
+  return {
+    success: true,
+    restoredCount: DEFAULT_WORKFLOWS.length,
+    workflows: listWorkflows()
+  };
 }
 
 function escapeTableCell(val) {
@@ -574,6 +855,7 @@ function collectStepBlocks(activeFlows = []) {
       const key = String(step.key || '').trim().toLowerCase();
       if (!key) continue;
       if (!map.has(key)) {
+        const approvalMode = normalizeApprovalMode(step);
         map.set(key, {
           key,
           title: step.title,
@@ -583,7 +865,10 @@ function collectStepBlocks(activeFlows = []) {
           comboRef: step.comboRef || '',
           runAsSubagent: Boolean(step.runAsSubagent),
           subagentModel: normalizeSubagentModel(step.subagentModel),
-          requireApproval: Boolean(step.requireApproval),
+          approvalMode,
+          requireApproval: approvalMode !== 'off',
+          parallelGroup: normalizeParallelGroup(step.parallelGroup),
+          condition: String(step.condition || '').trim(),
           fromFlows: [flow.slug]
         });
       } else {
@@ -601,6 +886,15 @@ function renderSingleFlowMarkdown(flow) {
   const modeLabel = flow.mode === 'readonly' ? 'Read-Only (Chỉ phân tích, không sửa code)' : 'Thực thi (Được phép chỉnh sửa mã nguồn)';
   const steps = flow.steps || [];
   const totalSteps = steps.length;
+  const guardrails = normalizeGuardrails(flow.guardrails);
+  const hasGuardrails = Boolean(
+    guardrails.testCmd ||
+    guardrails.buildCmd ||
+    guardrails.lintCmd ||
+    guardrails.forbiddenPaths.length > 0 ||
+    guardrails.maxTokenBudget > 0
+  );
+
   const lines = [
     `# Flow: /flow ${flow.slug} — ${flow.name}`,
     '',
@@ -626,11 +920,29 @@ function renderSingleFlowMarkdown(flow) {
     );
   }
 
+  if (hasGuardrails) {
+    lines.push('## Guardrails & Lệnh Chuẩn Dự Án');
+    if (guardrails.testCmd) lines.push(`- **Lệnh Test chuẩn:** \`${guardrails.testCmd}\``);
+    if (guardrails.buildCmd) lines.push(`- **Lệnh Build chuẩn:** \`${guardrails.buildCmd}\``);
+    if (guardrails.lintCmd) lines.push(`- **Lệnh Lint chuẩn:** \`${guardrails.lintCmd}\``);
+    if (guardrails.forbiddenPaths.length > 0) {
+      lines.push(`- **Đường dẫn cấm sửa:** ${guardrails.forbiddenPaths.map((p) => `\`${p}\``).join(', ')}`);
+    }
+    if (guardrails.maxTokenBudget > 0) {
+      lines.push(`- **Ngân sách token tối đa gợi ý:** ${guardrails.maxTokenBudget.toLocaleString('en-US')} tokens`);
+    }
+    lines.push('');
+  }
+
   lines.push('## Trình Tự Các Bước', '');
 
   steps.forEach((step, idx) => {
     const stepNum = idx + 1;
     const contract = step.outputContract || STEP_CONTRACT_DEFAULTS[step.key] || '';
+    const approvalMode = normalizeApprovalMode(step);
+    const parallelGroup = normalizeParallelGroup(step.parallelGroup);
+    const condition = String(step.condition || '').trim();
+
     lines.push(`### ${stepNum}. \`${step.key}\` — ${step.title}`);
     lines.push(`- **Progress Marker:** \`[FLOW:${flow.slug} · Bước ${stepNum}/${totalSteps}: ${step.key}]\``);
     if (step.instruction) {
@@ -640,6 +952,14 @@ function renderSingleFlowMarkdown(flow) {
     }
     if (contract) {
       lines.push(`- **Đầu ra bắt buộc (Output Contract):** ${contract}`);
+    }
+    if (parallelGroup) {
+      lines.push(
+        `- **Nhóm chạy song song (\`parallel:${parallelGroup}\`):** Có thể thực thi đồng thời qua \`invoke_subagent\` cùng các bước khác mang cùng nhóm \`${parallelGroup}\`.`
+      );
+    }
+    if (condition) {
+      lines.push(`- **Điều kiện thực thi:** ${condition}`);
     }
     if (step.skillRef) {
       lines.push(`- **Skill tham chiếu:** \`${step.skillRef}\` (đọc \`SKILL.md\` của skill này trước khi thực hiện nếu có sẵn).`);
@@ -653,7 +973,11 @@ function renderSingleFlowMarkdown(flow) {
         `- **Thực thi Subagent độc lập:** Ủy quyền bước này qua \`invoke_subagent\` (model gợi ý: \`${subModel}\`) với ngữ cảnh sạch để tránh nhiễm context từ các bước trước; đối chiếu Output Contract trước khi đi tiếp.`
       );
     }
-    if (step.requireApproval) {
+    if (approvalMode === 'adaptive') {
+      lines.push(
+        '- **Cổng duyệt thích ứng (Adaptive Gate):** Tự động thông qua với thay đổi nhỏ rủi ro thấp (UI/CSS/docs); BẮT BUỘC dừng trình bày kết quả & Output Contract chờ người dùng duyệt nếu tác động tới Database, Auth, Bảo mật, Routing Core hoặc nhiều file trọng yếu.'
+      );
+    } else if (approvalMode === 'always') {
       lines.push(
         '- **Cổng duyệt bắt buộc:** Trình bày rõ kết quả & Output Contract bước này và DỪNG lại chờ người dùng xác nhận trước khi sang bước tiếp theo.'
       );
@@ -693,7 +1017,9 @@ function renderFlowMasterSkill(activeFlows = []) {
         const attachments = [
           b.skillRef ? `skill:${b.skillRef}` : '',
           b.comboRef ? `combo:${b.comboRef}` : '',
-          b.runAsSubagent ? `subagent:${b.subagentModel || 'inherit'}` : ''
+          b.runAsSubagent ? `subagent:${b.subagentModel || 'inherit'}` : '',
+          b.parallelGroup ? `parallel:${b.parallelGroup}` : '',
+          b.approvalMode === 'adaptive' ? 'adaptive-gate' : ''
         ]
           .filter(Boolean)
           .join(', ') || '—';
@@ -1162,7 +1488,10 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       outputContract: b.outputContract || STEP_CONTRACT_DEFAULTS[b.key] || '',
       skillRef: b.skillRef || '',
       comboRef: b.comboRef || '',
+      approvalMode: b.approvalMode || (b.requireApproval ? 'always' : 'off'),
       requireApproval: Boolean(b.requireApproval),
+      parallelGroup: b.parallelGroup || '',
+      condition: b.condition || '',
       runAsSubagent: Boolean(b.runAsSubagent),
       subagentModel: normalizeSubagentModel(b.subagentModel)
     }));
@@ -1246,6 +1575,7 @@ function importWorkflowsBundle(payload = {}) {
     const circuitBreakerRca =
       item?.circuitBreakerRca === false || item?.circuit_breaker_rca === 0 ? 0 : 1;
     const steps = normalizeSteps(item?.steps);
+    const guardrails = normalizeGuardrails(item?.guardrails);
 
     return {
       slug,
@@ -1256,6 +1586,7 @@ function importWorkflowsBundle(payload = {}) {
       loopEnabled,
       maxRetries,
       circuitBreakerRca,
+      guardrails,
       steps
     };
   });
@@ -1264,28 +1595,29 @@ function importWorkflowsBundle(payload = {}) {
   let updated = 0;
   let skipped = 0;
 
-  const findBySlugStmt = db.prepare('SELECT id FROM workflows WHERE slug = ?');
+  const findBySlugStmt = db.prepare('SELECT * FROM workflows WHERE slug = ?');
   const maxOrderStmt = db.prepare('SELECT COALESCE(MAX(sort_order), 0) as maxOrder FROM workflows');
   const insertStmt = db.prepare(`
     INSERT INTO workflows (
       id, slug, name, description, mode, is_active, is_builtin,
-      loop_enabled, max_retries, circuit_breaker_rca, steps_json, sort_order
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+      loop_enabled, max_retries, circuit_breaker_rca, steps_json, guardrails_json, sort_order
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
   `);
   const updateStmt = db.prepare(`
     UPDATE workflows
     SET name = ?, description = ?, mode = ?, is_active = ?,
         loop_enabled = ?, max_retries = ?, circuit_breaker_rca = ?, steps_json = ?,
-        updated_at = CURRENT_TIMESTAMP
+        guardrails_json = ?, updated_at = CURRENT_TIMESTAMP
     WHERE id = ?
   `);
 
   const runImport = db.transaction((items) => {
     let sortCursor = Number(maxOrderStmt.get()?.maxOrder || 0);
     for (const item of items) {
-      const existing = findBySlugStmt.get(item.slug);
-      if (existing) {
+      const existingRow = findBySlugStmt.get(item.slug);
+      if (existingRow) {
         if (mode === 'overwrite') {
+          recordWorkflowVersion(db, rowToWorkflow(existingRow), 'Trước khi import ghi đè');
           updateStmt.run(
             item.name,
             item.description,
@@ -1295,7 +1627,8 @@ function importWorkflowsBundle(payload = {}) {
             item.maxRetries,
             item.circuitBreakerRca,
             JSON.stringify(item.steps),
-            existing.id
+            JSON.stringify(item.guardrails),
+            existingRow.id
           );
           updated++;
         } else {
@@ -1314,6 +1647,7 @@ function importWorkflowsBundle(payload = {}) {
           item.maxRetries,
           item.circuitBreakerRca,
           JSON.stringify(item.steps),
+          JSON.stringify(item.guardrails),
           sortCursor
         );
         created++;
@@ -1334,6 +1668,273 @@ function importWorkflowsBundle(payload = {}) {
   };
 }
 
+function runWorkflowPreflight(steps = []) {
+  const { getCombosWithTelemetry } = require('./comboService');
+  const { listAllGlobalSkills } = require('./skillSyncService');
+
+  const combos = getCombosWithTelemetry();
+  const comboMap = new Map(combos.map((c) => [String(c.name || '').trim(), c]));
+  const catalog = listAllGlobalSkills();
+  const skillMap = new Map((catalog.skills || []).map((s) => [String(s.id || '').trim(), s]));
+
+  let errorCount = 0;
+  let warningCount = 0;
+  let readyCount = 0;
+
+  const stepChecks = (Array.isArray(steps) ? steps : []).map((step, idx) => {
+    const comboName = String(step?.comboRef || '').trim() || 'combo-code';
+    const isExplicitCombo = Boolean(String(step?.comboRef || '').trim());
+    const combo = comboMap.get(comboName);
+
+    let comboHealth = { name: comboName, isDefaultFallback: !isExplicitCombo, status: 'ready', readyModelsCount: 0, totalModels: 0, message: '' };
+    if (!combo) {
+      comboHealth = {
+        ...comboHealth,
+        status: 'error',
+        message: `Combo "${comboName}" không tồn tại.`
+      };
+    } else if (combo.is_active === 0) {
+      comboHealth = {
+        ...comboHealth,
+        status: 'error',
+        totalModels: (combo.models || []).length,
+        message: `Combo "${comboName}" đang bị tắt.`
+      };
+    } else if ((combo.models || []).length === 0) {
+      comboHealth = {
+        ...comboHealth,
+        status: 'error',
+        message: `Combo "${comboName}" chưa có model nào.`
+      };
+    } else if (Number(combo.readyModelsCount || 0) === 0) {
+      comboHealth = {
+        ...comboHealth,
+        status: 'warning',
+        totalModels: (combo.models || []).length,
+        readyModelsCount: 0,
+        message: `Combo "${comboName}" không có account/model sẵn sàng (0/${(combo.models || []).length}).`
+      };
+    } else {
+      comboHealth = {
+        ...comboHealth,
+        status: 'ready',
+        totalModels: (combo.models || []).length,
+        readyModelsCount: Number(combo.readyModelsCount || 0),
+        message: `${combo.readyModelsCount}/${(combo.models || []).length} model sẵn sàng`
+      };
+    }
+
+    const skillId = String(step?.skillRef || '').trim();
+    let skillHealth = null;
+    if (skillId) {
+      const skill = skillMap.get(skillId);
+      if (!skill) {
+        skillHealth = { id: skillId, status: 'warning', message: `Skill "${skillId}" chưa có trong kho Skills.` };
+      } else if (skill.status !== 'active') {
+        skillHealth = { id: skillId, status: 'warning', message: `Skill "${skillId}" đang tạm tắt.` };
+      } else {
+        skillHealth = { id: skillId, status: 'ready', message: 'Skill đang bật' };
+      }
+    }
+
+    const issues = [];
+    if (comboHealth.status !== 'ready') issues.push({ level: comboHealth.status, target: 'combo', message: comboHealth.message });
+    if (skillHealth && skillHealth.status !== 'ready') issues.push({ level: skillHealth.status, target: 'skill', message: skillHealth.message });
+
+    const stepStatus = issues.some((i) => i.level === 'error')
+      ? 'error'
+      : issues.length > 0
+        ? 'warning'
+        : 'ready';
+
+    if (stepStatus === 'error') errorCount++;
+    else if (stepStatus === 'warning') warningCount++;
+    else readyCount++;
+
+    return {
+      stepNumber: idx + 1,
+      key: step?.key || `step-${idx + 1}`,
+      title: step?.title || '',
+      status: stepStatus,
+      comboHealth,
+      skillHealth,
+      issues
+    };
+  });
+
+  return {
+    status: errorCount > 0 ? 'blocked' : warningCount > 0 ? 'warning' : 'ready',
+    errorCount,
+    warningCount,
+    readyCount,
+    steps: stepChecks
+  };
+}
+
+function validateProjectDir(rawDir) {
+  const cleaned = String(rawDir ?? '').trim();
+  if (!cleaned) {
+    throw createWorkflowError(400, 'Vui lòng nhập đường dẫn thư mục dự án.');
+  }
+  const resolvedDir = path.resolve(cleaned);
+  if (!fs.existsSync(resolvedDir)) {
+    throw createWorkflowError(400, `Thư mục dự án không tồn tại: ${resolvedDir}`);
+  }
+  let stat;
+  try {
+    stat = fs.statSync(resolvedDir);
+  } catch {
+    throw createWorkflowError(400, `Không thể truy cập thư mục: ${resolvedDir}`);
+  }
+  if (!stat.isDirectory()) {
+    throw createWorkflowError(400, `Đường dẫn không phải là thư mục: ${resolvedDir}`);
+  }
+  return resolvedDir;
+}
+
+function saveProjectFlows(projectDir, { slugs = null } = {}) {
+  const resolvedDir = validateProjectDir(projectDir);
+  const all = listWorkflows();
+  const filterSet = Array.isArray(slugs) && slugs.length > 0
+    ? new Set(slugs.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean))
+    : null;
+  const selected = filterSet
+    ? all.filter((w) => filterSet.has(w.slug))
+    : all.filter((w) => w.isActive);
+
+  if (selected.length === 0) {
+    throw createWorkflowError(400, 'Không có flow nào phù hợp để lưu ra file dự án.');
+  }
+
+  const filePath = path.join(resolvedDir, '.ai-router', 'flows.json');
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const payload = {
+    version: 1,
+    scope: 'project',
+    projectDir: resolvedDir,
+    savedAt: new Date().toISOString(),
+    count: selected.length,
+    workflows: selected
+  };
+  fs.writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+
+  return {
+    success: true,
+    filePath,
+    count: selected.length
+  };
+}
+
+function loadProjectFlows(projectDir, { mode = 'merge' } = {}) {
+  const resolvedDir = validateProjectDir(projectDir);
+  const filePath = path.join(resolvedDir, '.ai-router', 'flows.json');
+  if (!fs.existsSync(filePath)) {
+    throw createWorkflowError(404, `Chưa tìm thấy file cấu hình tại ${filePath}`);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    throw createWorkflowError(400, `File ${filePath} không phải JSON hợp lệ.`);
+  }
+
+  const importRes = importWorkflowsBundle({
+    ...(Array.isArray(parsed) ? { workflows: parsed } : parsed),
+    mode: mode === 'overwrite' ? 'overwrite' : 'merge'
+  });
+
+  return {
+    ...importRes,
+    filePath
+  };
+}
+
+function isPrivateOrLoopbackHost(hostname = '') {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (host === 'localhost' || host === '::1' || host === '0.0.0.0' || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
+async function importWorkflowsFromUrl(rawUrl, { mode = 'merge' } = {}) {
+  const cleaned = String(rawUrl ?? '').trim();
+  if (!cleaned) {
+    throw createWorkflowError(400, 'Vui lòng nhập URL file JSON cần import.');
+  }
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(cleaned);
+  } catch {
+    throw createWorkflowError(400, 'URL không hợp lệ.');
+  }
+
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    throw createWorkflowError(400, 'Chỉ hỗ trợ giao thức HTTP hoặc HTTPS.');
+  }
+
+  if (process.env.ALLOW_LOCAL_WORKFLOW_IMPORT !== '1' && isPrivateOrLoopbackHost(parsedUrl.hostname)) {
+    throw createWorkflowError(400, 'Vì lý do bảo mật SSRF, không cho phép import từ địa chỉ localhost hoặc mạng nội bộ.');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  let rawText = '';
+
+  try {
+    const res = await fetch(parsedUrl.toString(), {
+      method: 'GET',
+      headers: { Accept: 'application/json, text/plain;q=0.9' },
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      throw createWorkflowError(400, `Tải URL thất bại (HTTP ${res.status}).`);
+    }
+    rawText = await res.text();
+  } catch (err) {
+    if (err.statusCode) throw err;
+    if (err.name === 'AbortError') {
+      throw createWorkflowError(408, 'Hết thời gian chờ khi tải URL (tối đa 8 giây).');
+    }
+    throw createWorkflowError(400, `Không thể tải dữ liệu từ URL: ${err.message}`);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (Buffer.byteLength(rawText, 'utf8') > MAX_URL_IMPORT_BYTES) {
+    throw createWorkflowError(400, 'File JSON từ URL vượt quá giới hạn 512KB.');
+  }
+
+  let jsonPayload;
+  try {
+    jsonPayload = JSON.parse(rawText);
+  } catch {
+    throw createWorkflowError(400, 'Dữ liệu trả về từ URL không phải JSON hợp lệ.');
+  }
+
+  const result = importWorkflowsBundle({
+    ...(Array.isArray(jsonPayload) ? { workflows: jsonPayload } : jsonPayload),
+    mode: mode === 'overwrite' ? 'overwrite' : 'merge'
+  });
+
+  return {
+    ...result,
+    sourceUrl: parsedUrl.toString()
+  };
+}
+
 module.exports = {
   DEFAULT_WORKFLOWS,
   STEP_CONTRACT_DEFAULTS,
@@ -1345,6 +1946,9 @@ module.exports = {
   toggleWorkflow,
   duplicateWorkflow,
   deleteWorkflow,
+  resetBuiltinWorkflows,
+  listWorkflowVersions,
+  restoreWorkflowVersion,
   collectStepBlocks,
   renderSingleFlowMarkdown,
   renderFlowMasterSkill,
@@ -1354,6 +1958,10 @@ module.exports = {
   unsyncFlowSkill,
   autoSyncInstalledTargets,
   resolveFlowCommand,
+  runWorkflowPreflight,
   exportWorkflowsBundle,
-  importWorkflowsBundle
+  importWorkflowsBundle,
+  saveProjectFlows,
+  loadProjectFlows,
+  importWorkflowsFromUrl
 };

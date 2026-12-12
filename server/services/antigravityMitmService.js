@@ -989,6 +989,10 @@ function finalizeMitmTrace(traceCtx, statusCode, usageStats = {}, isError = fals
     const totalTokens = promptTokens + completionTokens;
     const status = (!isError && statusCode >= 200 && statusCode < 400) ? 'ok' : 'error';
 
+    const activeFlow = usageService.detectActiveFlowContext?.() || null;
+    const flowSlug = traceCtx.flowSlug || activeFlow?.flowSlug || null;
+    const flowStep = traceCtx.flowStep || activeFlow?.flowStep || null;
+
     usageService.logUsage({
       provider: 'gemini',
       account_id: traceCtx.actualAccountId || 'google-antigravity',
@@ -1006,7 +1010,9 @@ function finalizeMitmTrace(traceCtx, statusCode, usageStats = {}, isError = fals
       swap_reason: traceCtx.swapReason || 'direct',
       http_status: statusCode,
       attempts_json: JSON.stringify(traceCtx.attempts || []),
-      is_downgraded: traceCtx.isDowngraded ? 1 : 0
+      is_downgraded: traceCtx.isDowngraded ? 1 : 0,
+      flow_slug: flowSlug,
+      flow_step: flowStep
     });
 
     const entry = {
@@ -1020,6 +1026,8 @@ function finalizeMitmTrace(traceCtx, statusCode, usageStats = {}, isError = fals
       requestedModel: traceCtx.requestedModel,
       actualModel: traceCtx.actualModel,
       modelTier: classifyModelTier(traceCtx.actualModel),
+      flowSlug,
+      flowStep,
       isDowngraded: Boolean(traceCtx.isDowngraded),
       swapReason: traceCtx.swapReason || 'direct',
       attempts: traceCtx.attempts || [],

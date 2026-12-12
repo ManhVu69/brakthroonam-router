@@ -115,11 +115,31 @@ function initTables(db) {
       max_retries INTEGER NOT NULL DEFAULT 3,
       circuit_breaker_rca INTEGER NOT NULL DEFAULT 1,
       steps_json TEXT NOT NULL DEFAULT '[]',
+      guardrails_json TEXT DEFAULT '{}',
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS workflow_versions (
+      id TEXT PRIMARY KEY,
+      workflow_id TEXT NOT NULL,
+      version_num INTEGER NOT NULL,
+      slug TEXT NOT NULL,
+      name TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      note TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
+
+  const workflowCols = db.prepare("PRAGMA table_info(workflows)").all().map(c => c.name);
+  if (!workflowCols.includes('guardrails_json')) {
+    try { db.exec("ALTER TABLE workflows ADD COLUMN guardrails_json TEXT DEFAULT '{}'"); } catch {}
+  }
+  try {
+    db.exec("CREATE INDEX IF NOT EXISTS idx_workflow_versions_wf ON workflow_versions(workflow_id, version_num DESC)");
+  } catch {}
 
   const comboCols = db.prepare("PRAGMA table_info(combos)").all().map(c => c.name);
   if (!comboCols.includes('is_active')) {

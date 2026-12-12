@@ -37,7 +37,8 @@ const {
   getHourlyChartData,
   getActiveRequests,
   detectRunningAgents,
-  markLogsCleared
+  markLogsCleared,
+  getFlowTelemetryMap
 } = require('../services/usageService');
 const antigravityMitmService = require('../services/antigravityMitmService');
 const clientConfigService = require('../services/clientConfigService');
@@ -50,19 +51,27 @@ const {
 const { getLiveTaskExecution } = require('../services/taskTrackerService');
 const {
   listWorkflows,
+  getWorkflowById,
   createWorkflow,
   updateWorkflow,
   toggleWorkflow,
   duplicateWorkflow,
   deleteWorkflow,
+  resetBuiltinWorkflows,
+  listWorkflowVersions,
+  restoreWorkflowVersion,
   getFlowSyncPreview,
   getFlowSyncStatus,
   syncFlowSkill,
   unsyncFlowSkill,
   autoSyncInstalledTargets,
   resolveFlowCommand,
+  runWorkflowPreflight,
   exportWorkflowsBundle,
-  importWorkflowsBundle
+  importWorkflowsBundle,
+  saveProjectFlows,
+  loadProjectFlows,
+  importWorkflowsFromUrl
 } = require('../services/workflowService');
 
 // Disable all HTTP caching for API endpoints so real-time updates and auto-refresh always fetch latest data
@@ -1449,7 +1458,20 @@ router.get('/workflows', (req, res) => {
   try {
     res.json({
       workflows: listWorkflows(),
-      syncStatus: getFlowSyncStatus()
+      syncStatus: getFlowSyncStatus(),
+      telemetry: getFlowTelemetryMap(7)
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.get('/workflows/telemetry', (req, res) => {
+  try {
+    const days = Math.min(90, Math.max(1, parseInt(req.query?.days, 10) || 7));
+    res.json({
+      days,
+      telemetry: getFlowTelemetryMap(days)
     });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });
@@ -1476,11 +1498,47 @@ router.get('/workflows/export', (req, res) => {
   }
 });
 
+router.post('/workflows/preflight', (req, res) => {
+  try {
+    let steps = Array.isArray(req.body?.steps) ? req.body.steps : null;
+    if (!steps && req.body?.workflowId) {
+      const wf = getWorkflowById(req.body.workflowId);
+      if (!wf) {
+        return res.status(404).json({ error: `Không tìm thấy flow "${req.body.workflowId}".` });
+      }
+      steps = wf.steps;
+    }
+    if (!steps) {
+      return res.status(400).json({ error: 'Thiếu danh sách steps hoặc workflowId để kiểm tra.' });
+    }
+    res.json(runWorkflowPreflight(steps));
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
 router.post('/workflows/simulate', (req, res) => {
   try {
     const input = req.body?.command ?? req.body?.input ?? '';
     const allowLegacy = Boolean(req.body?.allowLegacy);
-    res.json(resolveFlowCommand(input, { allowLegacy }));
+    const resolved = resolveFlowCommand(input, { allowLegacy });
+    if (resolved && resolved.matched && Array.isArray(resolved.steps) && resolved.steps.length > 0) {
+      resolved.preflight = runWorkflowPreflight(resolved.steps);
+    }
+    res.json(resolved);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/reset-builtins', (req, res) => {
+  try {
+    const result = resetBuiltinWorkflows();
+    const syncPayload = buildMutationSyncPayload(req);
+    res.json({
+      ...result,
+      ...syncPayload
+    });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });
   }
@@ -1492,6 +1550,47 @@ router.post('/workflows/import', (req, res) => {
     const syncPayload = buildMutationSyncPayload(req);
     res.json({
       ...imported,
+      ...syncPayload
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/import-url', async (req, res) => {
+  try {
+    const imported = await importWorkflowsFromUrl(req.body?.url, {
+      mode: req.body?.mode === 'overwrite' ? 'overwrite' : 'merge'
+    });
+    const syncPayload = buildMutationSyncPayload(req);
+    res.json({
+      ...imported,
+      ...syncPayload
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/project/save', (req, res) => {
+  try {
+    const result = saveProjectFlows(req.body?.projectDir, {
+      slugs: Array.isArray(req.body?.slugs) ? req.body.slugs : null
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/project/load', (req, res) => {
+  try {
+    const result = loadProjectFlows(req.body?.projectDir, {
+      mode: req.body?.mode === 'overwrite' ? 'overwrite' : 'merge'
+    });
+    const syncPayload = buildMutationSyncPayload(req);
+    res.json({
+      ...result,
       ...syncPayload
     });
   } catch (err) {
@@ -1559,6 +1658,29 @@ router.post('/workflows/:id/duplicate', (req, res) => {
     res.json({
       workflow,
       ...buildMutationSyncPayload(req)
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.get('/workflows/:id/versions', (req, res) => {
+  try {
+    res.json({
+      versions: listWorkflowVersions(req.params.id)
+    });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: err.message });
+  }
+});
+
+router.post('/workflows/:id/versions/:versionId/restore', (req, res) => {
+  try {
+    const restored = restoreWorkflowVersion(req.params.id, req.params.versionId);
+    const syncPayload = buildMutationSyncPayload(req);
+    res.json({
+      ...restored,
+      ...syncPayload
     });
   } catch (err) {
     res.status(err.statusCode || 500).json({ error: err.message });

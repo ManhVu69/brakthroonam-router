@@ -858,22 +858,27 @@ function buildPipelineStages({
     };
 
     stageDefs = flowResolved.steps.map((s, idx) => {
+      const approvalMode = s.approvalMode || (s.requireApproval ? 'always' : 'off');
       let status = 'pending';
       if (!isAgentActuallyWorking) {
         if (idx < activeStepIdx) {
           status = 'completed';
         } else if (idx === activeStepIdx) {
-          const stoppedAtGate =
-            Boolean(s.requireApproval) &&
-            idx < total - 1 &&
-            (hasAskQuestion || dynamicMarkers.length > 0 || !hasCodeEdit);
-          status = stoppedAtGate ? 'waiting_approval' : 'completed';
+          if (approvalMode === 'adaptive' && hasCodeEdit) {
+            status = 'auto_approved';
+          } else {
+            const stoppedAtGate =
+              approvalMode !== 'off' &&
+              idx < total - 1 &&
+              (hasAskQuestion || dynamicMarkers.length > 0 || !hasCodeEdit);
+            status = stoppedAtGate ? 'waiting_approval' : 'completed';
+          }
         } else {
           status = 'pending';
         }
       } else {
         if (idx < activeStepIdx) status = 'completed';
-        else if (idx === activeStepIdx) status = s.requireApproval && isAskingQuestionNow ? 'waiting_approval' : 'running';
+        else if (idx === activeStepIdx) status = approvalMode !== 'off' && isAskingQuestionNow ? 'waiting_approval' : 'running';
         else status = 'pending';
       }
 
@@ -894,6 +899,9 @@ function buildPipelineStages({
         status,
         description: s.instruction || s.outputContract || s.title,
         outputContract: s.outputContract || '',
+        approvalMode,
+        parallelGroup: s.parallelGroup || '',
+        condition: s.condition || '',
         requireApproval: Boolean(s.requireApproval),
         runAsSubagent: Boolean(s.runAsSubagent)
       };
