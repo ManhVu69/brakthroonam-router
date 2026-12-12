@@ -96,6 +96,14 @@ const SWAP_REASON_META = {
   reactive_401: { text: '401 Failover', cls: 'is-danger' }
 };
 
+function isMitmTraceSwapped(m) {
+  if (!m) return false;
+  return Boolean(
+    (m.ideEmail && m.actualEmail && m.ideEmail.toLowerCase() !== m.actualEmail.toLowerCase()) ||
+    (m.swapReason && m.swapReason !== 'direct')
+  );
+}
+
 export default function UsageView() {
   const [summary, setSummary] = useState(null);
   const [logs, setLogs] = useState([]);
@@ -110,6 +118,7 @@ export default function UsageView() {
   const [logSourceFilter, setLogSourceFilter] = useState('all'); // 'all' | 'mitm' | 'proxy' | 'transcript'
   const [logStatusFilter, setLogStatusFilter] = useState('all'); // 'all' | 'ok' | 'error'
   const [logSearch, setLogSearch] = useState('');
+  const [mitmFilter, setMitmFilter] = useState('all'); // 'all' | 'streaming' | 'swapped' | 'downgraded' | 'error'
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
   const [toast, setToast] = useState(null);
@@ -259,6 +268,33 @@ export default function UsageView() {
       { requests: 0, tokens: 0 }
     );
   }, [hourlyBuckets]);
+
+  const liveGatewayRequests = useMemo(() => {
+    return activeRequests.filter((r) => r && r.source !== 'mitm');
+  }, [activeRequests]);
+
+  const mitmCounts = useMemo(() => {
+    const counts = { all: mitmLogs.length, streaming: 0, swapped: 0, downgraded: 0, error: 0 };
+    for (const m of mitmLogs) {
+      if (m.status === 'streaming') counts.streaming++;
+      else if (m.status !== 'ok') counts.error++;
+      if (isMitmTraceSwapped(m)) counts.swapped++;
+      if (m.isDowngraded) counts.downgraded++;
+    }
+    return counts;
+  }, [mitmLogs]);
+
+  const filteredMitmLogs = useMemo(() => {
+    return mitmLogs.filter((m) => {
+      if (mitmFilter === 'streaming') return m.status === 'streaming';
+      if (mitmFilter === 'error') return m.status !== 'ok' && m.status !== 'streaming';
+      if (mitmFilter === 'downgraded') return Boolean(m.isDowngraded);
+      if (mitmFilter === 'swapped') return isMitmTraceSwapped(m);
+      return true;
+    });
+  }, [mitmLogs, mitmFilter]);
+
+  const liveActiveCount = mitmCounts.streaming + liveGatewayRequests.length;
 
   const totalTokensOverall = Number(summary?.totals?.total_tokens || 0);
   const bySourceMap = useMemo(() => {
@@ -508,24 +544,95 @@ export default function UsageView() {
         </div>
       </div>
 
-      {/* 5. MITM LIVE EXECUTION TRACE */}
+      {/* 5. LIVE EXECUTION TRACE (MITM & GATEWAY REAL-TIME) */}
       <div className="usage-panel">
         <div className="usage-panel-head">
           <div className="usage-panel-title-wrap">
             <Radio size={17} />
-            <span className="usage-panel-title">MITM Live Execution Trace (Antigravity Real-Time)</span>
+            <span className="usage-panel-title">Live Execution Trace (MITM &amp; Gateway Real-Time)</span>
             <span className="usage-badge is-mint is-mono usage-tnum">
               {mitmLogs.length} traces
             </span>
+            {liveActiveCount > 0 && (
+              <span className="usage-badge is-sky is-mono usage-tnum">
+                <span className="usage-status-dot is-live" />
+                {liveActiveCount} đang chạy
+              </span>
+            )}
           </div>
           <span className="usage-panel-meta">
-            Hiển thị chính xác tài khoản, gói (Ultra/Pro/Free) &amp; model thực tế xử lý qua cổng MITM
+            Theo dõi trực tiếp tài khoản thực chạy, gói (Ultra/Pro/Free), model yêu cầu ➔ thực tế, failover &amp; request Gateway đang chạy
           </span>
         </div>
 
-        {mitmLogs.length === 0 ? (
+        {liveGatewayRequests.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {liveGatewayRequests.map((req, idx) => {
+              const reqModel = req.requestedModel || req.requested_model || '';
+              const actModel = req.model || reqModel || 'auto';
+              const modelLabel = reqModel && reqModel !== actModel ? `${reqModel} ➔ ${actModel}` : actModel;
+              const srcLabel = req.provider === 'antigravity' ? 'IDE' : (req.provider || 'Gateway');
+              return (
+                <div key={req.id || `gw-live-${idx}`} className="usage-stream-item">
+                  <div className="usage-stream-row">
+                    <div className="usage-stream-route">
+                      <span className="usage-badge is-mono is-sky">{srcLabel}</span>
+                      {req.flowSlug && (
+                        <span className="usage-badge is-mono is-mint">
+                          /flow {req.flowSlug}{req.flowStep ? `:${req.flowStep}` : ''}
+                        </span>
+                      )}
+                      {req.agentRole && (
+                        <span className="usage-badge is-mono is-muted">{req.agentRole}</span>
+                      )}
+                      <span className="usage-stream-model">{modelLabel}</span>
+                    </div>
+                    <span className="usage-badge is-mono is-sky">
+                      <span className="usage-status-dot is-live" />
+                      Streaming
+                    </span>
+                  </div>
+                  <div className="usage-stream-meta">
+                    <span>Tài khoản: {req.accountName || 'Active Account'}</span>
+                    {req.task && <span>{req.task}</span>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {mitmLogs.length > 0 && (
+          <div className="usage-toolbar">
+            <div className="usage-filter-group">
+              {[
+                { id: 'all', label: 'Tất cả', count: mitmCounts.all },
+                { id: 'streaming', label: 'Đang chạy', count: mitmCounts.streaming },
+                { id: 'swapped', label: 'Đổi tài khoản', count: mitmCounts.swapped },
+                { id: 'downgraded', label: 'Hạ model', count: mitmCounts.downgraded },
+                { id: 'error', label: 'Lỗi', count: mitmCounts.error }
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`usage-btn-pill is-sm ${mitmFilter === item.id ? 'is-active' : ''}`}
+                  onClick={() => setMitmFilter(item.id)}
+                >
+                  <span>{item.label}</span>
+                  <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({item.count})</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {mitmLogs.length === 0 && liveGatewayRequests.length === 0 ? (
           <div className="usage-empty">
-            Chưa có request MITM nào được ghi nhận. Khi bạn gõ lệnh trong Antigravity IDE (lúc MITM đang bật), luồng chạy sẽ hiện tại đây theo thời gian thực.
+            Chưa có request MITM hoặc Gateway nào đang chạy. Khi bạn gửi lệnh qua Antigravity IDE (MITM) hoặc `/v1`, luồng thực thi sẽ hiển thị tại đây theo thời gian thực.
+          </div>
+        ) : mitmLogs.length === 0 ? null : filteredMitmLogs.length === 0 ? (
+          <div className="usage-empty">
+            Không có trace nào khớp bộ lọc hiện tại.
           </div>
         ) : (
           <div className="usage-table-wrap">
@@ -542,7 +649,7 @@ export default function UsageView() {
                 </tr>
               </thead>
               <tbody>
-                {mitmLogs.slice(0, 30).map((m) => {
+                {filteredMitmLogs.slice(0, 30).map((m) => {
                   const tier = (m.actualTier || 'free').toLowerCase();
                   const tierCls = tier === 'ultra' ? 'is-nav' : tier === 'pro' ? 'is-sky' : 'is-muted';
                   const isSwapped = m.ideEmail && m.actualEmail && m.ideEmail.toLowerCase() !== m.actualEmail.toLowerCase();
