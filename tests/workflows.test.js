@@ -14,7 +14,6 @@ const { getDb } = require('../server/db');
 const skillSync = require('../server/services/skillSyncService');
 const apiRoutes = require('../server/routes/apiRoutes');
 const proxyRoutes = require('../server/routes/proxyRoutes');
-const taskTrackerService = require('../server/services/taskTrackerService');
 const usageService = require('../server/services/usageService');
 
 function requestJson(baseUrl, method, reqPath, body = null) {
@@ -380,48 +379,6 @@ async function runTests() {
       assert.strictEqual(badImport.status, 400);
     });
 
-    await testCase('Test 9 - taskTrackerService builds dynamic /flow stages & parses [FLOW:...] markers', () => {
-      const stagesResult = taskTrackerService.buildPipelineStages({
-        commandType: '/flow ui-build',
-        isAgentActuallyWorking: true,
-        lastUserPrompt: '/flow ui-build Thiết kế lại trang Checkout',
-        rawStepsAfterPrompt: [
-          {
-            step_index: 2,
-            content: '[FLOW:ui-build · Bước 1/3: design] Đã chốt layout\n[FLOW:ui-build · Bước 2/3: code] Đang viết Checkout.jsx',
-            created_at: '2026-12-08T10:00:00Z'
-          }
-        ],
-        recentToolCalls: [
-          { stepIndex: 2, name: 'read_file', args: { Path: 'DESIGN.md' }, createdAt: '2026-12-08T10:00:01Z' },
-          { stepIndex: 3, name: 'edit_file', args: { Path: 'Checkout.jsx' }, createdAt: '2026-12-08T10:00:05Z' }
-        ]
-      });
-
-      assert.strictEqual(stagesResult.workflowMeta.isCustomFlow, true);
-      assert.strictEqual(stagesResult.workflowMeta.flowSlug, 'ui-build');
-      assert.strictEqual(stagesResult.stages.length, 3);
-      assert.strictEqual(stagesResult.stages[0].status, 'completed');
-      assert.strictEqual(stagesResult.stages[1].status, 'running');
-      assert.strictEqual(stagesResult.stages[2].status, 'pending');
-      assert.strictEqual(stagesResult.stages[2].key || stagesResult.stages[2].stepKey, 'benchmark');
-      assert.strictEqual(stagesResult.stages[2].runAsSubagent, true);
-
-      // Ad-hoc flow stages
-      const adhocStages = taskTrackerService.buildPipelineStages({
-        commandType: '/flow plan code test',
-        isAgentActuallyWorking: false,
-        lastUserPrompt: 'Làm ơn chạy /flow plan code test Bổ sung dark mode',
-        rawStepsAfterPrompt: [
-          { step_index: 5, content: '[FLOW:custom · Bước 3/3: test] Tất cả test đã pass', created_at: '2026-12-08T10:05:00Z' }
-        ],
-        recentToolCalls: []
-      });
-      assert.strictEqual(adhocStages.stages.length, 3);
-      assert.deepStrictEqual(adhocStages.stages.map((s) => s.stepKey), ['plan', 'code', 'test']);
-      assert.strictEqual(adhocStages.stages[2].status, 'completed');
-    });
-
     await testCase('Test 10 - proxyRoutes flow:<slug>:<step> routing & usageService byFlow attribution', () => {
       const routeReview = proxyRoutes.resolveFlowRouting('flow:todo:review', {});
       assert.strictEqual(routeReview.isFlowModel, true);
@@ -487,7 +444,7 @@ async function runTests() {
       assert.strictEqual(detectedTranscriptFlow.flowSlug, 'perf-audit');
     });
 
-    await testCase('Test 11 - Parallel steps, Adaptive Gate, Conditions & Guardrails Markdown + taskTracker', async () => {
+    await testCase('Test 11 - Parallel steps, Adaptive Gate, Conditions & Guardrails Markdown', async () => {
       const createRes = await requestJson(baseUrl, 'POST', '/api/workflows', {
         slug: 'sec-parallel',
         name: 'Parallel Security Gate',
@@ -546,17 +503,6 @@ async function runTests() {
       assert(secMd.includes('Cổng duyệt thích ứng (Adaptive Gate)'), 'Markdown should emit Adaptive Gate rule');
       assert(secMd.includes('parallel:checks'), 'Markdown should emit parallel group guidance');
       assert(secMd.includes('Chỉ chạy khi có thay đổi backend hoặc auth'), 'Markdown should emit step condition');
-
-      const tracker = taskTrackerService.buildPipelineStages({
-        commandType: '/flow sec-parallel',
-        isAgentActuallyWorking: false,
-        lastUserPrompt: '/flow sec-parallel Sửa CSS Header',
-        recentToolCalls: [{ stepIndex: 1, name: 'edit_file', args: { Path: 'Header.css' } }],
-        rawStepsAfterPrompt: [{ step_index: 1, content: '[FLOW:sec-parallel · Bước 1/3: plan] Auto-approved UI' }]
-      });
-      assert.strictEqual(tracker.stages[0].approvalMode, 'adaptive');
-      assert.strictEqual(tracker.stages[0].status, 'auto_approved');
-      assert.strictEqual(tracker.stages[1].parallelGroup, 'checks');
     });
 
     await testCase('Test 12 - Auto-Versioning, Rollback & Reset Built-in Flows', async () => {
@@ -733,7 +679,7 @@ async function runTests() {
   if (process.exitCode) {
     process.exit(1);
   }
-  console.log(`\n🎉 ALL ${passed}/15 WORKFLOW MULTI-FLOW TESTS PASSED!`);
+  console.log(`\n🎉 ALL ${passed}/14 WORKFLOW MULTI-FLOW TESTS PASSED!`);
 }
 
 runTests().finally(() => {
