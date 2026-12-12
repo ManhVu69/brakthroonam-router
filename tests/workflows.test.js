@@ -486,6 +486,246 @@ async function runTests() {
       ]);
       assert.strictEqual(detectedTranscriptFlow.flowSlug, 'perf-audit');
     });
+
+    await testCase('Test 11 - Parallel steps, Adaptive Gate, Conditions & Guardrails Markdown + taskTracker', async () => {
+      const createRes = await requestJson(baseUrl, 'POST', '/api/workflows', {
+        slug: 'sec-parallel',
+        name: 'Parallel Security Gate',
+        mode: 'standard',
+        guardrails: {
+          testCmd: 'node tests/security.test.js',
+          buildCmd: 'npm run build',
+          lintCmd: 'npx oxlint',
+          forbiddenPaths: ['.env', 'server/db/'],
+          maxTokenBudget: 150000
+        },
+        steps: [
+          {
+            key: 'plan',
+            title: 'Plan & Risk Check',
+            instruction: 'Analyze architecture before editing',
+            comboRef: 'combo-plan',
+            approvalMode: 'adaptive'
+          },
+          {
+            key: 'audit',
+            title: 'Static Analysis',
+            instruction: 'Run static audit',
+            comboRef: 'combo-review',
+            parallelGroup: 'checks',
+            condition: 'Chỉ chạy khi có thay đổi backend hoặc auth',
+            runAsSubagent: true,
+            subagentModel: 'pro'
+          },
+          {
+            key: 'test',
+            title: 'Unit Tests',
+            instruction: 'Run test suite',
+            comboRef: 'combo-test',
+            parallelGroup: 'checks',
+            runAsSubagent: true,
+            subagentModel: 'flash'
+          }
+        ]
+      });
+      assert.strictEqual(createRes.status, 200);
+      const wf = createRes.data.workflow;
+      assert.strictEqual(wf.guardrails.testCmd, 'node tests/security.test.js');
+      assert.deepStrictEqual(wf.guardrails.forbiddenPaths, ['.env', 'server/db/']);
+      assert.strictEqual(wf.guardrails.maxTokenBudget, 150000);
+      assert.strictEqual(wf.steps[0].approvalMode, 'adaptive');
+      assert.strictEqual(wf.steps[0].requireApproval, true);
+      assert.strictEqual(wf.steps[1].parallelGroup, 'checks');
+      assert.strictEqual(wf.steps[1].condition, 'Chỉ chạy khi có thay đổi backend hoặc auth');
+
+      const previewRes = await requestJson(baseUrl, 'GET', '/api/workflows/preview');
+      const secMd = previewRes.data.flowFiles.find((f) => f.slug === 'sec-parallel')?.content || '';
+      assert(secMd.includes('Guardrails & Lệnh Chuẩn Dự Án'), 'Markdown should emit Guardrails section');
+      assert(secMd.includes('node tests/security.test.js'), 'Markdown should list testCmd guardrail');
+      assert(secMd.includes('150,000 tokens'), 'Markdown should include maxTokenBudget');
+      assert(secMd.includes('Cổng duyệt thích ứng (Adaptive Gate)'), 'Markdown should emit Adaptive Gate rule');
+      assert(secMd.includes('parallel:checks'), 'Markdown should emit parallel group guidance');
+      assert(secMd.includes('Chỉ chạy khi có thay đổi backend hoặc auth'), 'Markdown should emit step condition');
+
+      const tracker = taskTrackerService.buildPipelineStages({
+        commandType: '/flow sec-parallel',
+        isAgentActuallyWorking: false,
+        lastUserPrompt: '/flow sec-parallel Sửa CSS Header',
+        recentToolCalls: [{ stepIndex: 1, name: 'edit_file', args: { Path: 'Header.css' } }],
+        rawStepsAfterPrompt: [{ step_index: 1, content: '[FLOW:sec-parallel · Bước 1/3: plan] Auto-approved UI' }]
+      });
+      assert.strictEqual(tracker.stages[0].approvalMode, 'adaptive');
+      assert.strictEqual(tracker.stages[0].status, 'auto_approved');
+      assert.strictEqual(tracker.stages[1].parallelGroup, 'checks');
+    });
+
+    await testCase('Test 12 - Auto-Versioning, Rollback & Reset Built-in Flows', async () => {
+      const listRes = await requestJson(baseUrl, 'GET', '/api/workflows');
+      const todoWf = listRes.data.workflows.find((w) => w.slug === 'todo');
+      const origName = todoWf.name;
+
+      // Update todo flow -> triggers snapshot of v1
+      const updRes = await requestJson(baseUrl, 'PUT', `/api/workflows/${todoWf.id}`, {
+        name: 'Feature Pipeline Custom V2',
+        steps: todoWf.steps,
+        versionNote: 'Đổi tên thử nghiệm'
+      });
+      assert.strictEqual(updRes.status, 200);
+      assert.strictEqual(updRes.data.workflow.name, 'Feature Pipeline Custom V2');
+
+      const verRes = await requestJson(baseUrl, 'GET', `/api/workflows/${todoWf.id}/versions`);
+      assert.strictEqual(verRes.status, 200);
+      assert(verRes.data.versions.length >= 1, 'PUT update should auto-record version snapshot');
+      const firstSnap = verRes.data.versions[0];
+      assert.strictEqual(firstSnap.name, origName);
+
+      // Restore previous version -> restores origName & creates backup snapshot of V2
+      const restoreRes = await requestJson(baseUrl, 'POST', `/api/workflows/${todoWf.id}/versions/${firstSnap.id}/restore`);
+      assert.strictEqual(restoreRes.status, 200);
+      assert.strictEqual(restoreRes.data.workflow.name, origName);
+      assert(restoreRes.data.versions.length >= 2, 'restore should snapshot pre-restore state too');
+
+      // Delete ask built-in flow & mutate fix flow, then reset-builtins
+      const askWf = listRes.data.workflows.find((w) => w.slug === 'ask');
+      await requestJson(baseUrl, 'DELETE', `/api/workflows/${askWf.id}`);
+      const fixWf = listRes.data.workflows.find((w) => w.slug === 'fix');
+      await requestJson(baseUrl, 'PUT', `/api/workflows/${fixWf.id}`, {
+        name: 'Tampered Fix Name',
+        steps: [{ key: 'only', title: 'Only One Step', instruction: 'Test' }]
+      });
+
+      const resetRes = await requestJson(baseUrl, 'POST', '/api/workflows/reset-builtins', {});
+      assert.strictEqual(resetRes.status, 200);
+      assert.strictEqual(resetRes.data.restoredCount, 4);
+      const restoredAsk = resetRes.data.workflows.find((w) => w.slug === 'ask');
+      const restoredFix = resetRes.data.workflows.find((w) => w.slug === 'fix');
+      const keptCustom = resetRes.data.workflows.find((w) => w.slug === 'sec-parallel');
+      assert(restoredAsk && restoredAsk.name === 'Technical Advisory', 'deleted ask built-in should be restored');
+      assert(restoredFix && restoredFix.steps.length === 4, 'tampered fix built-in should restore 4 steps');
+      assert(keptCustom, 'custom user flows must be preserved on reset-builtins');
+    });
+
+    await testCase('Test 13 - Live Preflight & Simulator Preflight diagnostics', async () => {
+      const db = getDb();
+      db.prepare(`
+        INSERT OR IGNORE INTO combos (id, name, strategy, models, weights, is_active)
+        VALUES (?, ?, 'fallback', ?, '{}', 0)
+      `).run('cmb_disabled_wf', 'combo-disabled-test', JSON.stringify(['gemini-3-flash']));
+
+      const preflightRes = await requestJson(baseUrl, 'POST', '/api/workflows/preflight', {
+        steps: [
+          { key: 'plan', title: 'Missing Combo', comboRef: 'combo-does-not-exist' },
+          { key: 'code', title: 'Disabled Combo', comboRef: 'combo-disabled-test', skillRef: 'missing-skill-xyz' },
+          { key: 'test', title: 'Existing Combo Without Active Accounts', comboRef: 'combo-test' }
+        ]
+      });
+      assert.strictEqual(preflightRes.status, 200);
+      assert.strictEqual(preflightRes.data.status, 'blocked');
+      assert.strictEqual(preflightRes.data.errorCount, 2);
+      assert.strictEqual(preflightRes.data.steps[0].comboHealth.status, 'error');
+      assert.strictEqual(preflightRes.data.steps[1].comboHealth.status, 'error');
+      assert.strictEqual(preflightRes.data.steps[1].skillHealth.status, 'warning');
+      assert.strictEqual(preflightRes.data.steps[2].comboHealth.status, 'warning');
+
+      const simRes = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', {
+        command: '/flow todo Kiểm tra preflight'
+      });
+      assert.strictEqual(simRes.status, 200);
+      assert.strictEqual(simRes.data.matched, true);
+      assert(simRes.data.preflight && Array.isArray(simRes.data.preflight.steps), 'simulate should include live preflight');
+    });
+
+    await testCase('Test 14 - Project-Scoped Flows (.ai-router/flows.json) & Import URL with SSRF Protection', async () => {
+      const tmpProjDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-router-proj-wf-'));
+      const remoteServer = http.createServer((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          workflows: [
+            {
+              slug: 'gist-shared',
+              name: 'Gist Shared Flow',
+              steps: [{ key: 'ask', title: 'Analyze From Gist', instruction: 'Shared advice', comboRef: 'combo-ask' }]
+            }
+          ]
+        }));
+      });
+      await new Promise((resolve) => remoteServer.listen(0, '127.0.0.1', resolve));
+      const remoteUrl = `http://127.0.0.1:${remoteServer.address().port}/flows.json`;
+      const prevAllowLocal = process.env.ALLOW_LOCAL_WORKFLOW_IMPORT;
+
+      try {
+        // SSRF check rejects localhost by default
+        delete process.env.ALLOW_LOCAL_WORKFLOW_IMPORT;
+        const ssrfRes = await requestJson(baseUrl, 'POST', '/api/workflows/import-url', {
+          url: remoteUrl,
+          mode: 'merge'
+        });
+        assert.strictEqual(ssrfRes.status, 400);
+
+        // With explicit test flag enabled, URL import succeeds
+        process.env.ALLOW_LOCAL_WORKFLOW_IMPORT = '1';
+        const urlImportRes = await requestJson(baseUrl, 'POST', '/api/workflows/import-url', {
+          url: remoteUrl,
+          mode: 'merge'
+        });
+        assert.strictEqual(urlImportRes.status, 200);
+        assert.strictEqual(urlImportRes.data.created, 1);
+        assert(urlImportRes.data.workflows.some((w) => w.slug === 'gist-shared'));
+
+        // Save project flows to .ai-router/flows.json
+        const saveProjRes = await requestJson(baseUrl, 'POST', '/api/workflows/project/save', {
+          projectDir: tmpProjDir,
+          slugs: ['gist-shared']
+        });
+        assert.strictEqual(saveProjRes.status, 200);
+        assert.strictEqual(saveProjRes.data.count, 1);
+        const savedProjPath = path.join(tmpProjDir, '.ai-router', 'flows.json');
+        assert(fs.existsSync(savedProjPath), '.ai-router/flows.json should be written');
+
+        // Delete gist-shared then reload from project
+        const gistWf = urlImportRes.data.workflows.find((w) => w.slug === 'gist-shared');
+        await requestJson(baseUrl, 'DELETE', `/api/workflows/${gistWf.id}`);
+
+        const loadProjRes = await requestJson(baseUrl, 'POST', '/api/workflows/project/load', {
+          projectDir: tmpProjDir,
+          mode: 'merge'
+        });
+        assert.strictEqual(loadProjRes.status, 200);
+        assert.strictEqual(loadProjRes.data.created, 1);
+        assert(loadProjRes.data.workflows.some((w) => w.slug === 'gist-shared'));
+      } finally {
+        if (prevAllowLocal === undefined) delete process.env.ALLOW_LOCAL_WORKFLOW_IMPORT;
+        else process.env.ALLOW_LOCAL_WORKFLOW_IMPORT = prevAllowLocal;
+        await new Promise((resolve) => remoteServer.close(resolve));
+        try { fs.rmSync(tmpProjDir, { recursive: true, force: true }); } catch {}
+      }
+    });
+
+    await testCase('Test 15 - getFlowTelemetryMap & detectActiveFlowContext for MITM attribution', () => {
+      const tel = usageService.getFlowTelemetryMap(7);
+      assert(tel.todo && tel.todo.runs === 1 && tel.todo.okRate === 100 && tel.todo.avgTokens === 1600);
+      assert.strictEqual(tel.todo.topStep, 'review');
+      assert(tel['ui-build'] && tel['ui-build'].runs === 1 && tel['ui-build'].topStep === 'code');
+
+      // Create synthetic live Antigravity transcript inside isolated tmpHome
+      const convDir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', 'conv-live-mitm-test', '.system_generated', 'logs');
+      fs.mkdirSync(convDir, { recursive: true });
+      const transPath = path.join(convDir, 'transcript.jsonl');
+      fs.writeFileSync(
+        transPath,
+        [
+          JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: '/flow ui-build Làm lại card giao diện' }),
+          JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', content: '[FLOW:ui-build · Bước 2/3: code] Đang chỉnh CSS', input_tokens: 1200, output_tokens: 300 })
+        ].join('\n') + '\n',
+        'utf8'
+      );
+
+      usageService._clearFlowContextCache();
+      const ctx = usageService.detectActiveFlowContext();
+      assert(ctx, 'detectActiveFlowContext should find recent live /flow session');
+      assert.strictEqual(ctx.flowSlug, 'ui-build');
+      assert.strictEqual(ctx.flowStep, 'code');
+    });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -493,7 +733,7 @@ async function runTests() {
   if (process.exitCode) {
     process.exit(1);
   }
-  console.log(`\n🎉 ALL ${passed}/10 WORKFLOW MULTI-FLOW TESTS PASSED!`);
+  console.log(`\n🎉 ALL ${passed}/15 WORKFLOW MULTI-FLOW TESTS PASSED!`);
 }
 
 runTests().finally(() => {
