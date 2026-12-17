@@ -620,7 +620,11 @@ function syncCodexAgentsRules() {
 
   const flowSkillFile = path.join(codexSkillsDir, 'flow', 'SKILL.md');
   if (fs.existsSync(flowSkillFile)) {
-    sections.push(`## 5. /flow (Multi-Flow Orchestrator)\n${fs.readFileSync(flowSkillFile, 'utf8')}`);
+    const flowPrecedenceNote =
+      '> **Ưu tiên điều phối `/flow`:** Khi người dùng gọi `/flow <tên-flow>` (có hoặc không có `--auto`), ' +
+      'hãy đọc và tuân thủ tuyệt đối file `~/.codex/skills/flow/flows/<tên-flow>.md` cùng quy tắc `[FLOW_STATE: ...]`, ' +
+      'resume và chạy liền mạch của `/flow`; không trộn lẫn với quy tắc của mục `/todo` cũ phía trên.';
+    sections.push(`## 5. /flow (Multi-Flow Orchestrator)\n${flowPrecedenceNote}\n\n${fs.readFileSync(flowSkillFile, 'utf8')}`);
     commandLabels.push('/flow');
   }
 

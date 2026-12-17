@@ -908,7 +908,15 @@ function renderSingleFlowMarkdown(flow) {
     '',
     '## Quy Tắc Điều Phối Bắt Buộc',
     `- **Progress Marker:** Khi bắt đầu mỗi bước, PHẢI in rõ dòng \`[FLOW:${flow.slug} · Bước i/${totalSteps}: <mã-bước>]\` giúp theo dõi tiến độ từng bước trong hội thoại và thống kê \`#usage\`.`,
-    '- **Cổng duyệt minh bạch:** Ở bước có gắn cờ **Cổng duyệt bắt buộc**, PHẢI trình bày bản tóm tắt kết quả cùng **Đầu ra bắt buộc (Output Contract)** đã hoàn thành, sau đó **dừng lượt trả lời** chờ người dùng xác nhận trước khi sang bước kế tiếp.',
+    '- **Chế độ mặc định (Có duyệt — không có cờ `--auto`):**',
+    '  1. Tại bước có **Cổng duyệt bắt buộc** (hoặc **Cổng duyệt thích ứng** gặp tác động rủi ro cao), trình bày ngắn gọn **Đầu ra bắt buộc (Output Contract)** — nổi bật danh sách file sẽ tạo/sửa và thay đổi chính — sau đó kết thúc lượt trả lời bằng đúng dòng neo trạng thái và **1 câu hỏi xác nhận duy nhất**:',
+    `     \`[FLOW_STATE: ${flow.slug} | DONE: i/${totalSteps} (<mã-bước>) | NEXT: (i+1)/${totalSteps} (<chuỗi-bước-còn-lại>) | MODE: interactive]\``,
+    '     *(Ví dụ: "Bạn duyệt kế hoạch trên để tôi chạy liền mạch `<chuỗi-bước-còn-lại>` không? Trả lời **ok** / **tiếp** để chạy, hoặc nêu điểm cần sửa.")*',
+    '  2. **Nhận lệnh tiếp tục ở lượt sau (Resume):** Khi lượt trước vừa dừng ở `[FLOW_STATE: ...]` và người dùng trả lời đồng ý (`ok`, `tiếp`, `tiếp tục`, `duyệt`, `làm đi`, `yes`, `go`, `proceed`...), **TUYỆT ĐỐI KHÔNG lặp lại bước đã `DONE` và KHÔNG yêu cầu gõ lại `/flow ' + flow.slug + '`**. Vào thẳng bước đầu tiên trong `NEXT`.',
+    '  3. **Chạy liền mạch sau khi duyệt:** Tự động thực thi nối tiếp toàn bộ các bước không có cổng duyệt còn lại (bao gồm cả vòng lặp sửa lỗi nếu test/review fail) trong **cùng 1 lượt trả lời**, **KHÔNG dừng lại hỏi xác nhận** giữa các bước này. Nếu người dùng phản hồi đồng ý kèm chỉnh sửa nhỏ (ví dụ *"ok nhưng đổi X"*), áp dụng chỉnh sửa rồi chạy thẳng `NEXT`; chỉ ở lại bước hiện tại nếu người dùng yêu cầu sửa lại kế hoạch trước khi code.',
+    `- **Chế độ chạy thẳng (\`/flow ${flow.slug} --auto\` hoặc \`/flow --auto ${flow.slug}\`, alias \`-y\` / \`--yes\`):**`,
+    '  - Tự động thông qua mọi cổng duyệt trong flow này (không dừng lượt, không hỏi xác nhận; vẫn tuân thủ `Read-Only`, `Guardrails` và `Circuit Breaker`). Vẫn hoàn thành và in tóm tắt ngắn bước đầu (kèm `[FLOW_STATE: ... | MODE: auto]`), sau đó chạy thẳng tới hết flow trong cùng 1 lượt trả lời.',
+    '- **Quy tắc kế thừa `Skill tham chiếu`:** Nếu bước có gắn `Skill tham chiếu` (ví dụ `planning`), chỉ kế thừa cấu trúc nội dung và tiêu chuẩn phân tích của skill đó; **KHÔNG** áp dụng lệnh dừng hẳn hoặc gợi ý người dùng gõ lại `/todo` hay `/fix` từ skill tham chiếu.',
     ''
   ].filter((l) => l !== null);
 
@@ -942,6 +950,8 @@ function renderSingleFlowMarkdown(flow) {
     const approvalMode = normalizeApprovalMode(step);
     const parallelGroup = normalizeParallelGroup(step.parallelGroup);
     const condition = String(step.condition || '').trim();
+    const remainingChain = steps.slice(idx + 1).map((s) => s.key).join(' → ');
+    const nextSummary = remainingChain ? `${stepNum + 1}/${totalSteps} (${remainingChain})` : 'DONE';
 
     lines.push(`### ${stepNum}. \`${step.key}\` — ${step.title}`);
     lines.push(`- **Progress Marker:** \`[FLOW:${flow.slug} · Bước ${stepNum}/${totalSteps}: ${step.key}]\``);
@@ -962,7 +972,7 @@ function renderSingleFlowMarkdown(flow) {
       lines.push(`- **Điều kiện thực thi:** ${condition}`);
     }
     if (step.skillRef) {
-      lines.push(`- **Skill tham chiếu:** \`${step.skillRef}\` (đọc \`SKILL.md\` của skill này trước khi thực hiện nếu có sẵn).`);
+      lines.push(`- **Skill tham chiếu:** \`${step.skillRef}\` (chỉ kế thừa khung phân tích từ \`SKILL.md\` của skill này nếu có sẵn; quy tắc dừng/chuyển bước vẫn theo \`/flow\`).`);
     }
     if (step.comboRef) {
       lines.push(`- **Combo ưu tiên (khi gọi Gateway /v1):** \`${step.comboRef}\` (tương đương \`model: "flow:${flow.slug}:${step.key}"\`)`);
@@ -970,16 +980,16 @@ function renderSingleFlowMarkdown(flow) {
     if (step.runAsSubagent) {
       const subModel = normalizeSubagentModel(step.subagentModel);
       lines.push(
-        `- **Thực thi Subagent độc lập:** Ủy quyền bước này qua \`invoke_subagent\` (model gợi ý: \`${subModel}\`) với ngữ cảnh sạch để tránh nhiễm context từ các bước trước; đối chiếu Output Contract trước khi đi tiếp.`
+        `- **Thực thi Subagent độc lập:** Ủy quyền bước này qua \`invoke_subagent\` (model gợi ý: \`${subModel}\`; hoặc công cụ subagent tương đương trên Claude Code / Codex, nếu môi trường không hỗ trợ thì tự thực thi với vai trò độc lập) với ngữ cảnh sạch để tránh nhiễm context từ các bước trước; đối chiếu Output Contract trước khi đi tiếp.`
       );
     }
     if (approvalMode === 'adaptive') {
       lines.push(
-        '- **Cổng duyệt thích ứng (Adaptive Gate):** Tự động thông qua với thay đổi nhỏ rủi ro thấp (UI/CSS/docs); BẮT BUỘC dừng trình bày kết quả & Output Contract chờ người dùng duyệt nếu tác động tới Database, Auth, Bảo mật, Routing Core hoặc nhiều file trọng yếu.'
+        `- **Cổng duyệt thích ứng (Adaptive Gate) — tự bỏ qua khi có \`--auto\`:** Tự động thông qua với thay đổi nhỏ rủi ro thấp (UI/CSS/docs); nếu tác động tới Database, Auth, Bảo mật, Routing Core hoặc nhiều file trọng yếu, BẮT BUỘC tóm tắt ngắn file sửa & Output Contract, in \`[FLOW_STATE: ${flow.slug} | DONE: ${stepNum}/${totalSteps} (${step.key}) | NEXT: ${nextSummary} | MODE: interactive]\` và hỏi đúng 1 câu xác nhận rồi DỪNG lượt; khi người dùng trả lời \`ok\` / \`tiếp\` ở lượt sau thì đi thẳng \`NEXT\` và chạy liền mạch.`
       );
     } else if (approvalMode === 'always') {
       lines.push(
-        '- **Cổng duyệt bắt buộc:** Trình bày rõ kết quả & Output Contract bước này và DỪNG lại chờ người dùng xác nhận trước khi sang bước tiếp theo.'
+        `- **Cổng duyệt bắt buộc (mặc định; tự bỏ qua khi có \`--auto\`):** Tóm tắt ngắn gọn các file sẽ tạo/sửa & Output Contract, in dòng \`[FLOW_STATE: ${flow.slug} | DONE: ${stepNum}/${totalSteps} (${step.key}) | NEXT: ${nextSummary} | MODE: interactive]\` và hỏi xác nhận đúng 1 câu rồi DỪNG lượt trả lời. Khi người dùng trả lời \`ok\` / \`tiếp\` ở lượt sau, nhảy thẳng sang bước tiếp theo trong \`NEXT\` và chạy liền mạch tới hết flow.`
       );
     }
     lines.push('');
@@ -1040,14 +1050,16 @@ Tài liệu này điều phối mọi quy trình được cấu hình từ Brakt
 
 ## 1. Cách Phân Giải Lệnh \`/flow\`
 
-Khi người dùng gọi \`/flow <các tham số...> <nội dung yêu cầu>\`, hãy tách các từ khóa đầu ngay sau \`/flow\` theo 3 trường hợp:
+Khi người dùng gọi \`/flow [cờ] <các tham số...> [cờ] <nội dung yêu cầu>\`, hãy tách cờ tùy chọn và các từ khóa đầu ngay sau \`/flow\` theo 3 trường hợp:
 
-1. **Chế độ 1 — Flow dựng sẵn (\`/flow <tên-flow> <yêu cầu>\`):**
-   - Nếu từ khóa đầu tiên khớp một \`slug\` trong bảng **Danh Sách Flow Đang Bật** bên dưới (ví dụ: \`/flow todo ...\`, \`/flow fix ...\`, \`/flow ui-build ...\`), hãy đọc ngay file \`flows/<slug>.md\` nằm cùng thư mục skill \`flow/\` và tuân thủ nghiêm ngặt từng bước, Output Contract, cổng duyệt và quy tắc vòng lặp trong file đó.
-2. **Chế độ 2 — Ghép bước nóng (\`/flow <bước-1> <bước-2> <bước-3> <yêu cầu>\`):**
+- **Cờ chạy thẳng (\`--auto\`, alias \`-y\` / \`--yes\`):** Có thể đặt ngay sau \`/flow\` hoặc ngay sau \`<tên-flow>\` / chuỗi bước ghép nóng (ví dụ: \`/flow todo --auto ...\`, \`/flow --auto todo ...\`, \`/flow plan code test --auto ...\`). Khi có cờ này, kích hoạt **Auto-Run Mode**: tự động thông qua mọi **Cổng duyệt** và chạy liền mạch từ bước đầu đến bước cuối trong **cùng 1 phiên làm việc** (vẫn tuân thủ \`Read-Only\`, \`Guardrails\` và \`Circuit Breaker\`).
+
+1. **Chế độ 1 — Flow dựng sẵn (\`/flow <tên-flow> [--auto] <yêu cầu>\`):**
+   - Nếu từ khóa đầu tiên (sau khi tách cờ) khớp một \`slug\` trong bảng **Danh Sách Flow Đang Bật** bên dưới (ví dụ: \`/flow todo ...\`, \`/flow fix ...\`, \`/flow ui-build ...\`), hãy đọc ngay file \`flows/<slug>.md\` nằm cùng thư mục skill \`flow/\` và tuân thủ nghiêm ngặt từng bước, Output Contract, cổng duyệt / resume và quy tắc vòng lặp trong file đó.
+2. **Chế độ 2 — Ghép bước nóng (\`/flow <bước-1> <bước-2> <bước-3> [--auto] <yêu cầu>\`):**
    - Nếu từ khóa đầu không phải một tên flow nhưng các từ khóa liên tiếp ngay sau \`/flow\` khớp các mã trong bảng **Bước Ghép Nóng (Ad-hoc Step Blocks)** (ví dụ: \`/flow plan code test ...\`, \`/flow ask review ...\`), hãy xâu chuỗi và thực thi lần lượt từng bước từ trái sang phải cho yêu cầu của người dùng.
 3. **Chế độ 3 — Liệt kê (\`/flow\` hoặc \`/flow list\`):**
-   - Nếu không có tham số hoặc gõ \`list\`, hãy tóm tắt nhanh danh sách các flow đang bật và các mã bước có thể ghép nóng.
+   - Nếu không có tham số hoặc gõ \`list\`, hãy tóm tắt nhanh danh sách các flow đang bật, các mã bước có thể ghép nóng và cách dùng cờ \`--auto\`.
 
 ## 2. Danh Sách Flow Đang Bật (${activeFlows.length})
 
@@ -1061,11 +1073,15 @@ ${flowRows.join('\n')}
 | --- | --- | --- | --- |
 ${stepRows.join('\n')}
 
-## 4. Progress Marker, Subagent & Gateway Routing
+## 4. Progress Marker, Cổng Duyệt, Resume & Gateway Routing
 
 - **Progress Marker (BẮT BUỘC):** Trước khi thực hiện bước thứ \`i/N\`, luôn in dòng \`[FLOW:<slug> · Bước i/N: <mã-bước>]\` (hoặc \`[FLOW:custom · Bước i/N: <mã-bước>]\` nếu đang ghép bước nóng) giúp theo dõi tiến độ từng bước trong hội thoại và thống kê \`#usage\`.
-- **Cổng duyệt minh bạch:** Nếu bước có cờ \`requireApproval\`, trình bày rõ kết quả & Output Contract rồi dừng lượt chờ người dùng duyệt trước khi đi tiếp.
-- **Subagent độc lập:** Nếu bước gắn \`subagent:<model>\`, hãy ủy quyền qua \`invoke_subagent\` với ngữ cảnh sạch để tránh nhiễm context.
+- **Cổng duyệt & Điểm neo trạng thái (Chế độ mặc định — không có \`--auto\`):** Ở bước có cờ \`requireApproval\` (\`always\`, hoặc \`adaptive\` gặp tác động rủi ro cao), trình bày tóm tắt ngắn gọn kết quả & Output Contract (nổi bật danh sách file sẽ tạo/sửa), rồi kết thúc lượt bằng 1 dòng neo trạng thái và **đúng 1 câu hỏi xác nhận**:
+  \`[FLOW_STATE: <slug> | DONE: i/N (<mã-bước>) | NEXT: (i+1)/N (<các-bước-còn-lại>) | MODE: interactive]\`
+- **Quy tắc Resume ở lượt kế tiếp (BẮT BUỘC):** Nếu lượt trước có \`[FLOW_STATE: ...]\` và người dùng xác nhận (\`ok\`, \`tiếp\`, \`tiếp tục\`, \`duyệt\`, \`làm đi\`, \`yes\`, \`go\`, \`proceed\`...), PHẢI **bỏ qua bước đã \`DONE\` (TUYỆT ĐỐI KHÔNG lặp lại bước trước và không yêu cầu gõ lại \`/flow\`)**, tiếp tục ngay tại bước đầu tiên trong \`NEXT\` và **chạy liền mạch tất cả các bước không có cổng duyệt còn lại** mà không dừng hỏi lắt nhắt.
+- **Chế độ Auto-Run (\`--auto\`):** Tự động thông qua mọi cổng duyệt; sau khi in tóm tắt ngắn bước đầu kèm \`[FLOW_STATE: <slug> | DONE: i/N (<mã-bước>) | NEXT: ... | MODE: auto]\`, tiếp tục thực thi thẳng các bước tiếp theo trong cùng 1 lượt trả lời.
+- **Ưu tiên điều phối khi dùng \`skillRef\`:** Khi một bước tham chiếu skill khác (như \`planning\`), chỉ kế thừa khung phân tích/chất lượng đầu ra; quy tắc dừng duyệt, resume và chuyển bước luôn tuân theo \`/flow\`.
+- **Subagent độc lập:** Nếu bước gắn \`subagent:<model>\`, hãy ủy quyền qua công cụ subagent của môi trường hiện tại (\`invoke_subagent\` trên Antigravity, hoặc Agent/Task subagent tương đương trên Claude Code / Codex; nếu môi trường không hỗ trợ thì tự thực thi với vai trò độc lập) với ngữ cảnh sạch để tránh nhiễm context.
 - **Gateway Virtual Model:** Khi gọi proxy \`/v1\`, có thể truyền \`model: "flow:<slug>"\` hoặc \`"flow:<slug>:<mã-bước>"\` để Router tự chọn đúng Combo ưu tiên.
 `;
 }
@@ -1285,13 +1301,43 @@ function autoSyncInstalledTargets() {
   };
 }
 
-function enrichResolvedSteps(steps = [], flowSlug = 'custom') {
+const FLOW_AUTO_FLAGS = new Set(['--auto', '-y', '--yes']);
+
+function isAutoFlagToken(token) {
+  return FLOW_AUTO_FLAGS.has(String(token || '').trim().toLowerCase());
+}
+
+function consumeLeadingAutoFlags(text = '') {
+  let rest = String(text || '');
+  const flags = [];
+  while (true) {
+    const m = rest.match(/^[\s:]*(\S+)([\s\S]*)$/);
+    if (!m || !isAutoFlagToken(m[1])) break;
+    flags.push(m[1].toLowerCase());
+    rest = m[2] || '';
+  }
+  return {
+    autoApprove: flags.length > 0,
+    flags,
+    remainder: rest.replace(/^[:\s]+/, '').trim()
+  };
+}
+
+function enrichResolvedSteps(steps = [], flowSlug = 'custom', options = {}) {
   const totalSteps = steps.length;
+  const autoApprove = Boolean(options?.autoApprove);
   return steps.map((step, idx) => {
     const stepNumber = idx + 1;
     const key = String(step.key || `step-${stepNumber}`).toLowerCase();
+    const approvalMode = normalizeApprovalMode(step);
+    const effectiveApprovalMode = autoApprove ? 'off' : approvalMode;
     return {
       ...step,
+      approvalMode,
+      requireApproval: approvalMode !== 'off',
+      effectiveApprovalMode,
+      effectiveRequireApproval: effectiveApprovalMode !== 'off',
+      approvalBypassed: Boolean(autoApprove && approvalMode !== 'off'),
       stepNumber,
       totalSteps,
       progressMarker: `[FLOW:${flowSlug} · Bước ${stepNumber}/${totalSteps}: ${key}]`,
@@ -1313,6 +1359,7 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       matched: false,
       mode: 'empty',
       reason: 'Chưa nhập lệnh /flow.',
+      autoApprove: false,
       steps: [],
       promptRemainder: ''
     };
@@ -1324,7 +1371,8 @@ function resolveFlowCommand(rawInput = '', options = {}) {
     const matchedFlow =
       activeFlows.find((f) => f.slug === slug) ||
       allWorkflows.find((f) => f.slug === slug);
-    const remainder = String(legacyMatch[2] || '').replace(/^[:\s]+/, '').trim();
+    const afterLegacy = String(legacyMatch[2] || '').replace(/^[:\s]+/, '').trim();
+    const flagRes = consumeLeadingAutoFlags(afterLegacy);
     if (matchedFlow) {
       return {
         matched: true,
@@ -1333,12 +1381,13 @@ function resolveFlowCommand(rawInput = '', options = {}) {
         flowSlug: matchedFlow.slug,
         flowName: matchedFlow.name,
         flowMode: matchedFlow.mode,
+        autoApprove: flagRes.autoApprove,
         loopEnabled: matchedFlow.loopEnabled,
         maxRetries: matchedFlow.maxRetries,
         circuitBreakerRca: matchedFlow.circuitBreakerRca,
-        steps: enrichResolvedSteps(matchedFlow.steps, matchedFlow.slug),
-        tokensConsumed: [slug],
-        promptRemainder: remainder,
+        steps: enrichResolvedSteps(matchedFlow.steps, matchedFlow.slug, { autoApprove: flagRes.autoApprove }),
+        tokensConsumed: [slug, ...flagRes.flags],
+        promptRemainder: flagRes.remainder,
         gatewayHeaderHint: `flow:${matchedFlow.slug}`
       };
     }
@@ -1350,6 +1399,7 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       matched: false,
       mode: 'not_flow',
       reason: 'Lệnh phải bắt đầu bằng /flow.',
+      autoApprove: false,
       steps: [],
       promptRemainder: trimmed
     };
@@ -1364,6 +1414,7 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       flowSlug: null,
       flowName: 'Danh sách Flows đang bật',
       flowMode: 'readonly',
+      autoApprove: false,
       loopEnabled: false,
       maxRetries: 0,
       circuitBreakerRca: false,
@@ -1380,11 +1431,40 @@ function resolveFlowCommand(rawInput = '', options = {}) {
     };
   }
 
+  // Consume optional leading auto-run flags (/flow --auto todo ...)
+  const leadingFlags = consumeLeadingAutoFlags(afterFlow);
+  const parseBody = leadingFlags.remainder;
+
+  if (!parseBody) {
+    return {
+      matched: true,
+      mode: 'list',
+      commandType: '/flow',
+      flowSlug: null,
+      flowName: 'Danh sách Flows đang bật',
+      flowMode: 'readonly',
+      autoApprove: leadingFlags.autoApprove,
+      loopEnabled: false,
+      maxRetries: 0,
+      circuitBreakerRca: false,
+      steps: [],
+      activeFlows: activeFlows.map((f) => ({
+        slug: f.slug,
+        name: f.name,
+        mode: f.mode,
+        stepKeys: (f.steps || []).map((s) => s.key)
+      })),
+      availableStepBlocks: Array.from(blockMap.keys()),
+      tokensConsumed: [...leadingFlags.flags],
+      promptRemainder: ''
+    };
+  }
+
   // Tokenize leading segments preserving byte/char offsets for clean remainder slicing
   const rawTokens = [];
   const tokenRe = /\S+/g;
   let m;
-  while ((m = tokenRe.exec(afterFlow)) !== null && rawTokens.length < 16) {
+  while ((m = tokenRe.exec(parseBody)) !== null && rawTokens.length < 16) {
     const cleanToken = m[0].replace(/[:.,;!?]+$/g, '').toLowerCase();
     rawTokens.push({
       raw: m[0],
@@ -1402,8 +1482,9 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       commandType: '/flow',
       flowSlug: null,
       flowName: 'Danh sách Flows đang bật',
+      autoApprove: leadingFlags.autoApprove,
       steps: [],
-      tokensConsumed: [],
+      tokensConsumed: [...leadingFlags.flags],
       promptRemainder: ''
     };
   }
@@ -1416,6 +1497,7 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       flowSlug: null,
       flowName: 'Danh sách Flows đang bật',
       flowMode: 'readonly',
+      autoApprove: leadingFlags.autoApprove,
       loopEnabled: false,
       maxRetries: 0,
       circuitBreakerRca: false,
@@ -1427,15 +1509,16 @@ function resolveFlowCommand(rawInput = '', options = {}) {
         stepKeys: (f.steps || []).map((s) => s.key)
       })),
       availableStepBlocks: Array.from(blockMap.keys()),
-      tokensConsumed: [first.clean],
-      promptRemainder: afterFlow.slice(first.end).trim()
+      tokensConsumed: [...leadingFlags.flags, first.clean],
+      promptRemainder: parseBody.slice(first.end).trim()
     };
   }
 
   // Mode 1: Active registered workflow
   const activeFlow = activeFlows.find((f) => f.slug === first.clean);
   if (activeFlow) {
-    const promptRemainder = afterFlow.slice(first.end).replace(/^[:\s]+/, '').trim();
+    const trailingFlags = consumeLeadingAutoFlags(parseBody.slice(first.end));
+    const autoApprove = leadingFlags.autoApprove || trailingFlags.autoApprove;
     return {
       matched: true,
       mode: 'registered',
@@ -1443,12 +1526,13 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       flowSlug: activeFlow.slug,
       flowName: activeFlow.name,
       flowMode: activeFlow.mode,
+      autoApprove,
       loopEnabled: activeFlow.loopEnabled,
       maxRetries: activeFlow.maxRetries,
       circuitBreakerRca: activeFlow.circuitBreakerRca,
-      steps: enrichResolvedSteps(activeFlow.steps, activeFlow.slug),
-      tokensConsumed: [activeFlow.slug],
-      promptRemainder,
+      steps: enrichResolvedSteps(activeFlow.steps, activeFlow.slug, { autoApprove }),
+      tokensConsumed: [...leadingFlags.flags, activeFlow.slug, ...trailingFlags.flags],
+      promptRemainder: trailingFlags.remainder,
       gatewayHeaderHint: `flow:${activeFlow.slug}`
     };
   }
@@ -1456,20 +1540,22 @@ function resolveFlowCommand(rawInput = '', options = {}) {
   // Check if first token matches a disabled workflow
   const inactiveFlow = allWorkflows.find((f) => f.slug === first.clean && !f.isActive);
   if (inactiveFlow) {
+    const trailingFlags = consumeLeadingAutoFlags(parseBody.slice(first.end));
     return {
       matched: false,
       mode: 'inactive',
       commandType: `/flow ${inactiveFlow.slug}`,
       flowSlug: inactiveFlow.slug,
       flowName: inactiveFlow.name,
+      autoApprove: leadingFlags.autoApprove || trailingFlags.autoApprove,
       reason: `Flow "/flow ${inactiveFlow.slug}" hiện đang tắt. Hãy bật lại flow này trước khi sử dụng.`,
       steps: [],
-      tokensConsumed: [inactiveFlow.slug],
-      promptRemainder: afterFlow.slice(first.end).replace(/^[:\s]+/, '').trim()
+      tokensConsumed: [...leadingFlags.flags, inactiveFlow.slug, ...trailingFlags.flags],
+      promptRemainder: trailingFlags.remainder
     };
   }
 
-  // Mode 2: Ad-hoc step block chaining (/flow plan code test ...)
+  // Mode 2: Ad-hoc step block chaining (/flow plan code test [--auto] ...)
   const matchedBlocks = [];
   let lastMatchedEnd = 0;
   for (const tok of rawTokens) {
@@ -1496,7 +1582,8 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       subagentModel: normalizeSubagentModel(b.subagentModel)
     }));
 
-    const promptRemainder = afterFlow.slice(lastMatchedEnd).replace(/^[:\s]+/, '').trim();
+    const trailingFlags = consumeLeadingAutoFlags(parseBody.slice(lastMatchedEnd));
+    const autoApprove = leadingFlags.autoApprove || trailingFlags.autoApprove;
     return {
       matched: true,
       mode: 'adhoc',
@@ -1504,12 +1591,13 @@ function resolveFlowCommand(rawInput = '', options = {}) {
       flowSlug: 'custom',
       flowName: `Ghép bước nóng (${consumedKeys.join(' → ')})`,
       flowMode: 'standard',
+      autoApprove,
       loopEnabled: consumedKeys.includes('test') && consumedKeys.includes('code'),
       maxRetries: 3,
       circuitBreakerRca: true,
-      steps: enrichResolvedSteps(adhocSteps, 'custom'),
-      tokensConsumed: consumedKeys,
-      promptRemainder,
+      steps: enrichResolvedSteps(adhocSteps, 'custom', { autoApprove }),
+      tokensConsumed: [...leadingFlags.flags, ...consumedKeys, ...trailingFlags.flags],
+      promptRemainder: trailingFlags.remainder,
       gatewayHeaderHint: 'flow:custom'
     };
   }
@@ -1519,13 +1607,14 @@ function resolveFlowCommand(rawInput = '', options = {}) {
     mode: 'unmatched',
     commandType: '/flow',
     flowSlug: null,
+    autoApprove: leadingFlags.autoApprove,
     reason: `Không tìm thấy flow "/flow ${first.clean}" hoặc mã bước ghép nóng hợp lệ.`,
     unknownToken: first.clean,
     availableFlows: activeFlows.map((f) => f.slug),
     availableStepBlocks: Array.from(blockMap.keys()),
     steps: [],
-    tokensConsumed: [],
-    promptRemainder: afterFlow
+    tokensConsumed: [...leadingFlags.flags],
+    promptRemainder: parseBody
   };
 }
 
