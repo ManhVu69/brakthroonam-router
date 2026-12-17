@@ -93,7 +93,9 @@ const SWAP_REASON_META = {
   capability_swap: { text: 'Capability Swap', cls: 'is-nav' },
   reactive_429: { text: '429 Failover', cls: 'is-peach' },
   reactive_503: { text: '503 Failover', cls: 'is-peach' },
-  reactive_401: { text: '401 Failover', cls: 'is-danger' }
+  reactive_401: { text: '401 Failover', cls: 'is-danger' },
+  flow_combo_override: { text: 'Flow Combo', cls: 'is-nav' },
+  flow_400_fallback: { text: '400 Safe Rollback', cls: 'is-peach' }
 };
 
 function isMitmTraceSwapped(m) {
@@ -682,7 +684,9 @@ export default function UsageView() {
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                             <span className="usage-mono" style={{ fontWeight: 600 }}>
-                              {m.isDowngraded && m.requestedModel ? `${m.requestedModel} ➔ ${m.actualModel}` : (m.actualModel || m.requestedModel)}
+                              {m.requestedModel && m.actualModel && m.requestedModel !== m.actualModel
+                                ? `${m.requestedModel} ➔ ${m.actualModel}`
+                                : (m.actualModel || m.requestedModel)}
                             </span>
                             <span className="usage-badge is-mono is-muted">
                               {modelTierLabel}
@@ -982,7 +986,7 @@ export default function UsageView() {
                       <td className="usage-mono">
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                           <span style={{ fontWeight: 600 }}>
-                            {log.is_downgraded && log.requested_model && log.requested_model !== log.model
+                            {log.requested_model && log.model && log.requested_model !== log.model
                               ? `${log.requested_model} ➔ ${log.model}`
                               : log.model}
                           </span>
@@ -996,8 +1000,8 @@ export default function UsageView() {
                               <AlertTriangle size={11} /> Hạ model
                             </span>
                           ) : log.swap_reason && log.swap_reason !== 'direct' ? (
-                            <span className="usage-badge is-mono is-sky">
-                              {log.swap_reason}
+                            <span className={`usage-badge is-mono ${SWAP_REASON_META[log.swap_reason]?.cls || 'is-sky'}`}>
+                              {SWAP_REASON_META[log.swap_reason]?.text || log.swap_reason}
                             </span>
                           ) : null}
                         </div>

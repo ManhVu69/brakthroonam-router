@@ -84,6 +84,7 @@ function normalizeConfigSnapshot(data = {}) {
     mitmFailoverPolicy: data.mitmFailoverPolicy === 'strict' ? 'strict' : 'smart_downgrade',
     mitmRespectRouterPriority: data.mitmRespectRouterPriority !== false,
     mitmFallbackCombo: typeof data.mitmFallbackCombo === 'string' ? data.mitmFallbackCombo : '',
+    mitmFollowWorkflowCombo: data.mitmFollowWorkflowCombo !== false,
     providerStrategies: normalizeStrategies(data.providerStrategies)
   };
 }
@@ -819,7 +820,7 @@ export default function SettingsView({ status, onStatusChange }) {
                 </div>
               </div>
 
-              {/* 3 Hàng cài đặt (divide-y) */}
+              {/* 4 Hàng cài đặt (divide-y) */}
               <div className="settings-ide-rows">
                 <div className="settings-ide-row">
                   <div className="settings-ide-row-info">
@@ -870,6 +871,32 @@ export default function SettingsView({ status, onStatusChange }) {
                         aria-label="Chủ động điều phối theo Router (Override IDE)"
                         checked={config.mitmRespectRouterPriority !== false}
                         onChange={(e) => handleSaveMitmPolicy({ mitmRespectRouterPriority: e.target.checked })}
+                      />
+                      <span className="settings-ide-switch-track">
+                        <span className="settings-ide-switch-thumb" />
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="settings-ide-row">
+                  <div className="settings-ide-row-info">
+                    <div className="settings-ide-row-title">Tự động áp dụng Combo của Workflow (/flow)</div>
+                    <div className="settings-ide-row-desc">
+                      Khi gõ /flow &lt;tên-flow&gt; trên Antigravity IDE, MITM tự động chọn model ưu tiên trong Combo của bước đó (tự lùi về model gốc nếu gặp lỗi 400 cross-family).
+                    </div>
+                  </div>
+                  <div className="settings-ide-row-control">
+                    <span className={`settings-ide-switch-label ${config.mitmFollowWorkflowCombo !== false ? 'is-on' : ''}`}>
+                      {config.mitmFollowWorkflowCombo !== false ? 'Đang bật theo Flow' : 'Giữ nguyên model IDE'}
+                    </span>
+                    <label className="settings-toggle">
+                      <input
+                        type="checkbox"
+                        className="settings-toggle-input"
+                        aria-label="Tự động áp dụng Combo của Workflow (/flow)"
+                        checked={config.mitmFollowWorkflowCombo !== false}
+                        onChange={(e) => handleSaveMitmPolicy({ mitmFollowWorkflowCombo: e.target.checked })}
                       />
                       <span className="settings-ide-switch-track">
                         <span className="settings-ide-switch-thumb" />
