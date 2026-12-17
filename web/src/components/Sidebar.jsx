@@ -25,7 +25,10 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
       es.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.status) setMitmStatus(msg.status);
+          if (msg.status) {
+            setMitmStatus(msg.status);
+            window.dispatchEvent(new CustomEvent('mitm-sse-status', { detail: msg.status }));
+          }
           if (msg.type === 'snapshot') {
             if (msg.status?.latestActivity) setMitmActivity(msg.status.latestActivity);
             else if (Array.isArray(msg.logs) && msg.logs[0]) setMitmActivity(msg.logs[0]);
@@ -41,9 +44,16 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
     const unsubTheme = subscribeThemeChanges(({ effective }) => {
       setEffectiveTheme(effective);
     });
+    const handleLocalMitmStatus = (ev) => {
+      if (ev?.detail) {
+        setMitmStatus((prev) => ({ ...(prev || {}), ...ev.detail }));
+      }
+    };
+    window.addEventListener('mitm-local-status', handleLocalMitmStatus);
 
     return () => {
       unsubTheme();
+      window.removeEventListener('mitm-local-status', handleLocalMitmStatus);
       if (es) es.close();
     };
   }, []);
@@ -125,11 +135,16 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
         {(() => {
           const isMitmActive = Boolean(mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
           const isMitmBroken = Boolean(mitmStatus?.hostsConfigured && !mitmStatus?.isRunning);
+          const isMitmPendingHosts = Boolean(!mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
+          const openIdeSettings = () => {
+            setCurrentTab('settings');
+            window.dispatchEvent(new CustomEvent('settings-open-section', { detail: 'ide' }));
+          };
 
           if (isMitmBroken) {
             return (
               <div
-                onClick={() => setCurrentTab('settings')}
+                onClick={openIdeSettings}
                 title="Hosts đang trỏ 127.0.0.1 nhưng cổng 443 chưa chạy — Bấm để sửa trong Settings"
                 style={{
                   background: 'var(--highlight-peach)',
@@ -162,11 +177,15 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
           if (!isMitmActive) {
             return (
               <div
-                onClick={() => setCurrentTab('settings')}
-                title="Antigravity MITM Proxy đang tắt — Bấm để mở Kết nối IDE"
+                onClick={openIdeSettings}
+                title={
+                  isMitmPendingHosts
+                    ? 'Cổng 443 đang chạy nhưng file hosts chưa trỏ 127.0.0.1 — Bấm để mở Kết nối IDE'
+                    : 'Antigravity MITM Proxy đang tắt — Bấm để mở Kết nối IDE'
+                }
                 style={{
-                  background: 'var(--bg-surface-muted)',
-                  border: '1px solid var(--border-subtle)',
+                  background: isMitmPendingHosts ? 'var(--status-warning-bg)' : 'var(--bg-surface-muted)',
+                  border: `1px solid ${isMitmPendingHosts ? 'var(--status-warning-border)' : 'var(--border-subtle)'}`,
                   borderRadius: 'var(--radius-sm)',
                   padding: '8px 11px',
                   cursor: 'pointer',
@@ -177,16 +196,35 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: 'var(--ink-secondary)' }}>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      fontWeight: 700,
+                      color: isMitmPendingHosts ? 'var(--status-warning-ink)' : 'var(--ink-secondary)'
+                    }}
+                  >
                     <Radio size={12} />
-                    <span>MITM: Đang tắt</span>
+                    <span>{isMitmPendingHosts ? 'MITM: Chờ Hosts' : 'MITM: Đang tắt'}</span>
                   </span>
-                  <span className="mono-text" style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-subtle)', background: 'var(--bg-surface)', color: 'var(--ink-muted)' }}>
-                    OFF
+                  <span
+                    className="mono-text"
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      padding: '1px 6px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: `1px solid ${isMitmPendingHosts ? 'var(--status-warning-border)' : 'var(--border-subtle)'}`,
+                      background: 'var(--bg-surface)',
+                      color: isMitmPendingHosts ? 'var(--status-warning-ink)' : 'var(--ink-muted)'
+                    }}
+                  >
+                    {isMitmPendingHosts ? 'WAIT' : 'OFF'}
                   </span>
                 </div>
-                <div style={{ color: 'var(--ink-muted)', fontSize: '11px', fontWeight: 500 }}>
-                  IDE đi thẳng Google • Bấm bật
+                <div style={{ color: isMitmPendingHosts ? 'var(--status-warning-ink)' : 'var(--ink-muted)', fontSize: '11px', fontWeight: 500 }}>
+                  {isMitmPendingHosts ? 'Cổng :443 mở • Chờ UAC Hosts' : 'IDE đi thẳng Google • Bấm bật'}
                 </div>
               </div>
             );

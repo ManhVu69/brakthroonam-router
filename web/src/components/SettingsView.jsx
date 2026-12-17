@@ -137,13 +137,33 @@ export default function SettingsView({ status, onStatusChange }) {
     const unsubTheme = subscribeThemeChanges(({ mode }) => {
       setThemeModeState(mode);
     });
+    const handleOpenSection = (e) => {
+      const nextSec = e?.detail;
+      if (['ide', 'network', 'routing', 'system'].includes(nextSec)) {
+        setActiveSection(nextSec);
+      }
+    };
+    const handleSseMitmStatus = (e) => {
+      if (e?.detail) {
+        setMitmStatus(e.detail);
+      }
+    };
+    window.addEventListener('settings-open-section', handleOpenSection);
+    window.addEventListener('mitm-sse-status', handleSseMitmStatus);
     return () => {
       unsubTheme();
+      window.removeEventListener('settings-open-section', handleOpenSection);
+      window.removeEventListener('mitm-sse-status', handleSseMitmStatus);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
       if (mitmPollRef.current) clearInterval(mitmPollRef.current);
     };
+  }, []);
+
+  const broadcastLocalMitmStatus = useCallback((nextStatus) => {
+    if (!nextStatus) return;
+    window.dispatchEvent(new CustomEvent('mitm-local-status', { detail: nextStatus }));
   }, []);
 
   const fetchMitmStatus = useCallback(async () => {
@@ -152,11 +172,12 @@ export default function SettingsView({ status, onStatusChange }) {
       if (res.ok) {
         const data = await res.json();
         setMitmStatus(data);
+        broadcastLocalMitmStatus(data);
       }
     } catch {
       // ignore background status polling failure
     }
-  }, []);
+  }, [broadcastLocalMitmStatus]);
 
   const fetchClientsStatus = useCallback(async () => {
     try {
@@ -210,7 +231,11 @@ export default function SettingsView({ status, onStatusChange }) {
         }
 
         if (mitmRes.status === 'fulfilled' && mitmRes.value.ok) {
-          setMitmStatus(await mitmRes.value.json());
+          const initialMitm = await mitmRes.value.json();
+          if (active) {
+            setMitmStatus(initialMitm);
+            broadcastLocalMitmStatus(initialMitm);
+          }
         }
         if (clientsRes.status === 'fulfilled' && clientsRes.value.ok) {
           setClientsStatus(await clientsRes.value.json());
@@ -231,7 +256,7 @@ export default function SettingsView({ status, onStatusChange }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [broadcastLocalMitmStatus]);
 
   const trimmedPort = portInput.trim();
   const parsedPort = Number(trimmedPort);
@@ -359,6 +384,7 @@ export default function SettingsView({ status, onStatusChange }) {
       const res = await fetch(url, { method: 'POST' });
       const data = await res.json();
       setMitmStatus((prev) => ({ ...(prev || {}), ...data }));
+      broadcastLocalMitmStatus(data);
       if (data.success) {
         showToast(
           data.message || (
@@ -371,13 +397,16 @@ export default function SettingsView({ status, onStatusChange }) {
         let attempts = 0;
         mitmPollRef.current = setInterval(async () => {
           attempts += 1;
-          const st = await fetch('/api/antigravity/mitm/status').then((r) => r.json()).catch(() => null);
+          const st = await fetch('/api/antigravity/mitm/status')
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
           if (st) {
             setMitmStatus(st);
-            if ((enable && st.hostsConfigured && st.isRunning) || (!enable && !st.hostsConfigured) || attempts >= 20) {
-              clearInterval(mitmPollRef.current);
-              mitmPollRef.current = null;
-            }
+            broadcastLocalMitmStatus(st);
+          }
+          if ((st && ((enable && st.hostsConfigured && st.isRunning) || (!enable && !st.hostsConfigured))) || attempts >= 20) {
+            clearInterval(mitmPollRef.current);
+            mitmPollRef.current = null;
           }
         }, 1500);
       } else {
@@ -530,6 +559,7 @@ export default function SettingsView({ status, onStatusChange }) {
 
   const isMitmFullyActive = Boolean(mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
   const isMitmBroken = Boolean(mitmStatus?.hostsConfigured && !mitmStatus?.isRunning);
+  const isMitmPendingHosts = Boolean(!mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
   const codexInfo = clientsStatus?.codex || null;
   const activeKeysCount = apiKeys.filter((k) => Number(k.is_active) === 1).length;
   const effectivePort = status?.port || config.port || 20129;
@@ -649,48 +679,72 @@ export default function SettingsView({ status, onStatusChange }) {
         {showSection('ide') && (
           <>
             {/* 1A. Antigravity MITM Proxy */}
-            <section className={`settings-card ${isMitmBroken ? 'is-danger' : 'is-mint'}`}>
-              <div className="settings-card-head">
-                <div className="settings-card-head-left">
-                  <div className={`settings-card-icon ${isMitmBroken ? 'is-danger' : 'is-mint'}`}>
+            <section className={`settings-ide-card ${isMitmBroken ? 'is-danger' : ''}`}>
+              <div className="settings-ide-head">
+                <div className="settings-ide-head-left">
+                  <div
+                    className={`settings-ide-icon ${
+                      isMitmBroken
+                        ? 'is-danger'
+                        : isMitmFullyActive
+                          ? 'is-active'
+                          : isMitmPendingHosts
+                            ? 'is-sky'
+                            : 'is-muted'
+                    }`}
+                  >
                     <Globe size={18} />
                   </div>
-                  <div>
-                    <div className="settings-card-title-row">
-                      <h2 className="settings-card-title">Antigravity Native Auto-Switch (MITM Proxy)</h2>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="settings-ide-title-row">
+                      <h2 className="settings-ide-title">Antigravity Native Auto-Switch (MITM Proxy)</h2>
                       <span
-                        className={`settings-badge ${
-                          isMitmBroken ? 'is-danger' : isMitmFullyActive ? 'is-mint' : 'is-muted'
+                        className={`settings-ide-badge ${
+                          isMitmBroken
+                            ? 'is-danger'
+                            : isMitmFullyActive
+                              ? 'is-active'
+                              : isMitmPendingHosts
+                                ? 'is-warning'
+                                : 'is-muted'
                         }`}
                       >
-                        {isMitmBroken
-                          ? 'Lỗi lệch Hosts / Cổng 443'
-                          : isMitmFullyActive
-                            ? 'Đang bật • :443'
-                            : 'Chưa kích hoạt'}
+                        <span className="settings-ide-badge-dot" aria-hidden="true" />
+                        <span>
+                          {isMitmBroken
+                            ? 'Lỗi lệch Hosts / Cổng 443'
+                            : isMitmFullyActive
+                              ? 'Đang bật • :443'
+                              : isMitmPendingHosts
+                                ? 'Chờ cấp quyền Hosts'
+                                : 'Chưa kích hoạt'}
+                        </span>
                       </span>
+                    </div>
+                    <p className="settings-ide-desc">
+                      Tự động bắt lỗi 429 Quota trong Antigravity IDE và thay token tài khoản dự phòng trong Pool tức thì.
+                    </p>
+                    <div className="settings-ide-meta">
                       <button
                         type="button"
-                        className="settings-strategy-chip"
+                        className="settings-ide-meta-link"
                         onClick={() => setActiveSection('routing')}
                         title="Bấm để đổi chiến lược điều phối Gemini & Antigravity"
                       >
-                        <Sliders size={11} />
+                        <Sliders size={12} />
                         <span>{geminiStrategyLabel}</span>
                       </button>
-                      <span className="settings-badge is-muted">Tự động lưu</span>
+                      <span className="settings-ide-meta-sep" aria-hidden="true">•</span>
+                      <span>Tự động lưu</span>
                     </div>
-                    <p className="settings-card-desc">
-                      Tự động bắt lỗi 429 Quota trong Antigravity IDE và thay token tài khoản dự phòng trong Pool tức thì.
-                    </p>
                   </div>
                 </div>
 
-                <div className="settings-card-actions">
+                <div className="settings-ide-actions">
                   {isMitmBroken && (
                     <button
                       type="button"
-                      className="settings-btn-pill is-primary"
+                      className="settings-ide-btn is-primary"
                       onClick={() => handleToggleMitm(true)}
                       disabled={mitmLoading}
                     >
@@ -702,7 +756,7 @@ export default function SettingsView({ status, onStatusChange }) {
                   {mitmStatus?.hostsConfigured ? (
                     <button
                       type="button"
-                      className="settings-btn-pill is-danger"
+                      className="settings-ide-btn is-danger"
                       onClick={() => handleToggleMitm(false)}
                       disabled={mitmLoading}
                     >
@@ -712,7 +766,7 @@ export default function SettingsView({ status, onStatusChange }) {
                   ) : (
                     <button
                       type="button"
-                      className="settings-btn-pill is-primary"
+                      className="settings-ide-btn is-primary"
                       onClick={() => handleToggleMitm(true)}
                       disabled={mitmLoading}
                     >
@@ -724,7 +778,7 @@ export default function SettingsView({ status, onStatusChange }) {
               </div>
 
               {isMitmBroken && (
-                <div className="settings-alert is-danger">
+                <div className="settings-ide-alert">
                   <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
                   <span>
                     File hosts đang trỏ cloudcode-pa về 127.0.0.1 nhưng cổng 443 chưa lắng nghe — Antigravity sẽ báo lỗi mạng. Hãy bấm &ldquo;Bật lại cổng 443&rdquo; hoặc &ldquo;Tắt Proxy &amp; Trả mạng gốc&rdquo;.
@@ -732,171 +786,183 @@ export default function SettingsView({ status, onStatusChange }) {
                 </div>
               )}
 
-              {/* Telemetry Ribbon */}
-              <div className="settings-metric-ribbon">
-                <div className="settings-metric-cell">
-                  <span className="settings-metric-label">Cổng 443</span>
-                  <div className={`settings-metric-value mono-text ${mitmStatus?.isRunning ? '' : 'is-danger'}`}>
+              {/* Metric Strip 4 cột (divide-x) */}
+              <div className="settings-ide-strip">
+                <div className="settings-ide-strip-cell">
+                  <span className="settings-ide-strip-label">Cổng 443</span>
+                  <div className={`settings-ide-strip-value mono-text ${mitmStatus?.isRunning ? '' : 'is-danger'}`}>
                     <Radio size={14} />
                     <span>{mitmStatus?.isRunning ? '127.0.0.1:443' : 'Đã dừng'}</span>
                   </div>
                 </div>
 
-                <div className="settings-metric-cell">
-                  <span className="settings-metric-label">DNS Hosts</span>
-                  <div className="settings-metric-value mono-text">
+                <div className="settings-ide-strip-cell">
+                  <span className="settings-ide-strip-label">DNS Hosts</span>
+                  <div className="settings-ide-strip-value mono-text">
                     <span>{mitmStatus?.hostsConfigured ? 'cloudcode-pa → 127.0.0.1' : 'Chưa định tuyến'}</span>
                   </div>
                 </div>
 
-                <div className="settings-metric-cell">
-                  <span className="settings-metric-label">Chứng chỉ Root CA</span>
-                  <div className="settings-metric-value">
+                <div className="settings-ide-strip-cell">
+                  <span className="settings-ide-strip-label">Chứng chỉ Root CA</span>
+                  <div className="settings-ide-strip-value">
                     <ShieldCheck size={14} />
                     <span>{mitmStatus?.caInstalled ? 'Brakthroonam CA (Trusted)' : 'Tự động cài khi bật'}</span>
                   </div>
                 </div>
 
-                <div className="settings-metric-cell">
-                  <span className="settings-metric-label">Pool xoay tua</span>
-                  <div className="settings-metric-value settings-tnum">
+                <div className="settings-ide-strip-cell">
+                  <span className="settings-ide-strip-label">Pool xoay tua</span>
+                  <div className="settings-ide-strip-value settings-tnum">
                     <span>{mitmStatus?.totalActiveAccounts || 0} tài khoản Gemini sẵn sàng</span>
                   </div>
                 </div>
               </div>
 
-              {/* MITM Policies (Auto-saved) */}
-              <div className="settings-grid-3">
-                <div className="settings-subcard">
-                  <div>
-                    <div className="settings-field-title">Chính sách khi hết acc Ultra/Pro</div>
-                    <div className="settings-field-help">
-                      Xử lý khi acc Ultra cạn quota và chỉ còn acc Pro/Free:
+              {/* 3 Hàng cài đặt (divide-y) */}
+              <div className="settings-ide-rows">
+                <div className="settings-ide-row">
+                  <div className="settings-ide-row-info">
+                    <div className="settings-ide-row-title">Chính sách khi hết acc Ultra/Pro</div>
+                    <div className="settings-ide-row-desc">
+                      Xử lý khi tài khoản Ultra cạn quota và chỉ còn tài khoản Pro/Free.
                     </div>
                   </div>
-                  <div className="settings-segmented">
-                    <button
-                      type="button"
-                      className={`settings-seg-btn is-peach ${
-                        (config.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? 'is-active' : ''
-                      }`}
-                      onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'smart_downgrade' })}
-                    >
-                      <Sliders size={13} />
-                      <span>Smart Downgrade</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`settings-seg-btn ${config.mitmFailoverPolicy === 'strict' ? 'is-active' : ''}`}
-                      onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'strict' })}
-                    >
-                      <Shield size={13} />
-                      <span>Strict Mode</span>
-                    </button>
+                  <div className="settings-ide-row-control">
+                    <div className="settings-ide-segmented" role="group" aria-label="Chính sách khi hết acc Ultra/Pro">
+                      <button
+                        type="button"
+                        className={`settings-ide-seg-btn ${
+                          (config.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? 'is-active' : ''
+                        }`}
+                        onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'smart_downgrade' })}
+                      >
+                        <Sliders size={13} />
+                        <span>Smart Downgrade</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`settings-ide-seg-btn ${config.mitmFailoverPolicy === 'strict' ? 'is-active' : ''}`}
+                        onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'strict' })}
+                      >
+                        <Shield size={13} />
+                        <span>Strict Mode</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <div className="settings-subcard">
-                  <div>
-                    <div className="settings-field-title">Chủ động điều phối theo Router (Override IDE)</div>
-                    <div className="settings-field-help">
-                      Khi bật, mọi prompt từ Antigravity IDE luôn xoay acc theo chiến lược ở tab Điều phối (kể cả khác tài khoản đang login trong IDE).
+                <div className="settings-ide-row">
+                  <div className="settings-ide-row-info">
+                    <div className="settings-ide-row-title">Chủ động điều phối theo Router (Override IDE)</div>
+                    <div className="settings-ide-row-desc">
+                      Khi bật, mọi prompt từ Antigravity IDE luôn xoay tài khoản theo chiến lược ở tab Điều phối (kể cả khác tài khoản đang đăng nhập IDE).
                     </div>
                   </div>
-                  <div className="settings-toggle-row">
-                    <span className="settings-badge is-mono is-nav">
-                      {config.mitmRespectRouterPriority !== false
-                        ? 'Đang theo Router'
-                        : 'Chỉ xoay khi lỗi 429'}
+                  <div className="settings-ide-row-control">
+                    <span className={`settings-ide-switch-label ${config.mitmRespectRouterPriority !== false ? 'is-on' : ''}`}>
+                      {config.mitmRespectRouterPriority !== false ? 'Đang theo Router' : 'Chỉ xoay khi lỗi 429'}
                     </span>
-                    <label className="settings-toggle" aria-label="Chủ động điều phối theo Router (Override IDE)">
+                    <label className="settings-toggle">
                       <input
                         type="checkbox"
                         className="settings-toggle-input"
+                        aria-label="Chủ động điều phối theo Router (Override IDE)"
                         checked={config.mitmRespectRouterPriority !== false}
                         onChange={(e) => handleSaveMitmPolicy({ mitmRespectRouterPriority: e.target.checked })}
                       />
-                      <span className="settings-toggle-track">
-                        <span className="settings-toggle-thumb" />
+                      <span className="settings-ide-switch-track">
+                        <span className="settings-ide-switch-thumb" />
                       </span>
                     </label>
                   </div>
                 </div>
 
-                <div className="settings-subcard">
-                  <div>
-                    <div className="settings-field-title">Combo Fallback cho MITM</div>
-                    <div className="settings-field-help">
+                <div className="settings-ide-row">
+                  <div className="settings-ide-row-info">
+                    <div className="settings-ide-row-title">Combo Fallback cho MITM</div>
+                    <div className="settings-ide-row-desc">
                       Khi Smart Downgrade kích hoạt, ưu tiên trượt qua chuỗi model trong Combo này trước.
                     </div>
                   </div>
-                  <CustomSelect
-                    size="sm"
-                    className="mono-text"
-                    ariaLabel="Combo Fallback cho Antigravity MITM"
-                    value={config.mitmFallbackCombo || ''}
-                    onChange={(val) => handleSaveMitmPolicy({ mitmFallbackCombo: val })}
-                    options={[
-                      { value: '', label: 'Tự động (Smart Downgrade)' },
-                      ...combos
-                        .filter((c) => c.is_active !== 0)
-                        .map((c) => ({
-                          value: c.name,
-                          label: `${c.name} (${c.models?.length || 0} models)`
-                        }))
-                    ]}
-                  />
+                  <div className="settings-ide-row-control">
+                    <div className="settings-ide-select-wrap">
+                      <CustomSelect
+                        size="md"
+                        className="mono-text"
+                        menuAlign="right"
+                        ariaLabel="Combo Fallback cho Antigravity MITM"
+                        value={config.mitmFallbackCombo || ''}
+                        onChange={(val) => handleSaveMitmPolicy({ mitmFallbackCombo: val })}
+                        options={[
+                          { value: '', label: 'Tự động (Smart Downgrade)' },
+                          ...combos
+                            .filter((c) => c.is_active !== 0)
+                            .map((c) => ({
+                              value: c.name,
+                              label: `${c.name} (${c.models?.length || 0} models)`
+                            }))
+                        ]}
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             </section>
 
             {/* 1B. OpenAI Codex CLI / Desktop 1-Click */}
-            <section className="settings-card is-gray">
-              <div className="settings-card-head">
-                <div className="settings-card-head-left">
-                  <div className="settings-card-icon is-sky">
+            <section className="settings-ide-card">
+              <div className="settings-ide-head">
+                <div className="settings-ide-head-left">
+                  <div className={`settings-ide-icon ${codexInfo?.isConfigured ? 'is-sky' : 'is-muted'}`}>
                     <Terminal size={18} />
                   </div>
-                  <div>
-                    <div className="settings-card-title-row">
-                      <h2 className="settings-card-title">OpenAI Codex CLI &amp; Desktop (1-Click)</h2>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="settings-ide-title-row">
+                      <h2 className="settings-ide-title">OpenAI Codex CLI &amp; Desktop (1-Click)</h2>
                       <span
-                        className={`settings-badge ${
+                        className={`settings-ide-badge ${
                           codexInfo?.isConfigured
-                            ? 'is-mint'
+                            ? 'is-active'
                             : codexInfo?.installed
-                              ? 'is-peach'
+                              ? 'is-warning'
                               : 'is-muted'
                         }`}
                       >
-                        {codexInfo?.isConfigured
-                          ? 'Đã cấu hình'
-                          : codexInfo?.installed
-                            ? 'Chưa trỏ về Router'
-                            : 'Chưa thấy ~/.codex'}
+                        <span className="settings-ide-badge-dot" aria-hidden="true" />
+                        <span>
+                          {codexInfo?.isConfigured
+                            ? 'Đã cấu hình'
+                            : codexInfo?.installed
+                              ? 'Chưa trỏ về Router'
+                              : 'Chưa thấy ~/.codex'}
+                        </span>
                       </span>
-                      <button
-                        type="button"
-                        className="settings-strategy-chip"
-                        onClick={() => setActiveSection('routing')}
-                        title="Bấm để đổi chiến lược điều phối OpenAI Codex"
-                      >
-                        <Sliders size={11} />
-                        <span>{codexStrategyLabel}</span>
-                      </button>
-                      <span className="settings-badge is-muted">Tự động lưu</span>
                     </div>
-                    <p className="settings-card-desc">
+                    <p className="settings-ide-desc">
                       Tự động cập nhật <code className="mono-text">~/.codex/config.toml</code> và{' '}
                       <code className="mono-text">auth.json</code> để Codex CLI / Desktop đi qua Brakthroonam Router.
                     </p>
+                    <div className="settings-ide-meta">
+                      <button
+                        type="button"
+                        className="settings-ide-meta-link"
+                        onClick={() => setActiveSection('routing')}
+                        title="Bấm để đổi chiến lược điều phối OpenAI Codex"
+                      >
+                        <Sliders size={12} />
+                        <span>{codexStrategyLabel}</span>
+                      </button>
+                      <span className="settings-ide-meta-sep" aria-hidden="true">•</span>
+                      <span>Tự động lưu</span>
+                    </div>
                   </div>
                 </div>
 
-                <div className="settings-card-actions">
+                <div className="settings-ide-actions">
                   <button
                     type="button"
-                    className={`settings-btn-pill ${codexInfo?.isConfigured ? '' : 'is-primary'}`}
+                    className={`settings-ide-btn ${codexInfo?.isConfigured ? '' : 'is-primary'}`}
                     onClick={handleConfigureCodex}
                     disabled={codexLoading}
                   >
@@ -912,21 +978,44 @@ export default function SettingsView({ status, onStatusChange }) {
                 </div>
               </div>
 
-              <div className="settings-grid-2">
-                <div className="settings-subcard">
-                  <span className="settings-field-label">Đường dẫn config.toml</span>
-                  <code className="settings-diag-code">{codexInfo?.configPath || '~/.codex/config.toml'}</code>
-                  <span className="settings-field-help">
+              <div className="settings-ide-strip is-2col">
+                <div className="settings-ide-strip-cell">
+                  <span className="settings-ide-strip-label">Đường dẫn config.toml</span>
+                  <div className="settings-ide-strip-code-row">
+                    <code className="settings-ide-strip-code" title={codexInfo?.configPath || '~/.codex/config.toml'}>
+                      {codexInfo?.configPath || '~/.codex/config.toml'}
+                    </code>
+                    <button
+                      type="button"
+                      className="settings-ide-inline-copy"
+                      onClick={() =>
+                        handleCopyText(
+                          codexInfo?.configPath || '~/.codex/config.toml',
+                          'codex_config_path',
+                          'Đã sao chép đường dẫn config.toml'
+                        )
+                      }
+                      title="Sao chép đường dẫn config.toml"
+                      aria-label="Sao chép đường dẫn config.toml"
+                    >
+                      {copiedId === 'codex_config_path' ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                  </div>
+                  <span className="settings-ide-strip-help">
                     {codexInfo?.hasBrakthroonam
                       ? 'Provider model_provider = "brakthroonam" đã được thiết lập.'
                       : 'Chưa gắn provider brakthroonam (tự động sao lưu .bak trước khi ghi).'}
                   </span>
                 </div>
 
-                <div className="settings-subcard">
-                  <span className="settings-field-label">Target Endpoint &amp; Auth</span>
-                  <code className="settings-diag-code">{`http://127.0.0.1:${clientsStatus?.port || effectivePort}/v1`}</code>
-                  <span className="settings-field-help">
+                <div className="settings-ide-strip-cell">
+                  <span className="settings-ide-strip-label">Target Endpoint &amp; Auth</span>
+                  <div className="settings-ide-strip-code-row">
+                    <code className="settings-ide-strip-code">
+                      {`http://127.0.0.1:${clientsStatus?.port || effectivePort}/v1`}
+                    </code>
+                  </div>
+                  <span className="settings-ide-strip-help">
                     {codexInfo?.authClean
                       ? 'auth.json đang dùng Master Client Key hợp lệ.'
                       : 'Khi bấm 1-Click sẽ tự tạo và gắn Brakthroonam Master Client Key.'}
@@ -936,38 +1025,42 @@ export default function SettingsView({ status, onStatusChange }) {
             </section>
 
             {/* 1C. Other IDEs / Agents (Claude Code, Cursor, Cline...) */}
-            <div className="settings-other-ide-banner">
-              <div className="settings-other-ide-info">
-                <div className="settings-field-title">Claude Code, Cursor, Cline &amp; IDE khác</div>
-                <div className="settings-field-help">
-                  Trỏ Base URL về endpoint dưới đây để tự động xoay tài khoản theo chiến lược ở tab Điều phối.
+            <section className="settings-ide-card is-compact">
+              <div className="settings-ide-other-layout">
+                <div className="settings-ide-other-copy">
+                  <h2 className="settings-ide-row-title" style={{ fontSize: '14.5px', fontWeight: 600 }}>
+                    Claude Code, Cursor, Cline &amp; IDE khác
+                  </h2>
+                  <p className="settings-ide-row-desc" style={{ marginTop: '3px' }}>
+                    Trỏ Base URL về endpoint dưới đây để tự động xoay tài khoản theo chiến lược ở tab Điều phối.
+                  </p>
                 </div>
-              </div>
-              <div className="settings-other-ide-actions">
-                <span className="settings-endpoint-pill">
-                  <span>{endpointUrl}</span>
+
+                <div className="settings-ide-other-actions">
+                  <div className="settings-ide-url-box">
+                    <span>{endpointUrl}</span>
+                    <button
+                      type="button"
+                      className="settings-ide-inline-copy"
+                      onClick={() => handleCopyText(endpointUrl, 'ide_endpoint', 'Đã sao chép Base URL')}
+                      title="Sao chép Base URL"
+                      aria-label="Sao chép Base URL cho IDE khác"
+                    >
+                      {copiedId === 'ide_endpoint' ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    className="settings-btn-icon"
-                    style={{ width: '22px', height: '22px', border: 'none' }}
-                    onClick={() => handleCopyText(endpointUrl, 'ide_endpoint', 'Đã sao chép Base URL')}
-                    title="Sao chép Base URL"
-                    aria-label="Sao chép Base URL cho IDE khác"
+                    className="settings-ide-btn"
+                    onClick={() => setActiveSection('network')}
                   >
-                    {copiedId === 'ide_endpoint' ? <Check size={12} /> : <Copy size={12} />}
+                    <KeyRound size={14} />
+                    <span>Xem API Keys</span>
                   </button>
-                </span>
-
-                <button
-                  type="button"
-                  className="settings-btn-pill is-sm"
-                  onClick={() => setActiveSection('network')}
-                >
-                  <KeyRound size={13} />
-                  <span>Xem API Keys</span>
-                </button>
+                </div>
               </div>
-            </div>
+            </section>
           </>
         )}
 

@@ -70,7 +70,13 @@
   /* Radii */
   --radius-sm: 6px;
   --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 12px;
   --radius-pill: 9999px;
+
+  /* Soft Developer-Tool Elevation */
+  --shadow-card-flat: 0 1px 2px rgba(18, 60, 50, 0.05);
+  --border-danger-soft: #fca5a5;
 
   /* Hard Offset Shadows (0px blur) */
   --shadow-mint: 4px 4px 0 0 var(--accent-mint), 4px 4px 0 1.5px var(--border-ink);
@@ -155,6 +161,10 @@
   --tier-go-bg: #133b38;
   --tier-go-ink: #99f3e4;
   --tier-go-border: #2da698;
+
+  /* Soft Developer-Tool Elevation (Dark) */
+  --shadow-card-flat: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --border-danger-soft: #7f3b35;
 
   /* Re-declare Hard Offset Shadows against Dark tokens */
   --shadow-mint: 4px 4px 0 0 var(--accent-mint), 4px 4px 0 1.5px var(--border-ink);
