@@ -13,10 +13,18 @@ const { getDb } = require('../server/db');
 const mitm = require('../server/services/antigravityMitmService');
 const { handleQuotaExhausted } = require('../server/services/antigravitySyncService');
 const { evaluateAntigravityQuotaGroups } = require('../server/services/liveQuotaService');
+const accountService = require('../server/services/accountService');
 
 function sqliteUtcMinutesAgo(minutes) {
   const d = new Date(Date.now() - minutes * 60 * 1000);
   return d.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function setAppConfig(db, patch) {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
+  const cfg = row ? JSON.parse(row.value || '{}') : {};
+  Object.assign(cfg, patch);
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)").run(JSON.stringify(cfg));
 }
 
 function seedAccounts(db, rows) {
@@ -25,11 +33,14 @@ function seedAccounts(db, rows) {
   const stmt = db.prepare(`
     INSERT INTO provider_accounts (
       id, provider, name, email, auth_type, credentials, priority, is_active,
-      test_status, last_error, last_error_at, account_tier, account_tier_label
-    ) VALUES (?, ?, ?, ?, 'oauth', ?, ?, ?, 'verified', ?, ?, ?, ?)
+      test_status, last_error, last_error_at, account_tier, account_tier_label, quotas
+    ) VALUES (?, ?, ?, ?, 'oauth', ?, ?, ?, 'verified', ?, ?, ?, ?, ?)
   `);
 
   for (const r of rows) {
+    const quotasVal = r.quotas
+      ? (typeof r.quotas === 'string' ? r.quotas : JSON.stringify(r.quotas))
+      : null;
     stmt.run(
       r.id,
       r.provider || 'gemini',
@@ -41,7 +52,8 @@ function seedAccounts(db, rows) {
       r.last_error || null,
       r.last_error_at || null,
       r.account_tier || 'pro',
-      r.account_tier_label || 'Google AI Pro'
+      r.account_tier_label || 'Google AI Pro',
+      quotasVal
     );
   }
 }
@@ -460,9 +472,563 @@ async function runTests() {
       assert.strictEqual(result.success, false);
       assert.strictEqual(result.isRunning, false);
       assert.strictEqual(result.error, 'EADDRINUSE');
+
+      // Restore MITM test overrides for Tests 11-16
+      mitm._setTestOverrides({
+        resolveGoogleIp: async () => '127.0.0.1',
+        upstreamPort,
+        readAntigravityCurrentUsername: () => currentIdeEmail,
+        refreshAccessToken: async (refreshToken) => {
+          refreshCalls++;
+          return { access_token: 'refreshed-' + refreshToken, expires_in: 3600 };
+        }
+      });
     });
 
-    console.log(`\n🎉 ALL ${passed}/10 ANTIGRAVITY SWITCH TESTS PASSED!`);
+    // TEST 11: Proactive :fetchAvailableModels Swap When IDE Account Has Stored 0% Weekly Quota + Future resetTime
+    await testCase('Test 11 - Proactive :fetchAvailableModels Swap When IDE Account Has 0% Stored Quota', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true });
+      currentIdeEmail = 'federer@example.com';
+      const futureResetIso = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+
+      seedAccounts(db, [
+        {
+          id: 'acc_fed',
+          email: 'federer@example.com',
+          priority: 2,
+          account_tier: 'free',
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 0, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-fed', refreshToken: 'rf-fed', projectId: 'aicode-consumers', expiresAt: futureExp }
+        },
+        {
+          id: 'acc_manh',
+          email: 'manhvv1990@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          account_tier_label: 'Google AI Ultra',
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 43, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-manh', refreshToken: 'rf-manh', projectId: 'aicode-consumers', expiresAt: futureExp }
+        }
+      ]);
+
+      const upstreamAuths = [];
+      upstreamHandler = (req, res) => {
+        upstreamAuths.push(req.headers.authorization);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          models: {
+            'gemini-4-neon-high': { displayName: 'Gemini 4 Neon (High)', quotaInfo: { remainingFraction: 0.97, resetTime: futureResetIso } },
+            'gemini-4-hydrogen-high': { displayName: 'Gemini 4 Hydrogen (High)', quotaInfo: { remainingFraction: 0.97, resetTime: futureResetIso } }
+          }
+        }));
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:fetchAvailableModels',
+        headers: { Authorization: 'Bearer tok-fed' },
+        body: JSON.stringify({ project: 'aicode-consumers' })
+      });
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(upstreamAuths, ['Bearer tok-manh'], 'Exhausted IDE account must be skipped proactively on :fetchAvailableModels');
+      const parsed = JSON.parse(res.body);
+      assert.strictEqual(parsed.models['gemini-4-neon-high'].quotaInfo.remainingFraction, 0.97);
+    });
+
+    // TEST 12: Reactive :fetchAvailableModels Failover on Protobuf3 Omitted remainingFraction + Future resetTime
+    await testCase('Test 12 - Reactive :fetchAvailableModels Failover on Omitted remainingFraction + Future resetTime', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: false });
+      currentIdeEmail = 'acc-a@example.com';
+      const futureResetIso = new Date(Date.now() + 36 * 3600 * 1000).toISOString();
+
+      seedAccounts(db, [
+        { id: 'acc_a', email: 'acc-a@example.com', priority: 1, account_tier: 'free', creds: { accessToken: 'tok-a', refreshToken: 'rf-a', projectId: 'proj-a', expiresAt: futureExp } },
+        { id: 'acc_b', email: 'acc-b@example.com', priority: 2, account_tier: 'ultra', creds: { accessToken: 'tok-b', refreshToken: 'rf-b', projectId: 'proj-b', expiresAt: futureExp } }
+      ]);
+
+      const upstreamSeen = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const bodyJson = JSON.parse(rawBuf.toString('utf8'));
+        upstreamSeen.push({ auth: req.headers.authorization, project: bodyJson.project });
+        if (req.headers.authorization === 'Bearer tok-a') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            models: {
+              'gemini-4-hydrogen-high': { displayName: 'Gemini 4 Hydrogen (High)', quotaInfo: { resetTime: futureResetIso } },
+              'gemini-3-flash': { displayName: 'Gemini 3 Flash', quotaInfo: { resetTime: futureResetIso } }
+            }
+          }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          models: {
+            'gemini-4-hydrogen-high': { displayName: 'Gemini 4 Hydrogen (High)', quotaInfo: { remainingFraction: 0.97, resetTime: futureResetIso } }
+          }
+        }));
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:fetchAvailableModels',
+        headers: { Authorization: 'Bearer tok-a' },
+        body: JSON.stringify({ project: 'proj-a' })
+      });
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(upstreamSeen.length, 2);
+      assert.deepStrictEqual(upstreamSeen[1], { auth: 'Bearer tok-b', project: 'proj-b' });
+      const parsed = JSON.parse(res.body);
+      assert.strictEqual(parsed.models['gemini-4-hydrogen-high'].quotaInfo.remainingFraction, 0.97);
+      assert.strictEqual(mitm.isAccountExhausted('acc-a@example.com'), true);
+
+      const rowA = db.prepare("SELECT priority, quotas FROM provider_accounts WHERE id = 'acc_a'").get();
+      assert.strictEqual(rowA.priority, 99);
+      const qList = JSON.parse(rowA.quotas || '[]');
+      assert(qList.some(q => q.remainingPercentage === 0 && q.resetTime === futureResetIso), 'Must persist real future resetTime in DB');
+    });
+
+    // TEST 13: Reactive :retrieveUserQuotaSummary Failover on 0% Weekly Quota
+    await testCase('Test 13 - Reactive :retrieveUserQuotaSummary Failover on 0% Weekly Quota', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: false });
+      currentIdeEmail = 'acc-a@example.com';
+      const futureResetIso = new Date(Date.now() + 40 * 3600 * 1000).toISOString();
+
+      seedAccounts(db, [
+        { id: 'acc_a', email: 'acc-a@example.com', priority: 1, account_tier: 'free', creds: { accessToken: 'tok-a', refreshToken: 'rf-a', projectId: 'proj-a', expiresAt: futureExp } },
+        { id: 'acc_b', email: 'acc-b@example.com', priority: 2, account_tier: 'ultra', creds: { accessToken: 'tok-b', refreshToken: 'rf-b', projectId: 'proj-b', expiresAt: futureExp } }
+      ]);
+
+      upstreamHandler = (req, res) => {
+        if (req.headers.authorization === 'Bearer tok-a') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.write(JSON.stringify({
+            groups: [{
+              displayName: 'Gemini Models',
+              buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0, resetTime: futureResetIso }]
+            }]
+          }));
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          groups: [{
+            displayName: 'Gemini Models',
+            buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.97, resetTime: futureResetIso }]
+          }]
+        }));
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:retrieveUserQuotaSummary',
+        headers: { Authorization: 'Bearer tok-a' },
+        body: JSON.stringify({ project: 'proj-a' })
+      });
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(res.headers['transfer-encoding'], undefined, 'Must strip transfer-encoding on buffered metadata response');
+      assert.strictEqual(Number(res.headers['content-length']), Buffer.byteLength(res.body, 'utf8'));
+      const parsed = JSON.parse(res.body);
+      assert.strictEqual(parsed.groups[0].buckets[0].remainingFraction, 0.97);
+      assert.strictEqual(db.prepare("SELECT priority FROM provider_accounts WHERE id = 'acc_a'").get().priority, 99);
+    });
+
+    // TEST 14: :loadCodeAssist Proactive Swap When IDE Account Is Exhausted
+    await testCase('Test 14 - :loadCodeAssist Proactive Swap When IDE Account Is Exhausted', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true });
+      currentIdeEmail = 'acc-a@example.com';
+      const futureResetIso = new Date(Date.now() + 40 * 3600 * 1000).toISOString();
+
+      seedAccounts(db, [
+        {
+          id: 'acc_a',
+          email: 'acc-a@example.com',
+          priority: 99,
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 0, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-a', refreshToken: 'rf-a', projectId: 'proj-a', expiresAt: futureExp }
+        },
+        {
+          id: 'acc_b',
+          email: 'acc-b@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-b', refreshToken: 'rf-b', projectId: 'proj-b', expiresAt: futureExp }
+        }
+      ]);
+
+      const upstreamAuths = [];
+      let receivedBody = null;
+      upstreamHandler = (req, res, rawBuf) => {
+        upstreamAuths.push(req.headers.authorization);
+        receivedBody = JSON.parse(rawBuf.toString('utf8'));
+        if (Object.prototype.hasOwnProperty.call(receivedBody, 'project')) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            error: {
+              code: 400,
+              status: 'INVALID_ARGUMENT',
+              message: 'Invalid JSON payload received. Unknown name "project": Cannot find field.'
+            }
+          }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ paidTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' }, cloudaicompanionProject: 'aicode-consumers' }));
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:loadCodeAssist',
+        headers: { Authorization: 'Bearer tok-a' },
+        body: JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' }, mode: 1 })
+      });
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(upstreamAuths, ['Bearer tok-b']);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(receivedBody, 'project'), false, ':loadCodeAssist must NOT have project injected');
+      const parsed = JSON.parse(res.body);
+      assert.strictEqual(parsed.paidTier.id, 'g1-ultra-tier');
+    });
+
+    // TEST 15: Future resetTime Prevents Premature 15-Minute Resurrection
+    await testCase('Test 15 - Future resetTime Blocks Premature 15-Minute Resurrection', async () => {
+      mitm._resetExhaustedState();
+      const futureResetIso = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      const pastResetIso = new Date(Date.now() - 3600 * 1000).toISOString();
+
+      seedAccounts(db, [
+        {
+          id: 'acc_a',
+          email: 'acc-a@example.com',
+          priority: 99,
+          last_error: '429 Quota Exhausted (Auto-failover active)',
+          last_error_at: sqliteUtcMinutesAgo(120),
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 0, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-a', refreshToken: 'rf-a', projectId: 'proj-a', expiresAt: futureExp }
+        }
+      ]);
+
+      assert.strictEqual(mitm.isAccountUnavailable('acc-a@example.com', db), true, 'Account with future resetTime must stay unavailable even 120m after demotion');
+      mitm.recoverStaleDemotedAccountsInDb(db);
+      assert.strictEqual(db.prepare("SELECT priority FROM provider_accounts WHERE id = 'acc_a'").get().priority, 99);
+
+      // Once resetTime is in the past, recovery unlocks the account
+      db.prepare("UPDATE provider_accounts SET quotas = ? WHERE id = 'acc_a'").run(JSON.stringify([
+        { name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 0, resetTime: pastResetIso, disabled: false }
+      ]));
+      assert.strictEqual(mitm.isAccountUnavailable('acc-a@example.com', db), false, 'Expired resetTime + >15m error must allow recovery');
+      assert.strictEqual(db.prepare("SELECT priority FROM provider_accounts WHERE id = 'acc_a'").get().priority, 2);
+    });
+
+    // TEST 16: 429 resetTime Extraction + accountService.getActiveAccountsForProvider Skips 0% Future-Reset Accounts
+    await testCase('Test 16 - extractResetTimeFrom429Body & accountService Skip 0% Future-Reset Accounts', async () => {
+      mitm._resetExhaustedState();
+      const futureIso = new Date(Date.now() + 5 * 3600 * 1000).toISOString();
+      const parsedIso = mitm.extractResetTimeFrom429Body(JSON.stringify({
+        error: { details: [{ metadata: { quotaResetTimeStamp: futureIso } }] }
+      }));
+      assert(parsedIso && parsedIso.iso === futureIso && parsedIso.ms > Date.now());
+
+      const parsedDelay = mitm.extractResetTimeFrom429Body(JSON.stringify({
+        error: { details: [{ metadata: { quotaResetDelay: '1800s' } }] }
+      }));
+      assert(parsedDelay && parsedDelay.ms > Date.now() + 1700 * 1000);
+
+      seedAccounts(db, [
+        {
+          id: 'acc_a',
+          email: 'acc-a@example.com',
+          priority: 1,
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 0, resetTime: futureIso, disabled: false }],
+          creds: { accessToken: 'tok-a', refreshToken: 'rf-a', projectId: 'proj-a', expiresAt: futureExp }
+        },
+        {
+          id: 'acc_b',
+          email: 'acc-b@example.com',
+          priority: 2,
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 80, resetTime: futureIso, disabled: false }],
+          creds: { accessToken: 'tok-b', refreshToken: 'rf-b', projectId: 'proj-b', expiresAt: futureExp }
+        }
+      ]);
+
+      const active = accountService.getActiveAccountsForProvider('gemini');
+      assert.deepStrictEqual(active.map(a => a.email), ['acc-b@example.com']);
+    });
+
+    // TEST 17: Stale app_storage.json (manhvv1990) + Unverified Raw IDE Token (federer) With respectRouterPriority: true
+    await testCase('Test 17 - Stale app_storage.json + Unverified Raw IDE Token Swaps Proactively Without Poisoning Pool', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true });
+      currentIdeEmail = 'manhvv1990@example.com'; // stale app_storage.json right after logging into federer
+      const futureResetIso = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+
+      seedAccounts(db, [
+        {
+          id: 'acc_manh',
+          email: 'manhvv1990@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          account_tier_label: 'Google AI Ultra',
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 43, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-manh', refreshToken: 'rf-manh', projectId: 'proj-manh', expiresAt: futureExp }
+        },
+        {
+          id: 'acc_fed',
+          email: 'federer@example.com',
+          priority: 99,
+          account_tier: 'free',
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 0, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-fed', refreshToken: 'rf-fed', projectId: 'proj-fed', expiresAt: futureExp }
+        }
+      ]);
+
+      const upstreamCalls = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const body = JSON.parse(rawBuf.toString('utf8'));
+        upstreamCalls.push({ url: req.url, auth: req.headers.authorization, project: body.project });
+        if (req.url.includes(':fetchAvailableModels')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            models: {
+              'gemini-4-neon-high': { displayName: 'Gemini 4 Neon (High)', quotaInfo: { remainingFraction: 0.96, resetTime: futureResetIso } }
+            }
+          }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"ok":"stream-from-manh"}\n\n');
+      };
+
+      const metaRes = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:fetchAvailableModels',
+        headers: { Authorization: 'Bearer raw-unknown-federer-tok' },
+        body: JSON.stringify({ project: 'proj-fed' })
+      });
+      assert.strictEqual(metaRes.statusCode, 200);
+      assert.strictEqual(JSON.parse(metaRes.body).models['gemini-4-neon-high'].quotaInfo.remainingFraction, 0.96);
+
+      const infRes = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:streamGenerateContent?alt=sse',
+        headers: { Authorization: 'Bearer raw-unknown-federer-tok' },
+        body: JSON.stringify({ project: 'proj-fed', model: 'gemini-4-neon-high', request: { contents: [] } })
+      });
+      assert.strictEqual(infRes.statusCode, 200);
+      assert(infRes.body.includes('stream-from-manh'));
+
+      assert.strictEqual(upstreamCalls.length, 2);
+      assert(upstreamCalls.every(c => c.auth === 'Bearer tok-manh' && c.project === 'proj-manh'), 'Both metadata and inference must proactively swap unverified token to verified pool token');
+
+      const rowManh = db.prepare("SELECT priority, last_error FROM provider_accounts WHERE id = 'acc_manh'").get();
+      assert.strictEqual(rowManh.priority, 1);
+      assert.strictEqual(rowManh.last_error, null);
+    });
+
+    // TEST 18: Unverified Raw IDE Token With respectRouterPriority: false Never Poisons Healthy Pool Account
+    await testCase('Test 18 - Unverified Raw IDE Token With respectRouterPriority=false Never Poisons Pool Account', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: false });
+      currentIdeEmail = 'manhvv1990@example.com'; // stale app_storage.json pointing to healthy account
+      const futureResetIso = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+
+      seedAccounts(db, [
+        {
+          id: 'acc_manh',
+          email: 'manhvv1990@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          account_tier_label: 'Google AI Ultra',
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 43, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-manh', refreshToken: 'rf-manh', projectId: 'proj-manh', expiresAt: futureExp }
+        }
+      ]);
+
+      const upstreamSeen = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const body = JSON.parse(rawBuf.toString('utf8'));
+        upstreamSeen.push({ url: req.url, auth: req.headers.authorization, project: body.project });
+
+        if (req.headers.authorization === 'Bearer raw-unknown-federer-tok') {
+          if (req.url.includes(':fetchAvailableModels')) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+              models: {
+                'gemini-4-hydrogen-high': { displayName: 'Gemini 4 Hydrogen (High)', quotaInfo: { resetTime: futureResetIso } }
+              }
+            }));
+            return;
+          }
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exhausted' } }));
+          return;
+        }
+
+        if (req.url.includes(':fetchAvailableModels')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            models: {
+              'gemini-4-neon-high': { displayName: 'Gemini 4 Neon (High)', quotaInfo: { remainingFraction: 0.97, resetTime: futureResetIso } }
+            }
+          }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"ok":"failover-to-manh"}\n\n');
+      };
+
+      const metaRes = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:fetchAvailableModels',
+        headers: { Authorization: 'Bearer raw-unknown-federer-tok' },
+        body: JSON.stringify({ project: 'proj-fed' })
+      });
+      assert.strictEqual(metaRes.statusCode, 200);
+      assert.strictEqual(JSON.parse(metaRes.body).models['gemini-4-neon-high'].quotaInfo.remainingFraction, 0.97);
+
+      const infRes = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:streamGenerateContent?alt=sse',
+        headers: { Authorization: 'Bearer raw-unknown-federer-tok' },
+        body: JSON.stringify({ project: 'proj-fed', model: 'gemini-4-neon-high', request: { contents: [] } })
+      });
+      assert.strictEqual(infRes.statusCode, 200);
+      assert(infRes.body.includes('failover-to-manh'));
+
+      assert.strictEqual(mitm.isAccountExhausted('manhvv1990@example.com'), false, 'Healthy pool account must NOT be marked exhausted');
+      const rowManh = db.prepare("SELECT priority, last_error, quotas FROM provider_accounts WHERE id = 'acc_manh'").get();
+      assert.strictEqual(rowManh.priority, 1, 'Healthy pool account must NOT be demoted to 99');
+      assert.strictEqual(rowManh.last_error, null);
+      const q = JSON.parse(rowManh.quotas || '[]');
+      assert.strictEqual(q[0].remainingPercentage, 43, 'Healthy pool account quotas must NOT be overwritten with 0%');
+    });
+
+    // TEST 19: mitmAutoEnable Persistence + userMeta Metadata Kind
+    await testCase('Test 19 - mitmAutoEnable Persistence + userMeta Metadata Endpoint Routing', async () => {
+      mitm._resetExhaustedState();
+      mitm.setMitmAutoEnable(true);
+      assert.strictEqual(mitm.isMitmAutoEnableConfigured(), true);
+      mitm.setMitmAutoEnable(false);
+      assert.strictEqual(mitm.isMitmAutoEnableConfigured(), false);
+
+      assert.strictEqual(mitm.getAntigravityMetadataKind('/v1internal:getCodeAssistGlobalUserSetting'), 'userMeta');
+      assert.strictEqual(mitm.getAntigravityMetadataKind('/v1internal:fetchUserInfo'), 'userMeta');
+      assert.strictEqual(mitm.getAntigravityMetadataKind('/v1internal:getUserStatus'), 'userMeta');
+
+      setAppConfig(db, { mitmRespectRouterPriority: true });
+      currentIdeEmail = 'acc-a@example.com';
+      const futureResetIso = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+
+      seedAccounts(db, [
+        {
+          id: 'acc_a',
+          email: 'acc-a@example.com',
+          priority: 99,
+          account_tier: 'free',
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 0, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-a', refreshToken: 'rf-a', projectId: 'proj-a', expiresAt: futureExp }
+        },
+        {
+          id: 'acc_b',
+          email: 'acc-b@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-b', refreshToken: 'rf-b', projectId: 'proj-b', expiresAt: futureExp }
+        }
+      ]);
+
+      const upstreamAuths = [];
+      upstreamHandler = (req, res) => {
+        upstreamAuths.push(req.headers.authorization);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ userTier: 'ultra' }));
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:getCodeAssistGlobalUserSetting',
+        headers: { Authorization: 'Bearer tok-a' },
+        body: JSON.stringify({ project: 'proj-a' })
+      });
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(upstreamAuths, ['Bearer tok-b']);
+      assert.strictEqual(JSON.parse(res.body).userTier, 'ultra');
+    });
+
+    // TEST 20: rewriteRequestForSelection Never Injects Unknown Fields & Rewrites cloudaicompanionProject Safely
+    await testCase('Test 20 - rewriteRequestForSelection Never Injects Unknown Fields & Rewrites cloudaicompanionProject Safely', async () => {
+      // 20a: :loadCodeAssist without project -> must NOT inject project or cloudaicompanionProject
+      const bufA = Buffer.from(JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' }, mode: 1 }), 'utf8');
+      const outA = JSON.parse(mitm.rewriteRequestForSelection(bufA, {}, 'aicode-consumers', null).toString('utf8'));
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(outA, 'project'), false);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(outA, 'cloudaicompanionProject'), false);
+
+      // 20b: gzip-compressed payload without project -> decompressed without project, headers updated
+      const gzipInput = zlib.gzipSync(Buffer.from(JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' }, mode: 1 }), 'utf8'));
+      const headersB = { 'content-encoding': 'gzip' };
+      const resBufB = mitm.rewriteRequestForSelection(gzipInput, headersB, 'proj-b', null);
+      const outB = JSON.parse(resBufB.toString('utf8'));
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(outB, 'project'), false);
+      assert.strictEqual(headersB['content-encoding'], undefined);
+      assert.strictEqual(headersB['transfer-encoding'], undefined);
+      assert.strictEqual(headersB['content-length'], Buffer.byteLength(resBufB));
+
+      // 20c: payload WITH cloudaicompanionProject -> rewrites cloudaicompanionProject without injecting project
+      const bufC = Buffer.from(JSON.stringify({ cloudaicompanionProject: 'proj-a', metadata: { ideType: 'ANTIGRAVITY' } }), 'utf8');
+      const outC = JSON.parse(mitm.rewriteRequestForSelection(bufC, {}, 'proj-b', null).toString('utf8'));
+      assert.strictEqual(outC.cloudaicompanionProject, 'proj-b');
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(outC, 'project'), false);
+
+      // 20d: payload WITH project and model -> rewrites both
+      const bufD = Buffer.from(JSON.stringify({ project: 'proj-a', model: 'gemini-4-hydrogen-high' }), 'utf8');
+      const outD = JSON.parse(mitm.rewriteRequestForSelection(bufD, {}, 'proj-b', 'gemini-3-flash').toString('utf8'));
+      assert.strictEqual(outD.project, 'proj-b');
+      assert.strictEqual(outD.model, 'gemini-3-flash');
+
+      // 20e: payload WITHOUT model -> rewrites project without injecting model
+      const bufE = Buffer.from(JSON.stringify({ project: 'proj-a' }), 'utf8');
+      const outE = JSON.parse(mitm.rewriteRequestForSelection(bufE, {}, 'proj-b', 'gemini-3-flash').toString('utf8'));
+      assert.strictEqual(outE.project, 'proj-b');
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(outE, 'model'), false);
+
+      // 20f: Real MITM request to /v1internal:loadCodeAssist with cloudaicompanionProject
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true });
+      currentIdeEmail = 'acc-a@example.com';
+      const futureResetIso = new Date(Date.now() + 40 * 3600 * 1000).toISOString();
+      seedAccounts(db, [
+        {
+          id: 'acc_a',
+          email: 'acc-a@example.com',
+          priority: 99,
+          quotas: [{ name: 'Gemini Models (Weekly)', window: 'Weekly', remainingPercentage: 0, resetTime: futureResetIso, disabled: false }],
+          creds: { accessToken: 'tok-a', refreshToken: 'rf-a', projectId: 'proj-a', expiresAt: futureExp }
+        },
+        {
+          id: 'acc_b',
+          email: 'acc-b@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-b', refreshToken: 'rf-b', projectId: 'proj-b', expiresAt: futureExp }
+        }
+      ]);
+
+      let upstreamLoadBody = null;
+      upstreamHandler = (req, res, rawBuf) => {
+        upstreamLoadBody = JSON.parse(rawBuf.toString('utf8'));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ paidTier: { id: 'g1-ultra-tier' }, cloudaicompanionProject: upstreamLoadBody.cloudaicompanionProject }));
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        path: '/v1internal:loadCodeAssist',
+        headers: { Authorization: 'Bearer tok-a' },
+        body: JSON.stringify({ cloudaicompanionProject: 'proj-a', metadata: { ideType: 'ANTIGRAVITY' } })
+      });
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(upstreamLoadBody.cloudaicompanionProject, 'proj-b');
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(upstreamLoadBody, 'project'), false);
+    });
+
+    console.log(`\n🎉 ALL ${passed}/20 ANTIGRAVITY SWITCH TESTS PASSED!`);
   } finally {
     mitm._setTestOverrides(null);
     mitm._resetExhaustedState();

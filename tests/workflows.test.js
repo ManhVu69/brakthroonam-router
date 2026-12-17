@@ -226,15 +226,25 @@ async function runTests() {
       const todoFile = previewRes.data.flowFiles.find((f) => f.slug === 'todo');
       assert(todoFile, 'todo flow markdown should exist in preview');
       assert(todoFile.content.includes('[FLOW:todo · Bước 1/4: plan]'), 'should contain progress marker instruction');
+      assert(todoFile.content.includes('[FLOW_STATE: todo | DONE: 1/4 (plan) | NEXT: 2/4 (code → test → review) | MODE: interactive]'), 'should contain concrete FLOW_STATE checkpoint for plan step');
+      assert(todoFile.content.includes('--auto'), 'todo markdown should document --auto mode');
+      assert(todoFile.content.includes('Nhận lệnh tiếp tục ở lượt sau (Resume)'), 'todo markdown should instruct resume without repeating DONE step');
+      assert(todoFile.content.includes('Chạy liền mạch sau khi duyệt'), 'todo markdown should instruct continuous execution after approval');
+      assert(todoFile.content.includes('Quy tắc kế thừa `Skill tham chiếu`'), 'todo markdown should state skillRef precedence');
       assert(todoFile.content.includes('Đầu ra bắt buộc (Output Contract)'), 'should contain Output Contract');
       assert(todoFile.content.includes('Thực thi Subagent độc lập'), 'default todo review step should include subagent instructions');
       assert(todoFile.content.includes('model gợi ý: `pro`'), 'default todo review subagent should specify pro model');
       assert(todoFile.content.includes('flow:todo'), 'should include Gateway model hint');
 
+      assert(previewRes.data.masterMarkdown.includes('[FLOW_STATE:'), 'master SKILL.md should document FLOW_STATE checkpoint');
+      assert(previewRes.data.masterMarkdown.includes('Quy tắc Resume ở lượt kế tiếp'), 'master SKILL.md should document resume rules');
+      assert(previewRes.data.masterMarkdown.includes('--auto'), 'master SKILL.md should document --auto flag');
+
       const codexRulesPath = path.join(tmpHome, '.codex', 'AGENTS_RULES.md');
       assert(fs.existsSync(codexRulesPath), 'Codex AGENTS_RULES.md should exist after codex /flow sync');
       const rulesText = fs.readFileSync(codexRulesPath, 'utf8');
       assert(rulesText.includes('## 5. /flow (Multi-Flow Orchestrator)'), 'AGENTS_RULES.md should embed /flow orchestrator section');
+      assert(rulesText.includes('Ưu tiên điều phối `/flow`'), 'AGENTS_RULES.md should include /flow precedence note');
 
       const codexUnsync = await requestJson(baseUrl, 'POST', '/api/workflows/unsync', { target: 'codex' });
       assert.strictEqual(codexUnsync.status, 200);
@@ -252,8 +262,52 @@ async function runTests() {
       assert.strictEqual(regSim.data.flowSlug, 'todo');
       assert.strictEqual(regSim.data.steps.length, 4);
       assert.strictEqual(regSim.data.promptRemainder, 'Thêm chức năng đăng nhập');
+      assert.strictEqual(regSim.data.autoApprove, false);
+      assert.strictEqual(regSim.data.steps[0].effectiveApprovalMode, 'always');
       assert.strictEqual(regSim.data.steps[3].runAsSubagent, true);
       assert.strictEqual(regSim.data.steps[3].subagentModel, 'pro');
+
+      // Simulate --auto variants (after slug, before slug, alias -y, ad-hoc)
+      const autoAfterRes = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', {
+        command: '/flow todo --auto Thêm chức năng đăng nhập'
+      });
+      assert.strictEqual(autoAfterRes.status, 200);
+      assert.strictEqual(autoAfterRes.data.matched, true);
+      assert.strictEqual(autoAfterRes.data.flowSlug, 'todo');
+      assert.strictEqual(autoAfterRes.data.autoApprove, true);
+      assert.strictEqual(autoAfterRes.data.promptRemainder, 'Thêm chức năng đăng nhập');
+      assert.strictEqual(autoAfterRes.data.steps[0].approvalMode, 'always');
+      assert.strictEqual(autoAfterRes.data.steps[0].effectiveApprovalMode, 'off');
+      assert.strictEqual(autoAfterRes.data.steps[0].effectiveRequireApproval, false);
+      assert.strictEqual(autoAfterRes.data.steps[0].approvalBypassed, true);
+
+      const autoBeforeRes = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', {
+        command: '/flow --auto todo Thêm chức năng đăng nhập'
+      });
+      assert.strictEqual(autoBeforeRes.status, 200);
+      assert.strictEqual(autoBeforeRes.data.matched, true);
+      assert.strictEqual(autoBeforeRes.data.flowSlug, 'todo');
+      assert.strictEqual(autoBeforeRes.data.autoApprove, true);
+      assert.strictEqual(autoBeforeRes.data.promptRemainder, 'Thêm chức năng đăng nhập');
+      assert.strictEqual(autoBeforeRes.data.steps[0].effectiveApprovalMode, 'off');
+
+      const autoShortFlagRes = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', {
+        command: '/flow todo -y Chạy nhanh'
+      });
+      assert.strictEqual(autoShortFlagRes.status, 200);
+      assert.strictEqual(autoShortFlagRes.data.matched, true);
+      assert.strictEqual(autoShortFlagRes.data.autoApprove, true);
+      assert.strictEqual(autoShortFlagRes.data.promptRemainder, 'Chạy nhanh');
+
+      const adhocAutoRes = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', {
+        command: '/flow plan code test --auto Tối ưu bảng Usage'
+      });
+      assert.strictEqual(adhocAutoRes.status, 200);
+      assert.strictEqual(adhocAutoRes.data.matched, true);
+      assert.strictEqual(adhocAutoRes.data.mode, 'adhoc');
+      assert.strictEqual(adhocAutoRes.data.autoApprove, true);
+      assert.strictEqual(adhocAutoRes.data.promptRemainder, 'Tối ưu bảng Usage');
+      assert.strictEqual(adhocAutoRes.data.steps[0].effectiveApprovalMode, 'off');
 
       // Simulate ad-hoc chaining
       const adhocSim = await requestJson(baseUrl, 'POST', '/api/workflows/simulate', {
