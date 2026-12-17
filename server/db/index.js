@@ -389,6 +389,7 @@ function initTables(db) {
         mitmFailoverPolicy: 'smart_downgrade',
         mitmRespectRouterPriority: true,
         mitmFallbackCombo: '',
+        mitmFollowWorkflowCombo: true,
         providerStrategies: {
           gemini: { fallbackStrategy: 'priority', stickyLimit: 3 },
           codex: { fallbackStrategy: 'priority', stickyLimit: 3 },
@@ -410,6 +411,10 @@ function initTables(db) {
       }
       if (cfg.mitmFallbackCombo === undefined) {
         cfg.mitmFallbackCombo = '';
+        changed = true;
+      }
+      if (cfg.mitmFollowWorkflowCombo === undefined) {
+        cfg.mitmFollowWorkflowCombo = true;
         changed = true;
       }
       if (!cfg.providerStrategies || typeof cfg.providerStrategies !== 'object') {

@@ -1105,6 +1105,14 @@ router.patch('/settings', (req, res) => {
   if (body.requireApiKey !== undefined) {
     body.requireApiKey = Boolean(body.requireApiKey);
   }
+  if (body.mitmFollowWorkflowCombo !== undefined) {
+    if (typeof body.mitmFollowWorkflowCombo === 'string') {
+      const normBool = body.mitmFollowWorkflowCombo.trim().toLowerCase();
+      body.mitmFollowWorkflowCombo = normBool !== 'false' && normBool !== '0' && normBool !== '';
+    } else {
+      body.mitmFollowWorkflowCombo = Boolean(body.mitmFollowWorkflowCombo);
+    }
+  }
 
   // Ignore obsolete theme field
   delete body.theme;

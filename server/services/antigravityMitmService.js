@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -269,6 +270,9 @@ const exhaustedAccounts = new Map();
 const DB_COOLDOWN_RECOVERY_MS = 15 * 60 * 1000;
 const runtimeUnsupportedModels = new Map();
 const RUNTIME_UNSUPPORTED_TTL_MS = 30 * 60 * 1000;
+const flow400SkipCache = new Map();
+const FLOW_400_SKIP_TTL_MS = 10 * 60 * 1000;
+const FLOW_400_SKIP_MAX_ENTRIES = 200;
 
 let testOverrides = null;
 function _setTestOverrides(overrides) {
@@ -278,6 +282,65 @@ function _setTestOverrides(overrides) {
 function _resetExhaustedState() {
   exhaustedAccounts.clear();
   runtimeUnsupportedModels.clear();
+  flow400SkipCache.clear();
+}
+
+function getAntigravityModelFamily(modelId = '') {
+  const m = String(modelId || '').toLowerCase().trim();
+  if (!m) return null;
+  if (m.startsWith('claude')) return 'claude';
+  if (m.startsWith('gemini')) return 'gemini';
+  return null;
+}
+
+function markConversationFlow400Skip(convKey, options = {}) {
+  if (!convKey) return;
+  const key = String(convKey).trim();
+  if (!key) return;
+  const opts = (typeof options === 'number')
+    ? { ttlMs: options, mode: 'full', allowedFamily: null }
+    : (options || {});
+  const ttlMs = typeof opts.ttlMs === 'number' && opts.ttlMs > 0 ? opts.ttlMs : FLOW_400_SKIP_TTL_MS;
+  const mode = opts.mode === 'same_family_only' && opts.allowedFamily ? 'same_family_only' : 'full';
+  const allowedFamily = mode === 'same_family_only' ? String(opts.allowedFamily).toLowerCase().trim() : null;
+
+  if (flow400SkipCache.has(key)) {
+    flow400SkipCache.delete(key);
+  } else if (flow400SkipCache.size >= FLOW_400_SKIP_MAX_ENTRIES) {
+    const oldestKey = flow400SkipCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      flow400SkipCache.delete(oldestKey);
+    }
+  }
+  flow400SkipCache.set(key, {
+    exp: Date.now() + ttlMs,
+    mode,
+    allowedFamily
+  });
+}
+
+function getConversationFlow400SkipState(convKey) {
+  if (!convKey) return null;
+  const key = String(convKey).trim();
+  if (!key) return null;
+  const entry = flow400SkipCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.exp) {
+    flow400SkipCache.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function isConversationFlow400Skipped(convKey) {
+  const state = getConversationFlow400SkipState(convKey);
+  return Boolean(state && state.mode === 'full');
+}
+
+function isUtilityModel(modelId = '') {
+  const m = String(modelId || '').toLowerCase().trim();
+  if (!m) return false;
+  return /^(tab_|chat_)/.test(m) || /(-lite|-sonar|-image|-tiered)$/.test(m);
 }
 
 function markModelUnsupported(email, modelId, ttlMs = RUNTIME_UNSUPPORTED_TTL_MS) {
@@ -548,10 +611,11 @@ function getMitmSettings() {
     return {
       failoverPolicy: cfg.mitmFailoverPolicy === 'strict' ? 'strict' : 'smart_downgrade',
       respectRouterPriority: cfg.mitmRespectRouterPriority !== false,
-      fallbackCombo: typeof cfg.mitmFallbackCombo === 'string' ? cfg.mitmFallbackCombo.trim() : ''
+      fallbackCombo: typeof cfg.mitmFallbackCombo === 'string' ? cfg.mitmFallbackCombo.trim() : '',
+      followWorkflowCombo: cfg.mitmFollowWorkflowCombo !== false
     };
   } catch (_) {
-    return { failoverPolicy: 'smart_downgrade', respectRouterPriority: true, fallbackCombo: '' };
+    return { failoverPolicy: 'smart_downgrade', respectRouterPriority: true, fallbackCombo: '', followWorkflowCombo: true };
   }
 }
 
@@ -630,6 +694,272 @@ function normalizeAntigravityComboModel(modelId) {
   if (m === 'gemini-3.8-flash') return 'gemini-3-flash';
   if (m === 'gpt-oss-120b') return 'gpt-oss-120b-medium';
   return m;
+}
+
+function extractPartsText(parts) {
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((p) => p && typeof p.text === 'string' && !p.thought && !p.functionResponse && !p.functionCall)
+    .map((p) => p.text)
+    .join('\n')
+    .trim();
+}
+
+function extractUserRequestText(rawText = '') {
+  const str = String(rawText || '');
+  const lower = str.toLowerCase();
+  const closeIdx = lower.lastIndexOf('</user_request>');
+  if (closeIdx !== -1) {
+    const openIdx = lower.lastIndexOf('<user_request>', closeIdx);
+    if (openIdx !== -1) {
+      return str.slice(openIdx + 14, closeIdx).trim();
+    }
+  }
+  return str.trim();
+}
+
+function extractConversationKeyFromPayload(parsedBody) {
+  if (!parsedBody || typeof parsedBody !== 'object') return null;
+  const directSession =
+    parsedBody.session_id ||
+    parsedBody.sessionId ||
+    parsedBody.request?.session_id ||
+    parsedBody.request?.sessionId;
+  if (typeof directSession === 'string' && directSession.trim()) {
+    return `sid:${directSession.trim()}`;
+  }
+  const contents = parsedBody.request?.contents || parsedBody.contents;
+  if (!Array.isArray(contents) || contents.length === 0) return null;
+  for (const entry of contents) {
+    if (!entry || entry.role !== 'user') continue;
+    const text = extractUserRequestText(extractPartsText(entry.parts));
+    if (text) {
+      const hash = crypto.createHash('sha1').update(text.slice(0, 256)).digest('hex').slice(0, 16);
+      return `usr:${hash}`;
+    }
+  }
+  return null;
+}
+
+function matchFlowCommandFromUserText(text, resolveFlowCommand) {
+  if (!text) return null;
+  const flowMatch = text.match(/(?:^|\s)([/#]flow(?=$|[\s:])[^\r\n]*)/i);
+  if (flowMatch) {
+    const normalized = flowMatch[1].replace(/^#flow\b/i, '/flow').trim();
+    const cmdRes = resolveFlowCommand(normalized, { allowLegacy: false });
+    if (cmdRes && cmdRes.matched && cmdRes.mode !== 'list') {
+      return cmdRes;
+    }
+    return null;
+  }
+  const legacyMatch = text.match(/(?:^|\s)[/#](todo|fix|planning|ask)(?=$|[\s:])([^\r\n]*)/i);
+  if (legacyMatch) {
+    const legacyCmd = `/${legacyMatch[1].toLowerCase()}${legacyMatch[2] || ''}`.trim();
+    const cmdRes = resolveFlowCommand(legacyCmd, { allowLegacy: true });
+    if (cmdRes && cmdRes.matched) {
+      return cmdRes;
+    }
+  }
+  return null;
+}
+
+function detectFlowFromMitmPayload(parsedBody) {
+  if (!parsedBody || typeof parsedBody !== 'object') return null;
+  const contents = parsedBody.request?.contents || parsedBody.contents;
+  if (!Array.isArray(contents) || contents.length === 0) return null;
+
+  const scanFloor = Math.max(0, contents.length - 200);
+  let lastUserIdx = -1;
+  let lastUserText = '';
+  for (let i = contents.length - 1; i >= scanFloor; i--) {
+    const entry = contents[i];
+    if (!entry || entry.role !== 'user') continue;
+    const rawText = extractPartsText(entry.parts);
+    if (!rawText) continue;
+    lastUserIdx = i;
+    lastUserText = extractUserRequestText(rawText);
+    break;
+  }
+  if (lastUserIdx < 0 || !lastUserText) return null;
+
+  let resolved = null;
+  let resumeNextStep = null;
+
+  try {
+    const { resolveFlowCommand, getWorkflowBySlug, listWorkflows, collectStepBlocks } = require('./workflowService');
+    resolved = matchFlowCommandFromUserText(lastUserText, resolveFlowCommand);
+
+    if (!resolved) {
+      const isShortResume =
+        lastUserText.length <= 80 &&
+        /^(ok|oke|okay|tiếp|tiếp tục|tiep|tiep tuc|duyệt|duyet|làm đi|lam di|triển khai|trien khai|yes|go|proceed|continue|run|start)\b/i.test(lastUserText);
+      if (isShortResume) {
+        const prevFloor = Math.max(0, lastUserIdx - 2);
+        for (let i = lastUserIdx - 1; i >= prevFloor; i--) {
+          const prevEntry = contents[i];
+          if (!prevEntry || prevEntry.role !== 'model') continue;
+          const prevText = extractPartsText(prevEntry.parts);
+          const stateMatch = prevText.match(/\[FLOW_STATE:\s*([a-z0-9_-]+)\s*\|\s*DONE:[^|]*\|\s*NEXT:\s*\d+\/\d+\s*\(([^)]+)\)/i);
+          if (stateMatch) {
+            const resumeSlug = String(stateMatch[1] || '').toLowerCase().trim();
+            const nextList = String(stateMatch[2] || '').split(/[→\->,\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+            resumeNextStep = nextList[0] || null;
+            if (resumeSlug === 'custom') {
+              const histFloor = Math.max(0, lastUserIdx - 30);
+              for (let j = lastUserIdx - 1; j >= histFloor; j--) {
+                const histEntry = contents[j];
+                if (!histEntry || histEntry.role !== 'user') continue;
+                const histText = extractUserRequestText(extractPartsText(histEntry.parts));
+                const histCmd = matchFlowCommandFromUserText(histText, resolveFlowCommand);
+                if (histCmd) {
+                  resolved = histCmd;
+                  break;
+                }
+              }
+              if (!resolved && nextList.length > 0) {
+                const blocks = collectStepBlocks(listWorkflows().filter((w) => w.isActive));
+                const blockMap = new Map(blocks.map((b) => [b.key, b]));
+                const steps = nextList.map((k) => blockMap.get(k)).filter(Boolean);
+                if (steps.length > 0) {
+                  resolved = { matched: true, flowSlug: 'custom', steps };
+                }
+              }
+            } else if (resumeSlug) {
+              const wf = getWorkflowBySlug(resumeSlug);
+              if (wf && wf.isActive) {
+                resolved = {
+                  matched: true,
+                  flowSlug: wf.slug,
+                  steps: wf.steps || []
+                };
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  let markerSlug = null;
+  let markerStep = null;
+  const markerRe = /\[FLOW:([a-z0-9_-]+)\s*[·\-|]\s*B(?:ước|uoc)\s*\d+\s*\/\s*\d+\s*:\s*([a-z0-9_-]+)\]/gi;
+  for (let i = contents.length - 1; i > lastUserIdx; i--) {
+    const entry = contents[i];
+    if (!entry || entry.role !== 'model') continue;
+    const text = extractPartsText(entry.parts);
+    const allMatches = [...text.matchAll(markerRe)];
+    if (allMatches.length > 0) {
+      const lastMatch = allMatches[allMatches.length - 1];
+      markerSlug = String(lastMatch[1] || '').toLowerCase().trim() || null;
+      markerStep = String(lastMatch[2] || '').toLowerCase().trim() || null;
+      break;
+    }
+  }
+
+  if (!resolved && !markerSlug) return null;
+
+  const flowSlug = markerSlug || resolved?.flowSlug || null;
+  const flowStep = markerStep || resumeNextStep || resolved?.steps?.[0]?.key || null;
+  return {
+    flowSlug,
+    flowStep,
+    resolvedSteps: Array.isArray(resolved?.steps) ? resolved.steps : null
+  };
+}
+
+function resolveWorkflowComboPlan(flowCtx) {
+  if (!flowCtx || !flowCtx.flowSlug) return null;
+  try {
+    const { getWorkflowBySlug } = require('./workflowService');
+    const { getComboByName, orderComboModels } = require('./comboService');
+    const { detectProviderForModel } = require('./providerService');
+
+    let steps = Array.isArray(flowCtx.resolvedSteps) ? flowCtx.resolvedSteps : null;
+    if (flowCtx.flowSlug !== 'custom') {
+      const wf = getWorkflowBySlug(flowCtx.flowSlug);
+      if (!wf || !wf.isActive) return null;
+      steps = Array.isArray(wf.steps) ? wf.steps : [];
+    }
+    if (!steps || steps.length === 0) return null;
+
+    const targetStepKey = flowCtx.flowStep ? String(flowCtx.flowStep).toLowerCase().trim() : '';
+    const matchedStep = (targetStepKey
+      ? steps.find((s) => String(s?.key || '').toLowerCase().trim() === targetStepKey)
+      : null) || steps[0];
+
+    const comboName = String(
+      matchedStep?.comboRef ||
+      steps.find((s) => s?.comboRef)?.comboRef ||
+      ''
+    ).trim();
+    if (!comboName) return null;
+
+    const combo = getComboByName(comboName, { activeOnly: true });
+    if (!combo || !Array.isArray(combo.models) || combo.models.length === 0) return null;
+
+    const ordered = orderComboModels(combo);
+    const seen = new Set();
+    const models = [];
+    for (const rawModel of ordered) {
+      const norm = normalizeAntigravityComboModel(rawModel);
+      if (!norm || detectProviderForModel(norm) !== 'gemini') continue;
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        models.push(norm);
+      }
+    }
+    if (models.length === 0) return null;
+
+    return {
+      flowSlug: flowCtx.flowSlug,
+      flowStep: matchedStep?.key || flowCtx.flowStep || null,
+      comboName,
+      models
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+async function findNextComboSlideCandidate(traceCtx, excludeEmails = [], options = {}) {
+  if (!traceCtx || traceCtx.flowRollbackAttempted || isConversationFlow400Skipped(traceCtx.flowConvKey)) {
+    return null;
+  }
+  const models = Array.isArray(traceCtx.flowComboModels) ? traceCtx.flowComboModels : [];
+  if (models.length === 0) return null;
+
+  const skipState = getConversationFlow400SkipState(traceCtx.flowConvKey);
+  const requiredFamily = options.requiredFamily || (skipState?.mode === 'same_family_only' ? skipState.allowedFamily : null);
+
+  for (let nextIdx = (traceCtx.flowModelIdx || 0) + 1; nextIdx < models.length; nextIdx++) {
+    const candModel = models[nextIdx];
+    if (!candModel || candModel === traceCtx.actualModel) continue;
+    if (requiredFamily && getAntigravityModelFamily(candModel) !== requiredFamily) continue;
+    const comboAcc = await getActiveStandbyAccount(excludeEmails, candModel, 'strict');
+    if (comboAcc && comboAcc.accessToken) {
+      return { candidate: comboAcc, idx: nextIdx, model: candModel };
+    }
+  }
+  return null;
+}
+
+function prepareBodyForModelAndAccount(traceCtx, baseHeaders, fallbackBodyBuffer, targetProjectId, targetModel, accessToken) {
+  const nextHeaders = { ...baseHeaders, authorization: `Bearer ${accessToken}` };
+  const useOriginal = Boolean(traceCtx?.originalBodyBuffer);
+  if (useOriginal && traceCtx.originalContentEncoding) {
+    nextHeaders['content-encoding'] = traceCtx.originalContentEncoding;
+  } else if (useOriginal) {
+    delete nextHeaders['content-encoding'];
+  }
+  delete nextHeaders['content-length'];
+  delete nextHeaders['transfer-encoding'];
+  const sourceBuf = useOriginal ? traceCtx.originalBodyBuffer : fallbackBodyBuffer;
+  const bodyBuffer = rewriteRequestForSelection(sourceBuf, nextHeaders, targetProjectId, targetModel);
+  if (bodyBuffer && nextHeaders['content-length'] === undefined) {
+    nextHeaders['content-length'] = Buffer.byteLength(bodyBuffer);
+  }
+  return { headers: nextHeaders, bodyBuffer };
 }
 
 function resolveSmartDowngradeModel(requestedModel, accRow) {
@@ -757,6 +1087,7 @@ function getRecentMitmLogs(limit = 50) {
       SELECT id, timestamp, account_id as actualAccountId, account_name as actualEmail,
              original_account as ideEmail, account_tier as actualTier,
              model as actualModel, requested_model as requestedModel,
+             flow_slug as flowSlug, flow_step as flowStep,
              swap_reason as swapReason, http_status as httpStatus,
              attempts_json as attemptsJson, is_downgraded as isDowngraded,
              prompt_tokens as promptTokens, completion_tokens as completionTokens,
@@ -1275,9 +1606,10 @@ function finalizeMitmTrace(traceCtx, statusCode, usageStats = {}, isError = fals
     const totalTokens = promptTokens + completionTokens;
     const status = (!isError && statusCode >= 200 && statusCode < 400) ? 'ok' : 'error';
 
-    const activeFlow = usageService.detectActiveFlowContext?.() || null;
+    const shouldCheckDiskFlow = !traceCtx.isUtilityRequest && !traceCtx.flowCheckedFromPayload && !traceCtx.flowSlug;
+    const activeFlow = shouldCheckDiskFlow ? (usageService.detectActiveFlowContext?.() || null) : null;
     const flowSlug = traceCtx.flowSlug || activeFlow?.flowSlug || null;
-    const flowStep = traceCtx.flowStep || activeFlow?.flowStep || null;
+    const flowStep = traceCtx.flowStep || (activeFlow && activeFlow.flowSlug === flowSlug ? activeFlow.flowStep : null) || null;
 
     usageService.logUsage({
       provider: 'gemini',
@@ -1588,6 +1920,8 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
   let effectiveBodyBuffer = bodyBuffer;
 
   if (isAntigravityStream && retryCount === 0 && !overrideState) {
+    const rawBodyBuffer = bodyBuffer;
+    const rawContentEncoding = upstreamHeaders['content-encoding'] || null;
     const parsedBody = parseBodyJson(effectiveBodyBuffer, upstreamHeaders['content-encoding']);
     const requestedModel = (parsedBody?.model && typeof parsedBody.model === 'string') ? parsedBody.model : 'unknown';
 
@@ -1603,7 +1937,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
 
     recoverStaleDemotedAccountsInDb(db);
 
-    const { failoverPolicy, respectRouterPriority } = getMitmSettings();
+    const { failoverPolicy, respectRouterPriority, followWorkflowCombo } = getMitmSettings();
     const { fallbackStrategy, stickyLimit } = getGeminiRoutingStrategy(db);
     const ideAccRow = accFromToken || (currentReqEmail
       ? db.prepare("SELECT * FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(currentReqEmail)
@@ -1641,6 +1975,32 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
       !ideAccRow
     );
 
+    const hasPayloadContents = Boolean(parsedBody && (Array.isArray(parsedBody.request?.contents) || Array.isArray(parsedBody.contents)));
+    const isUtil = isUtilityModel(requestedModel);
+    const flowCtx = (requestedModel !== 'unknown' && !isUtil)
+      ? detectFlowFromMitmPayload(parsedBody)
+      : null;
+    const convKey = flowCtx ? extractConversationKeyFromPayload(parsedBody) : null;
+    const flow400SkipState = getConversationFlow400SkipState(convKey);
+    const isConvFlow400Skipped = Boolean(flow400SkipState && flow400SkipState.mode === 'full');
+    const rawFlowPlan = (followWorkflowCombo && flowCtx && !isConvFlow400Skipped)
+      ? resolveWorkflowComboPlan(flowCtx)
+      : null;
+    const flowPlan = (() => {
+      if (!rawFlowPlan) return null;
+      if (flow400SkipState?.mode === 'same_family_only' && flow400SkipState.allowedFamily) {
+        const reqFamily = getAntigravityModelFamily(requestedModel);
+        if (reqFamily && reqFamily !== flow400SkipState.allowedFamily) {
+          return null;
+        }
+        const filteredModels = rawFlowPlan.models.filter(
+          (m) => getAntigravityModelFamily(m) === flow400SkipState.allowedFamily
+        );
+        return filteredModels.length > 0 ? { ...rawFlowPlan, models: filteredModels } : null;
+      }
+      return rawFlowPlan;
+    })();
+
     const initialTierInfo = getAccountTierInfo(ideAccRow);
     traceCtx = {
       id: 'mitm_' + Math.random().toString(36).substring(2, 10),
@@ -1658,11 +2018,77 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
       failoverPolicy,
       respectRouterPriority,
       routingStrategy: fallbackStrategy,
+      flowSlug: flowCtx?.flowSlug || null,
+      flowStep: flowPlan?.flowStep || flowCtx?.flowStep || null,
+      flowComboName: flowPlan?.comboName || null,
+      flowComboModels: (flowPlan?.models && !isConvFlow400Skipped) ? flowPlan.models : [],
+      flowModelIdx: 0,
+      flowConvKey: convKey || null,
+      isFlowOverride: false,
+      flowSameFamilySlideAttempted: Boolean(flow400SkipState?.mode === 'same_family_only'),
+      flowRollbackAttempted: false,
+      isUtilityRequest: isUtil,
+      flowCheckedFromPayload: hasPayloadContents,
+      originalBodyBuffer: rawBodyBuffer,
+      originalContentEncoding: rawContentEncoding,
       attempts: [],
       finalized: false
     };
 
-    if (shouldOverride) {
+    let flowHandled = false;
+    if (flowPlan && flowPlan.models.length > 0 && !isConvFlow400Skipped) {
+      for (let idx = 0; idx < flowPlan.models.length; idx++) {
+        const candModel = flowPlan.models[idx];
+        let chosen = null;
+        if (!respectRouterPriority && ideAccRow && !isCurrentExhausted && accountSupportsModel(ideAccRow, candModel)) {
+          const ideToken = await ensureValidAccessToken(ideAccRow);
+          if (ideToken && ideToken.accessToken) {
+            const { tier, tierLabel } = getAccountTierInfo(ideAccRow);
+            chosen = {
+              account: ideAccRow,
+              accessToken: ideToken.accessToken,
+              projectId: ideToken.projectId,
+              tier,
+              tierLabel,
+              effectiveModel: candModel,
+              isDowngraded: false
+            };
+          }
+        }
+        if (!chosen) {
+          chosen = await getActiveStandbyAccount([], candModel, 'strict');
+        }
+        if (chosen && chosen.accessToken) {
+          const chosenEmail = (chosen.account.email || '').toLowerCase().trim();
+          const isFlowModelChanged = candModel !== requestedModel;
+          console.log(`[Brakthroonam MITM] 🔀 Flow Combo Route (/flow ${flowPlan.flowSlug}:${flowPlan.flowStep || 'step'} -> ${flowPlan.comboName}): ${requestedModel} -> ${candModel} (${chosen.account.email} [${chosen.tier}])`);
+          upstreamHeaders['authorization'] = `Bearer ${chosen.accessToken}`;
+          effectiveBodyBuffer = rewriteRequestForSelection(effectiveBodyBuffer, upstreamHeaders, chosen.projectId, candModel);
+
+          if (chosenEmail) currentReqEmail = chosenEmail;
+          isTokenVerifiedForAccount = true;
+          traceCtx.actualAccountId = chosen.account.id;
+          traceCtx.actualEmail = chosen.account.email || chosenEmail;
+          traceCtx.actualTier = chosen.tier;
+          traceCtx.actualTierLabel = chosen.tierLabel;
+          traceCtx.actualModel = candModel;
+          traceCtx.isDowngraded = false;
+          traceCtx.flowModelIdx = idx;
+          traceCtx.isFlowOverride = isFlowModelChanged;
+          traceCtx.swapReason = isFlowModelChanged
+            ? 'flow_combo_override'
+            : (isCurrentExhausted
+              ? 'proactive_cooldown'
+              : (chosenEmail !== ideEmail
+                ? (fallbackStrategy === 'priority' ? 'priority_override' : `strategy_${fallbackStrategy}`)
+                : 'direct'));
+          flowHandled = true;
+          break;
+        }
+      }
+    }
+
+    if (!flowHandled && shouldOverride) {
       const chosen = await getActiveStandbyAccount([], requestedModel, failoverPolicy);
       if (chosen && chosen.accessToken) {
         const chosenEmail = (chosen.account.email || '').toLowerCase().trim();
@@ -1761,9 +2187,10 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
     const statusCode = upstreamRes.statusCode;
     const isServerError = statusCode === 503 || statusCode === 500 || statusCode === 502 || statusCode === 504;
     const isRateOrAuthOrMissing = statusCode === 429 || statusCode === 403 || statusCode === 401 || statusCode === 404;
+    const isFlow400RollbackCandidate = statusCode === 400 && Boolean(traceCtx?.isFlowOverride && !traceCtx?.flowRollbackAttempted);
 
     // Check upstream errors ONLY for INFERENCE streams
-    if (isAntigravityStream && (isRateOrAuthOrMissing || isServerError)) {
+    if (isAntigravityStream && (isRateOrAuthOrMissing || isServerError || isFlow400RollbackCandidate)) {
       const errChunks = [];
       upstreamRes.on('data', c => errChunks.push(c));
       upstreamRes.on('end', async () => {
@@ -1788,37 +2215,175 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
         const activeCountRow = db.prepare("SELECT COUNT(*) as c FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1").get();
         const maxRetries = Math.min(6, Math.max(3, (activeCountRow ? activeCountRow.c : 3) + 1));
 
-        if (retryCount < maxRetries) {
+        if (retryCount < maxRetries || isFlow400RollbackCandidate) {
+          // Case 0: Flow Cross-Family 400 Safe Rollback -> first slide to same-family combo model before restoring requestedModel
+          if (isFlow400RollbackCandidate && traceCtx) {
+            const reqFamily = getAntigravityModelFamily(traceCtx.requestedModel);
+            const actualFamily = getAntigravityModelFamily(traceCtx.actualModel);
+            const canTrySameFamilySlide = Boolean(
+              !traceCtx.flowSameFamilySlideAttempted &&
+              reqFamily &&
+              actualFamily &&
+              reqFamily !== actualFamily
+            );
+
+            let sameFamilySlide = null;
+            if (canTrySameFamilySlide) {
+              sameFamilySlide = await findNextComboSlideCandidate(traceCtx, [], { requiredFamily: reqFamily });
+              if (sameFamilySlide && sameFamilySlide.candidate?.accessToken && sameFamilySlide.model !== traceCtx.requestedModel) {
+                traceCtx.flowSameFamilySlideAttempted = true;
+                if (traceCtx.flowConvKey) {
+                  markConversationFlow400Skip(traceCtx.flowConvKey, { mode: 'same_family_only', allowedFamily: reqFamily });
+                }
+                const prep = prepareBodyForModelAndAccount(
+                  traceCtx,
+                  upstreamHeaders,
+                  effectiveBodyBuffer,
+                  sameFamilySlide.candidate.projectId || null,
+                  sameFamilySlide.model,
+                  sameFamilySlide.candidate.accessToken
+                );
+                const prevModel = traceCtx.actualModel;
+                const slideEmail = (sameFamilySlide.candidate.account.email || '').toLowerCase().trim();
+                traceCtx.actualAccountId = sameFamilySlide.candidate.account.id;
+                traceCtx.actualEmail = sameFamilySlide.candidate.account.email || slideEmail;
+                traceCtx.actualTier = sameFamilySlide.candidate.tier;
+                traceCtx.actualTierLabel = sameFamilySlide.candidate.tierLabel;
+                traceCtx.actualModel = sameFamilySlide.model;
+                traceCtx.flowModelIdx = sameFamilySlide.idx;
+                traceCtx.isDowngraded = false;
+                traceCtx.isFlowOverride = true;
+                traceCtx.swapReason = 'flow_400_fallback';
+                console.warn(`[Brakthroonam MITM] 🛡️ Flow 400 Cross-Family Slide (${traceCtx.flowSlug}:${traceCtx.flowStep || 'step'}): ${prevModel} -> ${traceCtx.actualModel} (same-family ${reqFamily})`);
+
+                return handleUpstreamProxy(clientReq, clientRes, hostHeader, prep.bodyBuffer, isAntigravityStream, retryCount + 1, new Set(), traceCtx, {
+                  headers: prep.headers,
+                  currentReqEmail: slideEmail,
+                  isTokenVerified: true
+                });
+              }
+            }
+
+            traceCtx.flowRollbackAttempted = true;
+            traceCtx.isFlowOverride = false;
+            if (traceCtx.flowConvKey) {
+              if (canTrySameFamilySlide && sameFamilySlide && sameFamilySlide.model === traceCtx.requestedModel) {
+                markConversationFlow400Skip(traceCtx.flowConvKey, { mode: 'same_family_only', allowedFamily: reqFamily });
+              } else {
+                markConversationFlow400Skip(traceCtx.flowConvKey, { mode: 'full' });
+              }
+            }
+
+            const rollbackChosen = await getActiveStandbyAccount([], traceCtx.requestedModel, traceCtx.failoverPolicy);
+            const targetRollbackModel = rollbackChosen
+              ? (rollbackChosen.isDowngraded ? rollbackChosen.effectiveModel : traceCtx.requestedModel)
+              : traceCtx.requestedModel;
+            const rollbackToken = rollbackChosen?.accessToken || String(upstreamHeaders['authorization'] || '').replace(/^Bearer\s+/i, '').trim();
+            const rollbackProjectId = rollbackChosen
+              ? (rollbackChosen.projectId || null)
+              : (parseBodyJson(traceCtx.originalBodyBuffer, traceCtx.originalContentEncoding)?.project || null);
+
+            if (rollbackToken) {
+              const prep = prepareBodyForModelAndAccount(
+                traceCtx,
+                upstreamHeaders,
+                effectiveBodyBuffer,
+                rollbackProjectId,
+                targetRollbackModel !== 'unknown' ? targetRollbackModel : null,
+                rollbackToken
+              );
+              const rollbackEmail = (rollbackChosen?.account?.email || currentReqEmail || '').toLowerCase().trim();
+              if (rollbackChosen) {
+                traceCtx.actualAccountId = rollbackChosen.account.id;
+                traceCtx.actualEmail = rollbackChosen.account.email || rollbackEmail;
+                traceCtx.actualTier = rollbackChosen.tier;
+                traceCtx.actualTierLabel = rollbackChosen.tierLabel;
+                traceCtx.isDowngraded = Boolean(rollbackChosen.isDowngraded);
+              }
+              traceCtx.actualModel = targetRollbackModel;
+              traceCtx.swapReason = 'flow_400_fallback';
+              console.warn(`[Brakthroonam MITM] 🛡️ Flow 400 Safe Rollback (${traceCtx.flowSlug}:${traceCtx.flowStep || 'step'}): rolling back to original model ${traceCtx.actualModel}`);
+
+              return handleUpstreamProxy(clientReq, clientRes, hostHeader, prep.bodyBuffer, isAntigravityStream, retryCount + 1, new Set(), traceCtx, {
+                headers: prep.headers,
+                currentReqEmail: rollbackEmail,
+                isTokenVerified: Boolean(rollbackChosen || isTokenVerifiedForAccount)
+              });
+            }
+          }
+
           // Case A: Entitlement error (404 / non-quota 403) -> DO NOT cooldown healthy Pro/Free account!
           if (isEntitlementError && traceCtx) {
             if (isTokenVerifiedForAccount && traceCtx.actualEmail && traceCtx.actualModel) {
               markModelUnsupported(traceCtx.actualEmail, traceCtx.actualModel);
             }
-            // Try another capable account first (strict capability)
-            let nextCandidate = await getActiveStandbyAccount(Array.from(triedEmails), traceCtx.requestedModel, 'strict');
+            // Try another capable account for the active model first (strict capability)
+            const activeTargetModel = traceCtx.actualModel || traceCtx.requestedModel;
+            let nextCandidate = await getActiveStandbyAccount(Array.from(triedEmails), activeTargetModel, 'strict');
+            let comboSlideIdx = null;
+            let comboSlideModel = null;
+            let isForceDowngradedFallback = false;
+
+            if (!nextCandidate) {
+              const slid = await findNextComboSlideCandidate(traceCtx, []);
+              if (slid) {
+                nextCandidate = slid.candidate;
+                comboSlideIdx = slid.idx;
+                comboSlideModel = slid.model;
+              }
+            }
+
             if (!nextCandidate && traceCtx.failoverPolicy === 'smart_downgrade' && !traceCtx.isDowngraded) {
               // Fall back cleanly via Smart Downgrade on any non-exhausted active account (forceDowngrade = true)
               nextCandidate = await getActiveStandbyAccount([], traceCtx.requestedModel, 'smart_downgrade', true);
+              isForceDowngradedFallback = Boolean(nextCandidate);
             }
 
             if (nextCandidate && nextCandidate.accessToken) {
               const nextEmail = (nextCandidate.account.email || '').toLowerCase().trim();
-              if (nextEmail) triedEmails.add(nextEmail);
-              const swapModel = nextCandidate.isDowngraded ? nextCandidate.effectiveModel : null;
-              console.warn(`[Brakthroonam MITM] ⚠️ Model Entitlement (${statusCode}) on ${traceCtx.actualEmail} -> ${nextCandidate.account.email}${swapModel ? ` + Smart Downgrade ${traceCtx.requestedModel} -> ${swapModel}` : ''}`);
-              const nextHeaders = { ...upstreamHeaders, authorization: `Bearer ${nextCandidate.accessToken}` };
-              const swappedBody = rewriteRequestForSelection(effectiveBodyBuffer, nextHeaders, nextCandidate.projectId, swapModel);
+              const nextTried = comboSlideModel ? (nextEmail ? new Set([nextEmail]) : new Set()) : triedEmails;
+              if (nextEmail && !comboSlideModel) nextTried.add(nextEmail);
+
+              let swapModel = null;
+              let nextActualModel = activeTargetModel;
+              if (comboSlideModel) {
+                swapModel = comboSlideModel;
+                nextActualModel = comboSlideModel;
+              } else if (nextCandidate.isDowngraded) {
+                swapModel = nextCandidate.effectiveModel;
+                nextActualModel = nextCandidate.effectiveModel;
+              } else if (isForceDowngradedFallback) {
+                swapModel = traceCtx.requestedModel !== 'unknown' ? traceCtx.requestedModel : null;
+                nextActualModel = traceCtx.requestedModel;
+              } else if (traceCtx.isFlowOverride && activeTargetModel !== 'unknown') {
+                swapModel = activeTargetModel;
+                nextActualModel = activeTargetModel;
+              } else {
+                nextActualModel = traceCtx.requestedModel;
+              }
+
+              console.warn(`[Brakthroonam MITM] ⚠️ Model Entitlement (${statusCode}) on ${traceCtx.actualEmail} -> ${nextCandidate.account.email}${swapModel ? ` (${comboSlideModel ? 'Flow Combo Fallback' : (nextCandidate.isDowngraded ? 'Smart Downgrade' : 'Flow Model Kept')} -> ${swapModel})` : ''}`);
+              const prep = prepareBodyForModelAndAccount(traceCtx, upstreamHeaders, effectiveBodyBuffer, nextCandidate.projectId, swapModel, nextCandidate.accessToken);
 
               traceCtx.actualAccountId = nextCandidate.account.id;
               traceCtx.actualEmail = nextCandidate.account.email || nextCandidate.account.name;
               traceCtx.actualTier = nextCandidate.tier;
               traceCtx.actualTierLabel = nextCandidate.tierLabel;
-              traceCtx.actualModel = swapModel || traceCtx.requestedModel;
-              traceCtx.isDowngraded = nextCandidate.isDowngraded;
-              traceCtx.swapReason = nextCandidate.isDowngraded ? 'smart_downgrade' : 'capability_swap';
+              traceCtx.actualModel = nextActualModel;
+              traceCtx.isDowngraded = comboSlideModel ? false : nextCandidate.isDowngraded;
+              if (comboSlideIdx !== null) {
+                traceCtx.flowModelIdx = comboSlideIdx;
+                traceCtx.isFlowOverride = comboSlideModel !== traceCtx.requestedModel;
+                traceCtx.swapReason = traceCtx.isFlowOverride ? 'flow_combo_override' : 'capability_swap';
+              } else if (nextCandidate.isDowngraded || isForceDowngradedFallback) {
+                traceCtx.isFlowOverride = false;
+                traceCtx.swapReason = nextCandidate.isDowngraded ? 'smart_downgrade' : 'capability_swap';
+              } else {
+                traceCtx.swapReason = traceCtx.isFlowOverride ? 'flow_combo_override' : 'capability_swap';
+              }
 
-              return handleUpstreamProxy(clientReq, clientRes, hostHeader, swappedBody, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
-                headers: nextHeaders,
+              return handleUpstreamProxy(clientReq, clientRes, hostHeader, prep.bodyBuffer, isAntigravityStream, retryCount + 1, nextTried, traceCtx, {
+                headers: prep.headers,
                 currentReqEmail: nextEmail,
                 isTokenVerified: true
               });
@@ -1833,10 +2398,10 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
                 const refreshed = await ensureValidAccessToken(curAccRow, true);
                 if (refreshed && refreshed.accessToken) {
                   console.log(`[Brakthroonam MITM] 🔑 Force-refreshed OAuth token on 401 for ${traceCtx.actualEmail}`);
-                  const nextHeaders = { ...upstreamHeaders, authorization: `Bearer ${refreshed.accessToken}` };
-                  const refreshedBody = rewriteRequestForSelection(effectiveBodyBuffer, nextHeaders, refreshed.projectId, null);
-                  return handleUpstreamProxy(clientReq, clientRes, hostHeader, refreshedBody, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
-                    headers: nextHeaders,
+                  const target401Model = traceCtx.actualModel && traceCtx.actualModel !== 'unknown' ? traceCtx.actualModel : null;
+                  const prep = prepareBodyForModelAndAccount(traceCtx, upstreamHeaders, effectiveBodyBuffer, refreshed.projectId, target401Model, refreshed.accessToken);
+                  return handleUpstreamProxy(clientReq, clientRes, hostHeader, prep.bodyBuffer, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
+                    headers: prep.headers,
                     currentReqEmail: (curAccRow.email || currentReqEmail || '').toLowerCase().trim(),
                     isTokenVerified: true
                   });
@@ -1844,13 +2409,12 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
               }
             }
 
-            const standby = await getActiveStandbyAccount(Array.from(triedEmails), traceCtx.requestedModel, traceCtx.failoverPolicy, false, { forceRefresh: true });
+            const standby = await getActiveStandbyAccount(Array.from(triedEmails), traceCtx.actualModel || traceCtx.requestedModel, traceCtx.failoverPolicy, false, { forceRefresh: true });
             if (standby && standby.accessToken) {
               const standbyEmail = (standby.account.email || '').toLowerCase().trim();
               if (standbyEmail) triedEmails.add(standbyEmail);
-              const swapModel = standby.isDowngraded ? standby.effectiveModel : null;
-              const nextHeaders = { ...upstreamHeaders, authorization: `Bearer ${standby.accessToken}` };
-              const swappedBody = rewriteRequestForSelection(effectiveBodyBuffer, nextHeaders, standby.projectId, swapModel);
+              const swapModel = standby.isDowngraded ? standby.effectiveModel : (traceCtx.isFlowOverride ? traceCtx.actualModel : null);
+              const prep = prepareBodyForModelAndAccount(traceCtx, upstreamHeaders, effectiveBodyBuffer, standby.projectId, swapModel, standby.accessToken);
 
               traceCtx.actualAccountId = standby.account.id;
               traceCtx.actualEmail = standby.account.email || standby.account.name;
@@ -1858,17 +2422,18 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
               traceCtx.actualTierLabel = standby.tierLabel;
               traceCtx.actualModel = swapModel || traceCtx.requestedModel;
               traceCtx.isDowngraded = standby.isDowngraded;
+              if (standby.isDowngraded) traceCtx.isFlowOverride = false;
               traceCtx.swapReason = standby.isDowngraded ? 'smart_downgrade' : 'reactive_401';
 
-              return handleUpstreamProxy(clientReq, clientRes, hostHeader, swappedBody, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
-                headers: nextHeaders,
+              return handleUpstreamProxy(clientReq, clientRes, hostHeader, prep.bodyBuffer, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
+                headers: prep.headers,
                 currentReqEmail: standbyEmail,
                 isTokenVerified: true
               });
             }
           }
 
-          // Case C: Real 429 Quota / 5xx Overload -> mark cooldown & swap standby (with Smart Downgrade if enabled)
+          // Case C: Real 429 Quota / 5xx Overload -> mark cooldown & swap standby (with Flow Combo slide & Smart Downgrade if enabled)
           if (isQuotaOrServer) {
             const failedEmail = (traceCtx?.actualEmail && traceCtx.actualEmail !== 'google-antigravity' ? traceCtx.actualEmail : currentReqEmail || '').toLowerCase().trim();
             console.warn(`[Brakthroonam MITM] ⚠️ Upstream hit Quota/Capacity (${statusCode}) on ${isTokenVerifiedForAccount ? failedEmail : 'unverified-ide-token'}. Initiating Auto-Swap...`);
@@ -1908,13 +2473,33 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
 
             const policy = traceCtx?.failoverPolicy || 'smart_downgrade';
             const reqModel = traceCtx?.requestedModel || null;
-            const standby = await getActiveStandbyAccount(Array.from(triedEmails), reqModel, policy);
+            let standby = null;
+            let comboSlideIdx = null;
+            let comboSlideModel = null;
+
+            if (!traceCtx?.flowRollbackAttempted && !isConversationFlow400Skipped(traceCtx?.flowConvKey) && Array.isArray(traceCtx?.flowComboModels) && traceCtx.flowComboModels.length > 0) {
+              standby = await getActiveStandbyAccount(Array.from(triedEmails), traceCtx.actualModel, 'strict');
+              if (standby && standby.accessToken) {
+                comboSlideModel = traceCtx.actualModel;
+              } else {
+                const slid = await findNextComboSlideCandidate(traceCtx, Array.from(triedEmails));
+                if (slid) {
+                  standby = slid.candidate;
+                  comboSlideIdx = slid.idx;
+                  comboSlideModel = slid.model;
+                }
+              }
+            }
+
+            if (!standby) {
+              standby = await getActiveStandbyAccount(Array.from(triedEmails), reqModel, policy);
+            }
 
             if (standby && standby.accessToken) {
               const standbyEmail = (standby.account.email || '').toLowerCase().trim();
               if (standbyEmail) triedEmails.add(standbyEmail);
-              const swapModel = standby.isDowngraded ? standby.effectiveModel : null;
-              console.log(`[Brakthroonam MITM] 🔄 Swapping to Standby Account: ${standby.account.email} [${standby.tier}]${swapModel ? ` + Smart Downgrade -> ${swapModel}` : ''}`);
+              const swapModel = comboSlideModel ? comboSlideModel : (standby.isDowngraded ? standby.effectiveModel : null);
+              console.log(`[Brakthroonam MITM] 🔄 Swapping to Standby Account: ${standby.account.email} [${standby.tier}]${swapModel ? ` (${comboSlideModel ? 'Flow Combo' : 'Smart Downgrade'} -> ${swapModel})` : ''}`);
 
               // Promote standby only in priority mode when it wasn't forced to downgrade
               const { fallbackStrategy: activeStrategy } = getGeminiRoutingStrategy(db);
@@ -1927,9 +2512,8 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
                 } catch (_) {}
               }
 
-              const nextHeaders = { ...upstreamHeaders, authorization: `Bearer ${standby.accessToken}` };
               const targetModel = swapModel || (reqModel && reqModel !== 'unknown' ? reqModel : null);
-              const swappedBody = rewriteRequestForSelection(effectiveBodyBuffer, nextHeaders, standby.projectId, targetModel);
+              const prep = prepareBodyForModelAndAccount(traceCtx, upstreamHeaders, effectiveBodyBuffer, standby.projectId, targetModel, standby.accessToken);
 
               if (traceCtx) {
                 traceCtx.actualAccountId = standby.account.id;
@@ -1937,12 +2521,21 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
                 traceCtx.actualTier = standby.tier;
                 traceCtx.actualTierLabel = standby.tierLabel;
                 traceCtx.actualModel = targetModel || reqModel;
-                traceCtx.isDowngraded = standby.isDowngraded;
-                traceCtx.swapReason = standby.isDowngraded ? 'smart_downgrade' : `reactive_${statusCode}`;
+                traceCtx.isDowngraded = comboSlideModel ? false : standby.isDowngraded;
+                if (comboSlideIdx !== null) {
+                  traceCtx.flowModelIdx = comboSlideIdx;
+                }
+                if (comboSlideModel) {
+                  traceCtx.isFlowOverride = comboSlideModel !== reqModel;
+                  traceCtx.swapReason = traceCtx.isFlowOverride ? 'flow_combo_override' : `reactive_${statusCode}`;
+                } else {
+                  traceCtx.isFlowOverride = false;
+                  traceCtx.swapReason = standby.isDowngraded ? 'smart_downgrade' : `reactive_${statusCode}`;
+                }
               }
 
-              return handleUpstreamProxy(clientReq, clientRes, hostHeader, swappedBody, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
-                headers: nextHeaders,
+              return handleUpstreamProxy(clientReq, clientRes, hostHeader, prep.bodyBuffer, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
+                headers: prep.headers,
                 currentReqEmail: standbyEmail,
                 isTokenVerified: true
               });
@@ -1972,6 +2565,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
 
     // Success response - register end/data listeners BEFORE pipe so DB usage stats update before client EOF
     if (isAntigravityStream && traceCtx) {
+      traceCtx.originalBodyBuffer = null;
       let tailBuf = '';
       upstreamRes.on('data', (chunk) => {
         try {
@@ -2179,7 +2773,7 @@ function getMitmStatus() {
   const db = getDb();
   const totalGemini = db.prepare("SELECT COUNT(*) as c FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1").get().c;
   const currentP1 = db.prepare("SELECT email, name, account_tier, account_tier_label FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1 ORDER BY priority ASC, created_at ASC LIMIT 1").get();
-  const { failoverPolicy, respectRouterPriority, fallbackCombo } = getMitmSettings();
+  const { failoverPolicy, respectRouterPriority, fallbackCombo, followWorkflowCombo } = getMitmSettings();
   const { fallbackStrategy, stickyLimit } = getGeminiRoutingStrategy(db);
   const hostsConfigured = isHostsConfigured();
   const caInstalled = isCaTrustedInWindows();
@@ -2200,6 +2794,7 @@ function getMitmStatus() {
     failoverPolicy,
     respectRouterPriority,
     fallbackCombo,
+    followWorkflowCombo,
     routingStrategy: fallbackStrategy,
     stickyLimit,
     latestActivity: getLatestMitmActivity(),
@@ -2238,6 +2833,8 @@ module.exports = {
   subscribeMitmEvents,
   resolveSmartDowngradeModel,
   accountSupportsModel,
+  detectFlowFromMitmPayload,
+  resolveWorkflowComboPlan,
   handleUpstreamProxy,
   handleMetadataProxy,
   getAntigravityMetadataKind,
