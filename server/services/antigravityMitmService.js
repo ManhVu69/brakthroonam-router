@@ -298,17 +298,133 @@ function isModelRuntimeUnsupported(email, modelId) {
   return true;
 }
 
-function markAccountExhausted(email, isBurst = false) {
+function parseIsoTimestampMs(val) {
+  if (!val) return 0;
+  const s = String(val).trim();
+  const iso = s.includes('T') ? (s.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(s) ? s : `${s}Z`) : `${s.replace(' ', 'T')}Z`;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function getActiveQuotaResetUntilMs(accRow, nowMs = Date.now()) {
+  if (!accRow || !accRow.quotas) return 0;
+  let list = [];
+  try {
+    list = typeof accRow.quotas === 'string' ? JSON.parse(accRow.quotas || '[]') : accRow.quotas;
+  } catch (_) {
+    return 0;
+  }
+  if (!Array.isArray(list) || list.length === 0) return 0;
+
+  let maxResetMs = 0;
+  for (const q of list) {
+    if (!q || typeof q !== 'object') continue;
+    const name = String(q.name || '');
+    const isP3Only = /claude|gpt|3p/i.test(name) && !/gemini/i.test(name);
+    if (isP3Only) continue;
+
+    const rem = q.remainingPercentage === undefined || q.remainingPercentage === null || q.remainingPercentage === ''
+      ? null
+      : Number(q.remainingPercentage);
+    const isExhaustedEntry = q.disabled === true || (rem !== null && Number.isFinite(rem) && rem <= 0);
+    if (!isExhaustedEntry) continue;
+
+    const resetMs = parseIsoTimestampMs(q.resetTime);
+    if (resetMs > nowMs && resetMs > maxResetMs) {
+      maxResetMs = resetMs;
+    }
+  }
+  return maxResetMs;
+}
+
+function extractResetTimeFrom429Body(errBody = '') {
+  const raw = String(errBody || '');
+  if (!raw) return null;
+  const nowMs = Date.now();
+
+  // Check JSON fields or ISO strings (quotaResetTimeStamp / resetTime)
+  const isoRegex = /"(?:quotaResetTimeStamp|resetTime)"\s*:\s*"([^"]+)"/gi;
+  let match;
+  let bestMs = 0;
+  let bestIso = null;
+  while ((match = isoRegex.exec(raw)) !== null) {
+    const ms = parseIsoTimestampMs(match[1]);
+    if (ms > nowMs && ms > bestMs) {
+      bestMs = ms;
+      bestIso = new Date(ms).toISOString();
+    }
+  }
+  if (bestMs > nowMs) {
+    return { iso: bestIso, ms: bestMs };
+  }
+
+  // Check quotaResetDelay e.g. "3600s" or "120.5s"
+  const delayMatch = raw.match(/"quotaResetDelay"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"/i);
+  if (delayMatch) {
+    const sec = Number(delayMatch[1]);
+    if (Number.isFinite(sec) && sec > 0) {
+      const ms = nowMs + Math.ceil(sec * 1000);
+      return { iso: new Date(ms).toISOString(), ms };
+    }
+  }
+  return null;
+}
+
+function persistAccountQuotaExhaustedInDb(db, email, resetTimeIso) {
+  if (!db || !email || !resetTimeIso) return;
+  try {
+    const acc = db.prepare("SELECT id, quotas FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(email.trim());
+    if (!acc) return;
+
+    let list = [];
+    try {
+      const parsed = typeof acc.quotas === 'string' ? JSON.parse(acc.quotas || '[]') : acc.quotas;
+      if (Array.isArray(parsed)) list = parsed;
+    } catch (_) {}
+
+    let updated = false;
+    const nextList = list.map((q) => {
+      if (!q || typeof q !== 'object') return q;
+      const name = String(q.name || '');
+      const win = String(q.window || '').toLowerCase();
+      if (/gemini/i.test(name) && (win === 'weekly' || /weekly/i.test(name))) {
+        updated = true;
+        return { ...q, remainingPercentage: 0, resetTime: resetTimeIso, disabled: false };
+      }
+      return q;
+    });
+
+    if (!updated) {
+      nextList.push({
+        name: 'Gemini Models (Weekly)',
+        window: 'Weekly',
+        remainingPercentage: 0,
+        resetTime: resetTimeIso,
+        disabled: false
+      });
+    }
+
+    db.prepare('UPDATE provider_accounts SET quotas = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(JSON.stringify(nextList), acc.id);
+  } catch (_) {}
+}
+
+function markAccountExhausted(email, isBurst = false, customResetUntilMs = null) {
   if (!email) return;
   const key = email.toLowerCase().trim();
-  // Burst rate limit (RPM) resets in 60s; 5h quota pauses in-memory for 15 minutes
-  const ttlMs = isBurst ? 60 * 1000 : DB_COOLDOWN_RECOVERY_MS;
-  exhaustedAccounts.set(key, Date.now() + ttlMs);
+  const nowMs = Date.now();
+  // Burst rate limit (RPM) resets in 60s; real quota uses Google's resetTime (clamped) or 15m default
+  let ttlMs = isBurst ? 60 * 1000 : DB_COOLDOWN_RECOVERY_MS;
+  if (!isBurst && customResetUntilMs && Number.isFinite(customResetUntilMs) && customResetUntilMs > nowMs) {
+    ttlMs = Math.min(14 * 24 * 60 * 60 * 1000, Math.max(60 * 1000, customResetUntilMs - nowMs));
+  }
+  exhaustedAccounts.set(key, nowMs + ttlMs);
   console.warn(`[Brakthroonam MITM] 🚫 Marked ${key} on temporary cooldown for ${Math.round(ttlMs / 1000)}s (${isBurst ? 'Burst RPM' : 'Quota'}).`);
 }
 
 function isDbAccountStaleDemoted(accRow, nowMs = Date.now()) {
   if (!accRow || accRow.priority < 90) return false;
+  if (getActiveQuotaResetUntilMs(accRow, nowMs) > nowMs) return false;
   if (!accRow.last_error_at) return true;
   const raw = String(accRow.last_error_at).trim();
   const iso = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
@@ -336,7 +452,7 @@ function restoreAccountPriorityIfDemoted(email) {
 
 function recoverStaleDemotedAccountsInDb(db = getDb()) {
   try {
-    const demoted = db.prepare("SELECT email, priority, last_error_at FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND priority >= 90").all();
+    const demoted = db.prepare("SELECT email, priority, last_error_at, quotas FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND priority >= 90").all();
     const nowMs = Date.now();
     for (const row of demoted) {
       if (row.email && !isAccountExhausted(row.email) && isDbAccountStaleDemoted(row, nowMs)) {
@@ -372,6 +488,7 @@ function isAccountUnavailable(email, db = getDb()) {
   const accRow = db.prepare("SELECT * FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(email);
   if (!accRow) return false;
   if (accRow.is_active === 0) return true;
+  if (getActiveQuotaResetUntilMs(accRow) > Date.now()) return true;
   if (accRow.priority >= 90) {
     if (isDbAccountStaleDemoted(accRow)) {
       restoreAccountPriorityIfDemoted(email);
@@ -728,9 +845,11 @@ async function getActiveStandbyAccount(excludeEmails = [], requiredModel = null,
     ORDER BY priority ASC, last_used_at ASC, created_at ASC
   `).all();
 
+  const nowMs = Date.now();
   const rawEligibleAccounts = accounts.filter(acc => {
     const emailKey = (acc.email || '').toLowerCase().trim();
     if (emailKey && excludeSet.has(emailKey)) return false;
+    if (getActiveQuotaResetUntilMs(acc, nowMs) > nowMs) return false;
     return true;
   });
 
@@ -871,6 +990,7 @@ function startMitmServer() {
     console.error('[Brakthroonam MITM] Server Error on port 443:', err.message);
     isMitmRunning = false;
     try { mitmServer.close(); } catch (_) {}
+    emitMitmStatusChange();
   });
 
   return new Promise((resolve) => {
@@ -896,6 +1016,161 @@ function isAntigravityInferenceUrl(url = '') {
     url.includes(':streamGenerateChat') ||
     url.includes(':generateChat')
   );
+}
+
+function getAntigravityMetadataKind(url = '') {
+  if (url.includes(':fetchAvailableModels')) return 'fetchAvailableModels';
+  if (url.includes(':retrieveUserQuotaSummary')) return 'retrieveUserQuotaSummary';
+  if (url.includes(':loadCodeAssist')) return 'loadCodeAssist';
+  if (url.includes(':countTokens')) return 'countTokens';
+  if (
+    url.includes(':getCodeAssistGlobalUserSetting') ||
+    url.includes(':fetchUserInfo') ||
+    url.includes(':getUserStatus')
+  ) {
+    return 'userMeta';
+  }
+  return null;
+}
+
+function inspectQuotaSummaryResponse(json, nowMs = Date.now()) {
+  const groups = Array.isArray(json?.groups) ? json.groups : [];
+  const geminiGroup = groups.find(g => /gemini/i.test(g?.displayName || ''));
+  const buckets = Array.isArray(geminiGroup?.buckets) ? geminiGroup.buckets : [];
+  if (buckets.length === 0) {
+    return { exhausted: false, resetTime: null, resetMs: 0 };
+  }
+
+  let exhausted = false;
+  let maxResetMs = 0;
+  let maxResetIso = null;
+
+  for (const bucket of buckets) {
+    if (!bucket || typeof bucket !== 'object') continue;
+    const rem = bucket.disabled
+      ? 0
+      : ((bucket.remainingFraction === undefined || bucket.remainingFraction === null)
+        ? (bucket.resetTime ? 0 : 1)
+        : Number(bucket.remainingFraction));
+    if (Number.isFinite(rem) && rem <= 0.01) {
+      exhausted = true;
+      const ms = parseIsoTimestampMs(bucket.resetTime);
+      if (ms > nowMs && ms > maxResetMs) {
+        maxResetMs = ms;
+        maxResetIso = new Date(ms).toISOString();
+      }
+    }
+  }
+
+  return { exhausted, resetTime: maxResetIso, resetMs: maxResetMs };
+}
+
+function inspectAvailableModelsResponse(json, nowMs = Date.now()) {
+  const rawModels = json?.models;
+  if (!rawModels) return { exhausted: false, resetTime: null, resetMs: 0 };
+
+  const entries = Array.isArray(rawModels)
+    ? rawModels.map(m => [m?.id || m?.model || m?.modelId || m?.name, m]).filter(([k]) => Boolean(k))
+    : (typeof rawModels === 'object' ? Object.entries(rawModels) : []);
+
+  let totalTracked = 0;
+  let exhaustedCount = 0;
+  let maxResetMs = 0;
+  let maxResetIso = null;
+
+  for (const [id, info] of entries) {
+    const modelId = String(id || '');
+    if (!/^gemini-(2\.5|3|4)/i.test(modelId)) continue;
+    if (/(-disabled|-image|-sonar|-tiered)$/i.test(modelId) || /^(tab_|chat_)/i.test(modelId)) continue;
+    const quotaInfo = info && typeof info === 'object' ? info.quotaInfo : null;
+    if (!quotaInfo || typeof quotaInfo !== 'object') continue;
+
+    totalTracked++;
+    const rem = (quotaInfo.remainingFraction === undefined || quotaInfo.remainingFraction === null)
+      ? (quotaInfo.resetTime ? 0 : 1)
+      : Number(quotaInfo.remainingFraction);
+
+    if (Number.isFinite(rem) && rem <= 0.01) {
+      exhaustedCount++;
+      const ms = parseIsoTimestampMs(quotaInfo.resetTime);
+      if (ms > nowMs && ms > maxResetMs) {
+        maxResetMs = ms;
+        maxResetIso = new Date(ms).toISOString();
+      }
+    }
+  }
+
+  if (totalTracked > 0 && exhaustedCount === totalTracked) {
+    return { exhausted: true, resetTime: maxResetIso, resetMs: maxResetMs };
+  }
+  return { exhausted: false, resetTime: null, resetMs: 0 };
+}
+
+async function selectPreferredPoolAccountForMetadata(db = getDb(), excludeEmails = [], options = {}) {
+  const excludeSet = new Set((Array.isArray(excludeEmails) ? excludeEmails : [excludeEmails])
+    .filter(Boolean)
+    .map(e => e.toLowerCase().trim()));
+
+  for (const [email, exp] of exhaustedAccounts.entries()) {
+    if (Date.now() < exp) {
+      excludeSet.add(email.toLowerCase().trim());
+    } else {
+      exhaustedAccounts.delete(email);
+      restoreAccountPriorityIfDemoted(email);
+    }
+  }
+
+  recoverStaleDemotedAccountsInDb(db);
+
+  const nowMs = Date.now();
+  const rows = db.prepare(`
+    SELECT * FROM provider_accounts
+    WHERE provider IN ('gemini', 'antigravity') AND is_active = 1 AND priority < 90
+    ORDER BY priority ASC, created_at ASC
+  `).all();
+
+  let getAccountQuotaScore = null;
+  try {
+    ({ getAccountQuotaScore } = require('./accountService'));
+  } catch (_) {}
+
+  const tierRank = (tier) => {
+    const t = String(tier || '').toLowerCase();
+    if (t === 'ultra') return 0;
+    if (t === 'pro') return 1;
+    return 2;
+  };
+
+  const candidates = rows.filter((acc) => {
+    const emailKey = (acc.email || '').toLowerCase().trim();
+    if (emailKey && excludeSet.has(emailKey)) return false;
+    if (emailKey && isAccountExhausted(emailKey)) return false;
+    if (getActiveQuotaResetUntilMs(acc, nowMs) > nowMs) return false;
+    return true;
+  }).sort((a, b) => {
+    const pDiff = (a.priority || 1) - (b.priority || 1);
+    if (pDiff !== 0) return pDiff;
+    const tDiff = tierRank(a.account_tier) - tierRank(b.account_tier);
+    if (tDiff !== 0) return tDiff;
+    if (typeof getAccountQuotaScore === 'function') {
+      const qDiff = getAccountQuotaScore(b) - getAccountQuotaScore(a);
+      if (qDiff !== 0) return qDiff;
+    }
+    return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  });
+
+  const forceRefresh = Boolean(options && options.forceRefresh);
+  for (const acc of candidates) {
+    const tokenData = await ensureValidAccessToken(acc, forceRefresh);
+    if (tokenData && tokenData.accessToken) {
+      return {
+        account: acc,
+        accessToken: tokenData.accessToken,
+        projectId: tokenData.projectId || 'aicode-consumers'
+      };
+    }
+  }
+  return null;
 }
 
 function decodeBodyBuffer(bodyBuffer, contentEncoding) {
@@ -924,14 +1199,25 @@ function rewriteRequestForSelection(bodyBuffer, headers, projectId = null, newMo
   if (!bodyBuffer || !bodyBuffer.length) return bodyBuffer;
   const enc = headers ? headers['content-encoding'] : null;
   const parsed = parseBodyJson(bodyBuffer, enc);
-  if (parsed && typeof parsed === 'object') {
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
     let modified = Boolean(enc && String(enc).toLowerCase().trim() !== 'identity');
-    const desiredProject = projectId || (parsed.project ? 'aicode-consumers' : null);
-    if (desiredProject && parsed.project !== desiredProject) {
-      parsed.project = desiredProject;
+    if (Object.prototype.hasOwnProperty.call(parsed, 'project') && Boolean(parsed.project)) {
+      const desiredProject = projectId || 'aicode-consumers';
+      if (parsed.project !== desiredProject) {
+        parsed.project = desiredProject;
+        modified = true;
+      }
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(parsed, 'cloudaicompanionProject') &&
+      Boolean(parsed.cloudaicompanionProject) &&
+      projectId &&
+      parsed.cloudaicompanionProject !== projectId
+    ) {
+      parsed.cloudaicompanionProject = projectId;
       modified = true;
     }
-    if (newModel && parsed.model !== newModel) {
+    if (newModel && Object.prototype.hasOwnProperty.call(parsed, 'model') && parsed.model !== newModel) {
       parsed.model = newModel;
       modified = true;
     }
@@ -1053,7 +1339,232 @@ function finalizeMitmTrace(traceCtx, statusCode, usageStats = {}, isError = fals
   }
 }
 
+async function handleMetadataProxy(clientReq, clientRes, hostHeader, bodyBuffer, metadataKind, retryCount = 0, triedEmails = new Set(), overrideState = null) {
+  const resolveIpFn = (testOverrides && testOverrides.resolveGoogleIp) || resolveGoogleIp;
+  const targetPort = (testOverrides && testOverrides.upstreamPort) || 443;
+  const realIp = await resolveIpFn(hostHeader);
+  const { readAntigravityCurrentUsername } = require('./antigravitySyncService');
+  const readUserFn = (testOverrides && testOverrides.readAntigravityCurrentUsername) || readAntigravityCurrentUsername;
+  const db = getDb();
+
+  let upstreamHeaders = overrideState && overrideState.headers
+    ? { ...overrideState.headers }
+    : { ...clientReq.headers };
+  upstreamHeaders.host = hostHeader;
+  delete upstreamHeaders['accept-encoding'];
+
+  // Accurate account resolution: preserve override email on retry, else match Bearer token first, then active IDE user
+  const accFromToken = getAccountFromAuthHeader(upstreamHeaders['authorization']);
+  const activeIdeEmail = (readUserFn() || '').toLowerCase().trim();
+  let currentReqEmail = (overrideState && overrideState.currentReqEmail)
+    || (accFromToken ? accFromToken.email.toLowerCase().trim() : activeIdeEmail);
+  let isTokenVerifiedForAccount = Boolean((overrideState && overrideState.isTokenVerified) || accFromToken);
+
+  let effectiveBodyBuffer = bodyBuffer;
+
+  if (retryCount === 0 && !overrideState) {
+    recoverStaleDemotedAccountsInDb(db);
+    const ideUnavailable = currentReqEmail ? isAccountUnavailable(currentReqEmail, db) : true;
+    const { respectRouterPriority } = getMitmSettings();
+    const preferred = await selectPreferredPoolAccountForMetadata(db, []);
+    const preferredEmail = (preferred?.account?.email || '').toLowerCase().trim();
+
+    const shouldSwap = Boolean(
+      preferred && preferred.accessToken && (
+        ideUnavailable ||
+        (respectRouterPriority && (!isTokenVerifiedForAccount || (preferredEmail && preferredEmail !== currentReqEmail)))
+      )
+    );
+
+    if (shouldSwap) {
+      console.log(`[Brakthroonam MITM] 🛡️ Metadata Proxy (${metadataKind}): IDE=${currentReqEmail || 'none'} (verified=${isTokenVerifiedForAccount}) -> Pool=${preferred.account.email}`);
+      if (ideUnavailable && isTokenVerifiedForAccount && currentReqEmail) {
+        triedEmails.add(currentReqEmail);
+      }
+      upstreamHeaders['authorization'] = `Bearer ${preferred.accessToken}`;
+      effectiveBodyBuffer = rewriteRequestForSelection(effectiveBodyBuffer, upstreamHeaders, preferred.projectId, null);
+      if (preferredEmail) {
+        currentReqEmail = preferredEmail;
+        isTokenVerifiedForAccount = true;
+        triedEmails.add(preferredEmail);
+      }
+    } else if (isTokenVerifiedForAccount && currentReqEmail) {
+      triedEmails.add(currentReqEmail);
+    }
+  } else if (isTokenVerifiedForAccount && currentReqEmail) {
+    triedEmails.add(currentReqEmail);
+  }
+
+  const reqOptions = {
+    hostname: realIp,
+    port: targetPort,
+    path: clientReq.url,
+    method: clientReq.method,
+    headers: upstreamHeaders,
+    servername: hostHeader,
+    rejectUnauthorized: false,
+    agent: upstreamAgent,
+    timeout: 0
+  };
+
+  const upstreamReq = https.request(reqOptions, (upstreamRes) => {
+    const statusCode = upstreamRes.statusCode;
+    const activeCountRow = db.prepare("SELECT COUNT(*) as c FROM provider_accounts WHERE provider IN ('gemini', 'antigravity') AND is_active = 1").get();
+    const maxRetries = Math.min(5, Math.max(2, activeCountRow ? activeCountRow.c : 2));
+
+    const isHttpError = statusCode === 401 || statusCode === 403 || statusCode === 429 || statusCode >= 500;
+    const shouldInspect200 = statusCode === 200 && (metadataKind === 'fetchAvailableModels' || metadataKind === 'retrieveUserQuotaSummary');
+
+    if (isHttpError || shouldInspect200) {
+      const chunks = [];
+      upstreamRes.on('data', c => chunks.push(c));
+      upstreamRes.on('end', async () => {
+        const resBuf = Buffer.concat(chunks);
+
+        if (isHttpError && retryCount < maxRetries) {
+          const errBody = resBuf.toString('utf8');
+          if (isTokenVerifiedForAccount && currentReqEmail) {
+            if (statusCode === 429) {
+              const resetInfo = extractResetTimeFrom429Body(errBody);
+              markAccountExhausted(currentReqEmail, false, resetInfo?.ms || null);
+              if (resetInfo?.iso) {
+                persistAccountQuotaExhaustedInDb(db, currentReqEmail, resetInfo.iso);
+              }
+              try {
+                const accToDemote = db.prepare("SELECT id FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(currentReqEmail);
+                if (accToDemote) {
+                  const { handleQuotaExhausted } = require('./antigravitySyncService');
+                  handleQuotaExhausted(accToDemote.id, `metadata:${metadataKind}`);
+                }
+              } catch (_) {}
+            }
+            triedEmails.add(currentReqEmail);
+          } else if (statusCode === 429) {
+            console.warn(`[Brakthroonam MITM] ⚠️ Unverified IDE token hit HTTP ${statusCode} on ${metadataKind} — skipping DB demotion to protect pool accounts`);
+          }
+
+          const standby = await selectPreferredPoolAccountForMetadata(db, Array.from(triedEmails), { forceRefresh: statusCode === 401 });
+          if (standby && standby.accessToken) {
+            const nextEmail = (standby.account.email || '').toLowerCase().trim();
+            if (nextEmail) triedEmails.add(nextEmail);
+            const nextHeaders = { ...upstreamHeaders, authorization: `Bearer ${standby.accessToken}` };
+            const swappedBody = rewriteRequestForSelection(effectiveBodyBuffer, nextHeaders, standby.projectId, null);
+            console.log(`[Brakthroonam MITM] 🔄 Metadata HTTP ${statusCode} Failover (${metadataKind}): ${isTokenVerifiedForAccount ? (currentReqEmail || 'unknown') : 'unverified-ide-token'} -> ${standby.account.email}`);
+            return handleMetadataProxy(clientReq, clientRes, hostHeader, swappedBody, metadataKind, retryCount + 1, triedEmails, {
+              headers: nextHeaders,
+              currentReqEmail: nextEmail,
+              isTokenVerified: true
+            });
+          }
+        }
+
+        if (shouldInspect200 && retryCount < maxRetries) {
+          let inspection = { exhausted: false, resetTime: null, resetMs: 0 };
+          try {
+            const decoded = decodeBodyBuffer(resBuf, upstreamRes.headers['content-encoding']);
+            const parsed = JSON.parse(decoded.toString('utf8'));
+            inspection = metadataKind === 'fetchAvailableModels'
+              ? inspectAvailableModelsResponse(parsed)
+              : inspectQuotaSummaryResponse(parsed);
+          } catch (_) {}
+
+          if (inspection.exhausted) {
+            if (isTokenVerifiedForAccount && currentReqEmail) {
+              markAccountExhausted(currentReqEmail, false, inspection.resetMs || null);
+              if (inspection.resetTime) {
+                persistAccountQuotaExhaustedInDb(db, currentReqEmail, inspection.resetTime);
+              }
+              triedEmails.add(currentReqEmail);
+              try {
+                const accToDemote = db.prepare("SELECT id FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(currentReqEmail);
+                if (accToDemote) {
+                  const { handleQuotaExhausted } = require('./antigravitySyncService');
+                  handleQuotaExhausted(accToDemote.id, `metadata:${metadataKind}`);
+                }
+              } catch (_) {}
+            } else {
+              console.warn(`[Brakthroonam MITM] ⚠️ Unverified IDE token hit 0% quota on ${metadataKind} — skipping DB demotion to protect pool accounts`);
+            }
+
+            const standby = await selectPreferredPoolAccountForMetadata(db, Array.from(triedEmails));
+            if (standby && standby.accessToken) {
+              const nextEmail = (standby.account.email || '').toLowerCase().trim();
+              if (nextEmail) triedEmails.add(nextEmail);
+              const nextHeaders = { ...upstreamHeaders, authorization: `Bearer ${standby.accessToken}` };
+              const swappedBody = rewriteRequestForSelection(effectiveBodyBuffer, nextHeaders, standby.projectId, null);
+              console.log(`[Brakthroonam MITM] 🔄 Metadata Quota Failover (${metadataKind}): ${isTokenVerifiedForAccount ? (currentReqEmail || 'unknown') : 'unverified-ide-token'} (0% quota) -> ${standby.account.email}`);
+              return handleMetadataProxy(clientReq, clientRes, hostHeader, swappedBody, metadataKind, retryCount + 1, triedEmails, {
+                headers: nextHeaders,
+                currentReqEmail: nextEmail,
+                isTokenVerified: true
+              });
+            }
+          }
+        }
+
+        const outHeaders = { ...upstreamRes.headers };
+        delete outHeaders['alt-svc'];
+        delete outHeaders['connection'];
+        delete outHeaders['keep-alive'];
+        delete outHeaders['transfer-encoding'];
+        outHeaders['content-length'] = resBuf.length;
+        clientRes.writeHead(statusCode, outHeaders);
+        clientRes.end(resBuf);
+      });
+      return;
+    }
+
+    // Passthrough for non-inspected metadata endpoints (e.g. loadCodeAssist, countTokens)
+    const forwardHeaders = { ...upstreamRes.headers };
+    delete forwardHeaders['alt-svc'];
+    delete forwardHeaders['connection'];
+    delete forwardHeaders['keep-alive'];
+    clientRes.writeHead(statusCode, forwardHeaders);
+    upstreamRes.pipe(clientRes);
+
+    upstreamRes.on('error', () => {
+      if (!clientRes.writableEnded) clientRes.end();
+    });
+    clientRes.on('close', () => {
+      if (!clientRes.writableEnded && !upstreamRes.complete) {
+        upstreamReq.destroy();
+      }
+    });
+  });
+
+  upstreamReq.on('error', (err) => {
+    if ((err.code === 'ECONNRESET' || err.code === 'ETIMEDOUT' || err.code === 'EPIPE') && retryCount < 3 && !clientRes.headersSent) {
+      invalidateDnsCache(hostHeader);
+      return handleMetadataProxy(clientReq, clientRes, hostHeader, effectiveBodyBuffer, metadataKind, retryCount + 1, triedEmails, {
+        headers: upstreamHeaders,
+        currentReqEmail,
+        isTokenVerified: isTokenVerifiedForAccount
+      });
+    }
+    if (!clientRes.headersSent) {
+      clientRes.writeHead(502, { 'Content-Type': 'application/json' });
+      clientRes.end(JSON.stringify({ error: { code: 502, message: 'Brakthroonam MITM Gateway Error: ' + err.message } }));
+    } else if (!clientRes.writableEnded) {
+      clientRes.end();
+    }
+  });
+
+  if (effectiveBodyBuffer && effectiveBodyBuffer.length > 0) {
+    upstreamReq.write(effectiveBodyBuffer);
+  }
+  upstreamReq.end();
+}
+
 async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer, isAntigravityStream, retryCount = 0, triedEmails = new Set(), traceCtx = null, overrideState = null) {
+  if (!isAntigravityStream) {
+    const metadataKind = getAntigravityMetadataKind(clientReq.url);
+    if (metadataKind) {
+      return handleMetadataProxy(clientReq, clientRes, hostHeader, bodyBuffer, metadataKind, retryCount, triedEmails, overrideState);
+    }
+    if (retryCount === 0) {
+      console.log(`[Brakthroonam MITM] ↪️ Passthrough ${clientReq.method} ${hostHeader}${clientReq.url}`);
+    }
+  }
   const resolveIpFn = (testOverrides && testOverrides.resolveGoogleIp) || resolveGoogleIp;
   const targetPort = (testOverrides && testOverrides.upstreamPort) || 443;
   const realIp = await resolveIpFn(hostHeader);
@@ -1072,6 +1583,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
   const activeIdeEmail = (readUserFn() || '').toLowerCase().trim();
   let currentReqEmail = (overrideState && overrideState.currentReqEmail)
     || (accFromToken ? accFromToken.email.toLowerCase().trim() : activeIdeEmail);
+  let isTokenVerifiedForAccount = Boolean((overrideState && overrideState.isTokenVerified) || accFromToken);
 
   let effectiveBodyBuffer = bodyBuffer;
 
@@ -1124,7 +1636,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
     const preferredEmail = (preferredAcc?.email || '').toLowerCase().trim();
     const shouldOverride = Boolean(
       isCurrentExhausted ||
-      (respectRouterPriority && preferredAcc && preferredEmail && preferredEmail !== ideEmail) ||
+      (respectRouterPriority && preferredAcc && (!isTokenVerifiedForAccount || (preferredEmail && preferredEmail !== ideEmail))) ||
       (ideAccRow && requestedModel !== 'unknown' && !accountSupportsModel(ideAccRow, requestedModel)) ||
       !ideAccRow
     );
@@ -1160,6 +1672,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
         effectiveBodyBuffer = rewriteRequestForSelection(effectiveBodyBuffer, upstreamHeaders, chosen.projectId, swapModel);
 
         if (chosenEmail) currentReqEmail = chosenEmail;
+        isTokenVerifiedForAccount = true;
         traceCtx.actualAccountId = chosen.account.id;
         traceCtx.actualEmail = chosen.account.email || chosenEmail;
         traceCtx.actualTier = chosen.tier;
@@ -1176,7 +1689,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
       }
     }
 
-    if (traceCtx.actualEmail && traceCtx.actualEmail !== 'google-antigravity') {
+    if (isTokenVerifiedForAccount && traceCtx.actualEmail && traceCtx.actualEmail !== 'google-antigravity') {
       triedEmails.add(traceCtx.actualEmail.toLowerCase().trim());
     }
 
@@ -1204,7 +1717,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
     } catch (_) {}
   } else if (isAntigravityStream && traceCtx) {
     traceCtx.attemptStart = Date.now();
-    if (traceCtx.actualEmail && traceCtx.actualEmail !== 'google-antigravity') {
+    if (isTokenVerifiedForAccount && traceCtx.actualEmail && traceCtx.actualEmail !== 'google-antigravity') {
       triedEmails.add(traceCtx.actualEmail.toLowerCase().trim());
     }
     try {
@@ -1228,7 +1741,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
       latestMitmActivity = { ...liveUpdate, id: traceCtx.id, timestamp: new Date().toISOString(), actualEmail: traceCtx.actualEmail, ideEmail: traceCtx.ideEmail, actualModel: traceCtx.actualModel, actualTier: traceCtx.actualTier };
       broadcastMitmEvent({ type: 'request_update', data: latestMitmActivity, status: getMitmStatus() });
     } catch (_) {}
-  } else if (currentReqEmail) {
+  } else if (isTokenVerifiedForAccount && currentReqEmail) {
     triedEmails.add(currentReqEmail);
   }
 
@@ -1278,7 +1791,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
         if (retryCount < maxRetries) {
           // Case A: Entitlement error (404 / non-quota 403) -> DO NOT cooldown healthy Pro/Free account!
           if (isEntitlementError && traceCtx) {
-            if (traceCtx.actualEmail && traceCtx.actualModel) {
+            if (isTokenVerifiedForAccount && traceCtx.actualEmail && traceCtx.actualModel) {
               markModelUnsupported(traceCtx.actualEmail, traceCtx.actualModel);
             }
             // Try another capable account first (strict capability)
@@ -1306,14 +1819,15 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
 
               return handleUpstreamProxy(clientReq, clientRes, hostHeader, swappedBody, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
                 headers: nextHeaders,
-                currentReqEmail: nextEmail
+                currentReqEmail: nextEmail,
+                isTokenVerified: true
               });
             }
           }
 
           // Case B: Auth 401 -> force-refresh current account on retryCount === 0 first, else swap standby
           if (statusCode === 401 && traceCtx) {
-            if (retryCount === 0 && traceCtx.actualAccountId && traceCtx.actualAccountId !== 'google-antigravity') {
+            if (isTokenVerifiedForAccount && retryCount === 0 && traceCtx.actualAccountId && traceCtx.actualAccountId !== 'google-antigravity') {
               const curAccRow = db.prepare("SELECT * FROM provider_accounts WHERE id = ?").get(traceCtx.actualAccountId);
               if (curAccRow) {
                 const refreshed = await ensureValidAccessToken(curAccRow, true);
@@ -1323,7 +1837,8 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
                   const refreshedBody = rewriteRequestForSelection(effectiveBodyBuffer, nextHeaders, refreshed.projectId, null);
                   return handleUpstreamProxy(clientReq, clientRes, hostHeader, refreshedBody, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
                     headers: nextHeaders,
-                    currentReqEmail: (curAccRow.email || currentReqEmail || '').toLowerCase().trim()
+                    currentReqEmail: (curAccRow.email || currentReqEmail || '').toLowerCase().trim(),
+                    isTokenVerified: true
                   });
                 }
               }
@@ -1347,7 +1862,8 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
 
               return handleUpstreamProxy(clientReq, clientRes, hostHeader, swappedBody, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
                 headers: nextHeaders,
-                currentReqEmail: standbyEmail
+                currentReqEmail: standbyEmail,
+                isTokenVerified: true
               });
             }
           }
@@ -1355,7 +1871,7 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
           // Case C: Real 429 Quota / 5xx Overload -> mark cooldown & swap standby (with Smart Downgrade if enabled)
           if (isQuotaOrServer) {
             const failedEmail = (traceCtx?.actualEmail && traceCtx.actualEmail !== 'google-antigravity' ? traceCtx.actualEmail : currentReqEmail || '').toLowerCase().trim();
-            console.warn(`[Brakthroonam MITM] ⚠️ Upstream hit Quota/Capacity (${statusCode}) on ${failedEmail}. Initiating Auto-Swap...`);
+            console.warn(`[Brakthroonam MITM] ⚠️ Upstream hit Quota/Capacity (${statusCode}) on ${isTokenVerifiedForAccount ? failedEmail : 'unverified-ide-token'}. Initiating Auto-Swap...`);
 
             const isQuota429 = statusCode === 429 && (
               errBody.includes('Individual quota') ||
@@ -1364,24 +1880,30 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
             );
             const isForbiddenQuota403 = statusCode === 403 && /quota|RESOURCE_EXHAUSTED|rate/i.test(errBody);
             const isTransient = isServerError || (statusCode === 429 && !isQuota429);
+            const resetInfo = isQuota429 ? extractResetTimeFrom429Body(errBody) : null;
 
-            if (failedEmail) {
-              markAccountExhausted(failedEmail, isTransient);
+            if (isTokenVerifiedForAccount && failedEmail) {
+              markAccountExhausted(failedEmail, isTransient, resetInfo?.ms || null);
               triedEmails.add(failedEmail);
-            }
 
-            // Only demote priority in DB for real quota exhaustion / 403 quota error (NOT transient 5xx or short burst RPM 429)
-            if (!isTransient && failedEmail) {
-              try {
-                const accToDemote = db.prepare("SELECT id FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(failedEmail);
-                if (accToDemote) {
-                  const { handleQuotaExhausted } = require('./antigravitySyncService');
-                  handleQuotaExhausted(accToDemote.id, traceCtx?.actualModel || 'gemini-stream');
-                  if (isForbiddenQuota403) {
-                    db.prepare("UPDATE provider_accounts SET last_error = '403 Permission/Subscription Error (Auto-failover active)' WHERE id = ?").run(accToDemote.id);
-                  }
+              // Only demote priority in DB for real quota exhaustion / 403 quota error (NOT transient 5xx or short burst RPM 429)
+              if (!isTransient) {
+                if (resetInfo?.iso) {
+                  persistAccountQuotaExhaustedInDb(db, failedEmail, resetInfo.iso);
                 }
-              } catch (_) {}
+                try {
+                  const accToDemote = db.prepare("SELECT id FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(failedEmail);
+                  if (accToDemote) {
+                    const { handleQuotaExhausted } = require('./antigravitySyncService');
+                    handleQuotaExhausted(accToDemote.id, traceCtx?.actualModel || 'gemini-stream');
+                    if (isForbiddenQuota403) {
+                      db.prepare("UPDATE provider_accounts SET last_error = '403 Permission/Subscription Error (Auto-failover active)' WHERE id = ?").run(accToDemote.id);
+                    }
+                  }
+                } catch (_) {}
+              }
+            } else if (!isTokenVerifiedForAccount) {
+              console.warn(`[Brakthroonam MITM] ⚠️ Unverified IDE token hit HTTP ${statusCode} on inference — skipping DB demotion to protect pool accounts`);
             }
 
             const policy = traceCtx?.failoverPolicy || 'smart_downgrade';
@@ -1421,7 +1943,8 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
 
               return handleUpstreamProxy(clientReq, clientRes, hostHeader, swappedBody, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
                 headers: nextHeaders,
-                currentReqEmail: standbyEmail
+                currentReqEmail: standbyEmail,
+                isTokenVerified: true
               });
             } else {
               console.warn('[Brakthroonam MITM] ❌ No available standby accounts remaining in pool!');
@@ -1517,7 +2040,8 @@ async function handleUpstreamProxy(clientReq, clientRes, hostHeader, bodyBuffer,
       invalidateDnsCache(hostHeader);
       return handleUpstreamProxy(clientReq, clientRes, hostHeader, effectiveBodyBuffer, isAntigravityStream, retryCount + 1, triedEmails, traceCtx, {
         headers: upstreamHeaders,
-        currentReqEmail
+        currentReqEmail,
+        isTokenVerified: isTokenVerifiedForAccount
       });
     }
     if (isAntigravityStream && traceCtx) {
@@ -1547,6 +2071,41 @@ function stopMitmServer() {
   return { success: true, message: 'Đã dừng MITM Server.' };
 }
 
+function emitMitmStatusChange() {
+  if (mitmSseClients.size === 0) return;
+  try {
+    broadcastMitmEvent({
+      type: 'status_change',
+      status: getMitmStatus()
+    });
+  } catch (_) {}
+}
+
+function isMitmAutoEnableConfigured() {
+  try {
+    const db = getDb();
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
+    if (!row || !row.value) return false;
+    const cfg = JSON.parse(row.value);
+    return cfg.mitmAutoEnable === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function setMitmAutoEnable(enabled) {
+  try {
+    const db = getDb();
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
+    const cfg = row && row.value ? JSON.parse(row.value) : {};
+    cfg.mitmAutoEnable = Boolean(enabled);
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('app_config', ?)").run(JSON.stringify(cfg));
+    return cfg.mitmAutoEnable;
+  } catch (_) {
+    return false;
+  }
+}
+
 /**
  * 6. UNIFIED 1-CLICK CONFIGURATION
  */
@@ -1571,6 +2130,7 @@ async function enableMitmAll() {
   const caOk = isCaTrustedInWindows();
 
   if (!running) {
+    emitMitmStatusChange();
     return {
       success: false,
       hostsConfigured: hostsOk,
@@ -1581,7 +2141,12 @@ async function enableMitmAll() {
     };
   }
 
+  if (!(testOverrides && testOverrides.startMitmServer)) {
+    setMitmAutoEnable(true);
+  }
+
   const configured = hostsOk && caOk && running;
+  emitMitmStatusChange();
   return {
     success: true,
     hostsConfigured: hostsOk,
@@ -1598,10 +2163,13 @@ function disableMitmAll() {
   try {
     disableHosts();
   } catch (_) {}
+  setMitmAutoEnable(false);
 
+  const hostsConfigured = isHostsConfigured();
+  emitMitmStatusChange();
   return {
     success: true,
-    hostsConfigured: isHostsConfigured(),
+    hostsConfigured,
     isRunning: isMitmRunning,
     message: 'Đã tắt Antigravity MITM Proxy và khôi phục cấu hình mạng trực tiếp.'
   };
@@ -1648,10 +2216,15 @@ module.exports = {
   enableHosts,
   disableHosts,
   isHostsConfigured,
+  isMitmAutoEnableConfigured,
+  setMitmAutoEnable,
   installCaToWindows,
   generateCertificates,
   isAccountExhausted,
   isAccountUnavailable,
+  getActiveQuotaResetUntilMs,
+  extractResetTimeFrom429Body,
+  persistAccountQuotaExhaustedInDb,
   markAccountExhausted,
   clearAccountExhausted,
   markModelUnsupported,
@@ -1666,6 +2239,10 @@ module.exports = {
   resolveSmartDowngradeModel,
   accountSupportsModel,
   handleUpstreamProxy,
+  handleMetadataProxy,
+  getAntigravityMetadataKind,
+  inspectQuotaSummaryResponse,
+  inspectAvailableModelsResponse,
   rewriteRequestForSelection,
   rewriteProjectInBody,
   isAntigravityInferenceUrl,

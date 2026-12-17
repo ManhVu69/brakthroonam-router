@@ -46,9 +46,9 @@ function syncAntigravityActiveAccount() {
   const existingAcc = db.prepare("SELECT * FROM provider_accounts WHERE lower(email) = lower(?) AND provider IN ('gemini', 'antigravity')").get(currentEmail);
 
   if (existingAcc) {
-    const { isAccountExhausted } = require('./antigravityMitmService');
+    const { isAccountExhausted, isAccountUnavailable } = require('./antigravityMitmService');
     // If account is disabled by user, marked as quota exhausted, or on cooldown (priority >= 90), DO NOT promote it!
-    if (existingAcc.is_active === 0 || isAccountExhausted(currentEmail) || existingAcc.priority >= 90) {
+    if (existingAcc.is_active === 0 || isAccountExhausted(currentEmail) || isAccountUnavailable(currentEmail, db) || existingAcc.priority >= 90) {
       return { changed: false, email: currentEmail };
     }
 

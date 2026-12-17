@@ -220,6 +220,15 @@ function getAccountCredentials(account, aiDb) {
   return creds;
 }
 
+function getBucketRemaining(bucket) {
+  if (!bucket) return 1;
+  if (bucket.disabled) return 0;
+  if (bucket.remainingFraction === undefined || bucket.remainingFraction === null) {
+    return bucket.resetTime ? 0 : 1;
+  }
+  return Number(bucket.remainingFraction);
+}
+
 /**
  * Evaluate Antigravity quota groups, build UI metrics, and synchronize MITM/DB cooldown state.
  */
@@ -239,7 +248,7 @@ function evaluateAntigravityQuotaGroups(groups, account = {}, aiDb = null) {
   const quotas = [];
 
   // 1. Gemini (5h)
-  const g5Rem = gemini5h ? (gemini5h.disabled ? 0 : Number(gemini5h.remainingFraction ?? 1)) : 1;
+  const g5Rem = getBucketRemaining(gemini5h);
   const g5Used = Math.max(0, 1000 - Math.round(1000 * g5Rem));
   quotas.push({
     name: 'Gemini (5h)',
@@ -250,7 +259,7 @@ function evaluateAntigravityQuotaGroups(groups, account = {}, aiDb = null) {
   });
 
   // 2. Claude & GPT (5h)
-  const p35Rem = p35h ? (p35h.disabled ? 0 : Number(p35h.remainingFraction ?? 1)) : 1;
+  const p35Rem = getBucketRemaining(p35h);
   const p35Used = Math.max(0, 1000 - Math.round(1000 * p35Rem));
   quotas.push({
     name: 'Claude & GPT (5h)',
@@ -270,7 +279,7 @@ function evaluateAntigravityQuotaGroups(groups, account = {}, aiDb = null) {
   });
 
   // 4. Gemini (Weekly)
-  const gwRem = geminiWeekly ? (geminiWeekly.disabled ? 0 : Number(geminiWeekly.remainingFraction ?? 1)) : 1;
+  const gwRem = getBucketRemaining(geminiWeekly);
   const gwUsed = Math.max(0, 1000 - Math.round(1000 * gwRem));
   quotas.push({
     name: 'Gemini (Weekly)',
@@ -281,7 +290,7 @@ function evaluateAntigravityQuotaGroups(groups, account = {}, aiDb = null) {
   });
 
   // 5. Claude & GPT (Weekly)
-  const pwRem = p3Weekly ? (p3Weekly.disabled ? 0 : Number(p3Weekly.remainingFraction ?? 1)) : 1;
+  const pwRem = getBucketRemaining(p3Weekly);
   const pwUsed = Math.max(0, 1000 - Math.round(1000 * pwRem));
   quotas.push({
     name: 'Claude & GPT (Weekly)',
@@ -291,6 +300,53 @@ function evaluateAntigravityQuotaGroups(groups, account = {}, aiDb = null) {
     resetTime: formatRelativeTime(p3Weekly?.resetTime)
   });
 
+  // Build raw ISO-timestamp quota array for DB persistence (so getActiveQuotaResetUntilMs reads exact resetTime)
+  const persistedQuotas = [];
+  if (geminiWeekly) {
+    persistedQuotas.push({
+      name: 'Gemini Models (Weekly)',
+      window: 'Weekly',
+      remainingPercentage: Math.round(gwRem * 100),
+      resetTime: geminiWeekly.resetTime || null,
+      disabled: Boolean(geminiWeekly.disabled)
+    });
+  }
+  if (gemini5h) {
+    persistedQuotas.push({
+      name: 'Gemini Models (5h)',
+      window: '5h',
+      remainingPercentage: Math.round(g5Rem * 100),
+      resetTime: gemini5h.resetTime || null,
+      disabled: Boolean(gemini5h.disabled)
+    });
+  }
+  if (p3Weekly) {
+    persistedQuotas.push({
+      name: 'Claude and GPT models (Weekly)',
+      window: 'Weekly',
+      remainingPercentage: Math.round(pwRem * 100),
+      resetTime: p3Weekly.resetTime || null,
+      disabled: Boolean(p3Weekly.disabled)
+    });
+  }
+  if (p35h) {
+    persistedQuotas.push({
+      name: 'Claude and GPT models (5h)',
+      window: '5h',
+      remainingPercentage: Math.round(p35Rem * 100),
+      resetTime: p35h.resetTime || null,
+      disabled: Boolean(p35h.disabled)
+    });
+  }
+
+  const persistQuotasToDb = () => {
+    if (!aiDb || !account?.id || persistedQuotas.length === 0) return;
+    try {
+      aiDb.prepare('UPDATE provider_accounts SET quotas = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(JSON.stringify(persistedQuotas), account.id);
+    } catch (_) {}
+  };
+
   // Sync cooldown strictly across BOTH 5h & Weekly windows
   const effectiveGeminiRem = Math.min(g5Rem, gwRem);
   const effectiveP3Rem = Math.min(p35Rem, pwRem);
@@ -299,8 +355,19 @@ function evaluateAntigravityQuotaGroups(groups, account = {}, aiDb = null) {
     try {
       const { clearAccountExhausted, markAccountExhausted } = require('./antigravityMitmService');
       if (effectiveGeminiRem <= 0.01) {
-        // Either 5h or Weekly Gemini quota is exhausted -> proactively mark exhausted and demote in DB
-        markAccountExhausted(account.email, false);
+        // Compute real resetTime from exhausted Gemini buckets
+        const nowMs = Date.now();
+        let maxResetMs = 0;
+        for (const [b, rem] of [[gemini5h, g5Rem], [geminiWeekly, gwRem]]) {
+          if (b && rem <= 0.01 && b.resetTime) {
+            const ms = Date.parse(b.resetTime);
+            if (Number.isFinite(ms) && ms > nowMs && ms > maxResetMs) {
+              maxResetMs = ms;
+            }
+          }
+        }
+        markAccountExhausted(account.email, false, maxResetMs > nowMs ? maxResetMs : null);
+        persistQuotasToDb();
         if (aiDb && account.id) {
           try {
             const row = aiDb.prepare('SELECT priority FROM provider_accounts WHERE id = ?').get(account.id);
@@ -311,8 +378,11 @@ function evaluateAntigravityQuotaGroups(groups, account = {}, aiDb = null) {
           } catch (_) {}
         }
       } else if (effectiveGeminiRem > 0.05 && effectiveP3Rem > 0.05) {
-        // Only clear cooldown when BOTH 5h & Weekly Gemini and Claude/GPT buckets have capacity
+        // Persist healthy quotas BEFORE clearing cooldown so stale 0% entries do not block recovery
+        persistQuotasToDb();
         clearAccountExhausted(account.email);
+      } else {
+        persistQuotasToDb();
       }
     } catch (_) {}
   }

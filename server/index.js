@@ -129,10 +129,16 @@ function startServer(port, host) {
       console.log(`📡 OpenAI-Compatible API: http://localhost:${actualPort}/v1`);
       console.log(`🌐 Dashboard: http://localhost:${actualPort}\n`);
 
-      // Khoi dong MITM Proxy cong 443 neu da duoc nguoi dung cau hinh hosts truoc do
+      // Khoi dong lai MITM Proxy neu hosts dang bat hoac nguoi dung da bat mitmAutoEnable truoc do
       try {
-        if (antigravityMitmService.isHostsConfigured()) {
-          antigravityMitmService.startMitmServer();
+        if (antigravityMitmService.isHostsConfigured() || antigravityMitmService.isMitmAutoEnableConfigured()) {
+          Promise.resolve(antigravityMitmService.enableMitmAll()).then((res) => {
+            if (res && !res.hostsConfigured) {
+              console.warn('[Brakthroonam Router] ⚠️ MITM port 443 started, but hosts file needs Admin/UAC. Open Settings -> Enable MITM.');
+            }
+          }).catch((err) => {
+            console.warn('[Brakthroonam Router] Warning starting MITM background:', err.message);
+          });
         }
       } catch (err) {
         console.warn('[Brakthroonam Router] Warning starting MITM background:', err.message);

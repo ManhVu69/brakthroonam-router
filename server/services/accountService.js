@@ -389,8 +389,9 @@ function getActiveAccountsForProvider(provider, model = null) {
     : `('${provider}')`;
 
   let isAccountExhausted = () => false;
+  let getActiveQuotaResetUntilMs = () => 0;
   try {
-    ({ isAccountExhausted } = require('./antigravityMitmService'));
+    ({ isAccountExhausted, getActiveQuotaResetUntilMs } = require('./antigravityMitmService'));
   } catch (_) {}
 
   recoverStaleDemotedAccountsForProvider(db, provider);
@@ -401,9 +402,11 @@ function getActiveAccountsForProvider(provider, model = null) {
     ORDER BY priority ASC, last_used_at ASC
   `).all();
 
+  const nowMs = Date.now();
   const healthy = accounts.filter((acc) => {
     if ((acc.priority || 1) >= 90) return false;
     if (isGeminiGroup && acc.email && isAccountExhausted(acc.email)) return false;
+    if (isGeminiGroup && typeof getActiveQuotaResetUntilMs === 'function' && getActiveQuotaResetUntilMs(acc, nowMs) > nowMs) return false;
     return true;
   });
 
