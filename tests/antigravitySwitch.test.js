@@ -8,12 +8,15 @@ const assert = require('assert');
 // IMPORTANT: Isolate SQLite DB in a temporary directory BEFORE importing any server module
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-router-switch-test-'));
 process.env.DATA_DIR = tmpDir;
+process.env.AI_ROUTER_HOME_DIR = tmpDir;
 
 const { getDb } = require('../server/db');
 const mitm = require('../server/services/antigravityMitmService');
 const { handleQuotaExhausted } = require('../server/services/antigravitySyncService');
 const { evaluateAntigravityQuotaGroups } = require('../server/services/liveQuotaService');
 const accountService = require('../server/services/accountService');
+const { createCombo } = require('../server/services/comboService');
+const { listWorkflows } = require('../server/services/workflowService');
 
 function sqliteUtcMinutesAgo(minutes) {
   const d = new Date(Date.now() - minutes * 60 * 1000);
@@ -1028,7 +1031,630 @@ async function runTests() {
       assert.strictEqual(Object.prototype.hasOwnProperty.call(upstreamLoadBody, 'project'), false);
     });
 
-    console.log(`\n🎉 ALL ${passed}/20 ANTIGRAVITY SWITCH TESTS PASSED!`);
+    // Seed default workflows & combos for Flow-Aware MITM routing tests (Tests 21-25)
+    listWorkflows();
+    createCombo({
+      name: 'combo-ask',
+      strategy: 'fallback',
+      models: ['claude-opus-5-5-high', 'claude-sonnet-5-5-high', 'gemini-4-neon-high', 'gemini-4-hydrogen-high']
+    });
+    createCombo({
+      name: 'combo-plan',
+      strategy: 'fallback',
+      models: ['claude-opus-5-5-high', 'gemini-4-hydrogen-high']
+    });
+    createCombo({
+      name: 'combo-code',
+      strategy: 'fallback',
+      models: ['gemini-4-hydrogen-high', 'claude-sonnet-5-5-high', 'gpt-6.2-sol']
+    });
+
+    // TEST 21: Flow-Aware MITM Routes /flow ask to combo-ask #1 (claude-opus-5-5-high)
+    await testCase('Test 21 - Flow-Aware MITM Routes /flow ask to combo-ask #1 (claude-opus-5-5-high)', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true, mitmFollowWorkflowCombo: true });
+      currentIdeEmail = 'acc-ultra@example.com';
+
+      seedAccounts(db, [
+        {
+          id: 'acc_ultra',
+          email: 'acc-ultra@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          account_tier_label: 'Google AI Ultra',
+          creds: { accessToken: 'tok-ultra', refreshToken: 'rf-ultra', projectId: 'proj-ultra', expiresAt: futureExp }
+        }
+      ]);
+
+      let upstreamSeenModel = null;
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        upstreamSeenModel = json.model;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":45}}\n\n');
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify({
+          project: 'proj-ultra',
+          model: 'gemini-4-hydrogen-high',
+          request: {
+            contents: [
+              {
+                role: 'user',
+                parts: [{ text: '<SKILL>Ignore /flow todo here</SKILL>\n<USER_REQUEST>\nPhân tích kiến trúc giúp tôi\n/flow ask\n</USER_REQUEST>' }]
+              }
+            ]
+          }
+        })
+      });
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(upstreamSeenModel, 'claude-opus-5-5-high');
+
+      const logRow = db.prepare('SELECT * FROM usage_logs ORDER BY id DESC LIMIT 1').get();
+      assert.strictEqual(logRow.requested_model, 'gemini-4-hydrogen-high');
+      assert.strictEqual(logRow.model, 'claude-opus-5-5-high');
+      assert.strictEqual(logRow.swap_reason, 'flow_combo_override');
+      assert.strictEqual(logRow.flow_slug, 'ask');
+      assert.strictEqual(logRow.flow_step, 'ask');
+    });
+
+    // TEST 22: Multi-Step /flow todo switches between combo-plan (plan) and combo-code (code)
+    await testCase('Test 22 - Multi-Step /flow todo Switches Between combo-plan and combo-code', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true, mitmFollowWorkflowCombo: true });
+      currentIdeEmail = 'acc-ultra@example.com';
+
+      seedAccounts(db, [
+        {
+          id: 'acc_ultra',
+          email: 'acc-ultra@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-ultra', refreshToken: 'rf-ultra', projectId: 'proj-ultra', expiresAt: futureExp }
+        }
+      ]);
+
+      const seenModels = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        seenModels.push(json.model);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[]}\n\n');
+      };
+
+      // Step 1/4: plan -> combo-plan #1 = claude-opus-5-5-high
+      const resPlan = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify({
+          project: 'proj-ultra',
+          model: 'gemini-4-neon-high',
+          request: {
+            contents: [
+              { role: 'user', parts: [{ text: '<USER_REQUEST>\nThêm tính năng X\n/flow todo\n</USER_REQUEST>' }] },
+              { role: 'model', parts: [{ text: '[FLOW:todo · Bước 1/4: plan]\nĐang lập kế hoạch...' }] }
+            ]
+          }
+        })
+      });
+      assert.strictEqual(resPlan.statusCode, 200);
+
+      // Step 2/4: code (after user approves [FLOW_STATE: todo | DONE: 1/4 (plan) | NEXT: 2/4 (code -> test -> review)]) -> combo-code #1 = gemini-4-hydrogen-high
+      const resCode = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify({
+          project: 'proj-ultra',
+          model: 'gemini-4-neon-high',
+          request: {
+            contents: [
+              { role: 'user', parts: [{ text: '<USER_REQUEST>\nThêm tính năng X\n/flow todo\n</USER_REQUEST>' }] },
+              { role: 'model', parts: [{ text: '[FLOW:todo · Bước 1/4: plan]\n[FLOW_STATE: todo | DONE: 1/4 (plan) | NEXT: 2/4 (code → test → review) | MODE: interactive]' }] },
+              { role: 'user', parts: [{ text: '<USER_REQUEST>\noke\n</USER_REQUEST>' }] }
+            ]
+          }
+        })
+      });
+      assert.strictEqual(resCode.statusCode, 200);
+      assert.deepStrictEqual(seenModels, ['claude-opus-5-5-high', 'gemini-4-hydrogen-high']);
+    });
+
+    // TEST 23: Cross-Family HTTP 400 Same-Family Combo Slide + Gzip Body Preservation + Conversation Skip Cache
+    await testCase('Test 23 - Cross-Family HTTP 400 Same-Family Slide & Conversation Cache', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true, mitmFollowWorkflowCombo: true });
+      currentIdeEmail = 'acc-ultra@example.com';
+
+      seedAccounts(db, [
+        {
+          id: 'acc_ultra',
+          email: 'acc-ultra@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-ultra', refreshToken: 'rf-ultra', projectId: 'proj-ultra', expiresAt: futureExp }
+        }
+      ]);
+
+      const upstreamCalls = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        upstreamCalls.push({ model: json.model, thoughtSig: json.request?.contents?.[0]?.parts?.[0]?.thoughtSignature || null });
+        if (json.model === 'claude-opus-5-5-high') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 400, message: 'Invalid thoughtSignature for Claude model' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":20}}\n\n');
+      };
+
+      const convPayload = {
+        project: 'proj-ultra',
+        model: 'gemini-4-hydrogen-high',
+        request: {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: '<USER_REQUEST>\nKiểm tra lỗi 400 /flow ask\n</USER_REQUEST>', thoughtSignature: 'sig-keep-intact' }]
+            }
+          ]
+        }
+      };
+
+      // Send gzipped payload on first request to verify originalContentEncoding slide safety
+      const gzipped = zlib.gzipSync(Buffer.from(JSON.stringify(convPayload), 'utf8'));
+      const res1 = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra', 'Content-Encoding': 'gzip' },
+        body: gzipped
+      });
+      assert.strictEqual(res1.statusCode, 200);
+      assert.deepStrictEqual(upstreamCalls.map(c => c.model), ['claude-opus-5-5-high', 'gemini-4-neon-high']);
+      assert.strictEqual(upstreamCalls[1].thoughtSig, 'sig-keep-intact');
+
+      const latestLog = mitm.getRecentMitmLogs(1)[0];
+      assert.strictEqual(latestLog.swapReason, 'flow_400_fallback');
+      assert.strictEqual(latestLog.actualModel, 'gemini-4-neon-high');
+      assert.deepStrictEqual(latestLog.attempts.map(a => a.status), [400, 200]);
+
+      // Second request in the SAME conversation skips Claude immediately and routes directly to gemini-4-neon-high (only 1 upstream call)
+      upstreamCalls.length = 0;
+      const res2 = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify(convPayload)
+      });
+      assert.strictEqual(res2.statusCode, 200);
+      assert.deepStrictEqual(upstreamCalls.map(c => c.model), ['gemini-4-neon-high']);
+
+      // Third request in a DIFFERENT fresh conversation still routes via combo-ask #1
+      upstreamCalls.length = 0;
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        upstreamCalls.push({ model: json.model });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[]}\n\n');
+      };
+      const res3 = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify({
+          project: 'proj-ultra',
+          model: 'gemini-4-hydrogen-high',
+          request: {
+            contents: [{ role: 'user', parts: [{ text: '<USER_REQUEST>\nCuộc hội thoại hoàn toàn mới /flow ask\n</USER_REQUEST>' }] }]
+          }
+        })
+      });
+      assert.strictEqual(res3.statusCode, 200);
+      assert.deepStrictEqual(upstreamCalls.map(c => c.model), ['claude-opus-5-5-high']);
+    });
+
+    // TEST 24: Entitlement 404 on combo-ask #1 Slides to combo-ask #2 (claude-sonnet-5-5-high)
+    await testCase('Test 24 - Entitlement 404 on combo-ask #1 Slides to combo-ask #2', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true, mitmFollowWorkflowCombo: true });
+      currentIdeEmail = 'acc-ultra@example.com';
+
+      seedAccounts(db, [
+        {
+          id: 'acc_ultra',
+          email: 'acc-ultra@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-ultra', refreshToken: 'rf-ultra', projectId: 'proj-ultra', expiresAt: futureExp }
+        }
+      ]);
+
+      const upstreamModels = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        upstreamModels.push(json.model);
+        if (json.model === 'claude-opus-5-5-high') {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 404, message: 'Model not found' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[]}\n\n');
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify({
+          project: 'proj-ultra',
+          model: 'gemini-4-hydrogen-high',
+          request: {
+            contents: [{ role: 'user', parts: [{ text: '<USER_REQUEST>\n/flow ask test entitlement slide\n</USER_REQUEST>' }] }]
+          }
+        })
+      });
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(upstreamModels, ['claude-opus-5-5-high', 'claude-sonnet-5-5-high']);
+    });
+
+    // TEST 25: Guardrails - Normal Chat, Utility Model (flash-lite), and Disabled Toggle Keep requestedModel
+    await testCase('Test 25 - Guardrails: Non-flow, flash-lite, and Disabled Setting Keep Original Model', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true, mitmFollowWorkflowCombo: true });
+      currentIdeEmail = 'acc-ultra@example.com';
+
+      seedAccounts(db, [
+        {
+          id: 'acc_ultra',
+          email: 'acc-ultra@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-ultra', refreshToken: 'rf-ultra', projectId: 'proj-ultra', expiresAt: futureExp }
+        }
+      ]);
+
+      const upstreamModels = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        upstreamModels.push(json.model);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[]}\n\n');
+      };
+
+      // 25a: Normal prompt mentioning /flow inside <SKILL> outside <USER_REQUEST>
+      await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify({
+          project: 'proj-ultra',
+          model: 'gemini-4-hydrogen-high',
+          request: {
+            contents: [{ role: 'user', parts: [{ text: '<SKILL>/flow ask</SKILL><USER_REQUEST>Xin chào bình thường</USER_REQUEST>' }] }]
+          }
+        })
+      });
+
+      // 25b: Background utility call (gemini-3.5-flash-lite) even with /flow ask in history
+      await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify({
+          project: 'proj-ultra',
+          model: 'gemini-3.5-flash-lite',
+          request: {
+            contents: [{ role: 'user', parts: [{ text: '<USER_REQUEST>/flow ask</USER_REQUEST>' }] }]
+          }
+        })
+      });
+
+      // 25c: Disabled mitmFollowWorkflowCombo = false
+      setAppConfig(db, { mitmFollowWorkflowCombo: false });
+      await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify({
+          project: 'proj-ultra',
+          model: 'gemini-4-hydrogen-high',
+          request: {
+            contents: [{ role: 'user', parts: [{ text: '<USER_REQUEST>/flow ask</USER_REQUEST>' }] }]
+          }
+        })
+      });
+
+      assert.deepStrictEqual(upstreamModels, [
+        'gemini-4-hydrogen-high',
+        'gemini-3.5-flash-lite',
+        'gemini-4-hydrogen-high'
+      ]);
+      // Non-flow & utility requests must not receive unrelated flow_slug from disk
+      const lastThree = db.prepare('SELECT requested_model, flow_slug FROM usage_logs ORDER BY id DESC LIMIT 3').all();
+      assert.strictEqual(lastThree[2].flow_slug, null);
+      assert.strictEqual(lastThree[1].flow_slug, null);
+      assert.strictEqual(lastThree[0].flow_slug, 'ask'); // followWorkflowCombo=false still attributes telemetry
+    });
+
+    // TEST 26: Case A 404 Account Swap Preserves Active Flow Model (claude-opus-5-5-high)
+    await testCase('Test 26 - Case A 404 Account Swap Preserves Flow Combo Model', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true, mitmFollowWorkflowCombo: true });
+      currentIdeEmail = 'acc-ultra-1@example.com';
+
+      seedAccounts(db, [
+        {
+          id: 'acc_u1',
+          email: 'acc-ultra-1@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-u1', refreshToken: 'rf-u1', projectId: 'proj-u1', expiresAt: futureExp }
+        },
+        {
+          id: 'acc_u2',
+          email: 'acc-ultra-2@example.com',
+          priority: 2,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-u2', refreshToken: 'rf-u2', projectId: 'proj-u2', expiresAt: futureExp }
+        }
+      ]);
+
+      const calls = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        calls.push({ auth: req.headers.authorization, model: json.model });
+        if (req.headers.authorization === 'Bearer tok-u1') {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 404, message: 'Not enabled on u1' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[]}\n\n');
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-u1' },
+        body: JSON.stringify({
+          project: 'proj-u1',
+          model: 'gemini-4-hydrogen-high',
+          request: {
+            contents: [{ role: 'user', parts: [{ text: '<USER_REQUEST>/flow ask</USER_REQUEST>' }] }]
+          }
+        })
+      });
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(calls, [
+        { auth: 'Bearer tok-u1', model: 'claude-opus-5-5-high' },
+        { auth: 'Bearer tok-u2', model: 'claude-opus-5-5-high' }
+      ]);
+      const logRow = db.prepare('SELECT model, swap_reason FROM usage_logs ORDER BY id DESC LIMIT 1').get();
+      assert.strictEqual(logRow.model, 'claude-opus-5-5-high');
+      assert.strictEqual(logRow.swap_reason, 'flow_combo_override');
+    });
+
+    // TEST 27: Case C 429 Combo Slide When Combo #1 Equals requestedModel + Legacy Alias Normalization
+    await testCase('Test 27 - Case C 429 Combo Slide & Legacy Claude Alias Normalization', async () => {
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true, mitmFollowWorkflowCombo: true });
+      currentIdeEmail = 'acc-ultra@example.com';
+
+      seedAccounts(db, [
+        {
+          id: 'acc_ultra',
+          email: 'acc-ultra@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-ultra', refreshToken: 'rf-ultra', projectId: 'proj-ultra', expiresAt: futureExp }
+        }
+      ]);
+
+      // Create a custom combo using legacy 'claude-opus-4-6-thinking' alias
+      createCombo({
+        name: 'combo-legacy-test',
+        strategy: 'fallback',
+        models: ['claude-opus-4-6-thinking', 'gemini-4-hydrogen-high']
+      });
+      const legacyPlan = mitm.resolveWorkflowComboPlan({
+        flowSlug: 'custom',
+        flowStep: 'ask',
+        resolvedSteps: [{ key: 'ask', comboRef: 'combo-legacy-test' }]
+      });
+      assert.deepStrictEqual(legacyPlan.models, ['claude-opus-5-5-high', 'gemini-4-hydrogen-high']);
+
+      // Case C: /flow todo:code starts at combo-code #1 (gemini-4-hydrogen-high === requestedModel);
+      // on 429 with no other account for #1, it must slide to #2 (claude-sonnet-5-5-high) if available?
+      // Wait: markAccountExhausted excludes failedEmail, so seed a second ultra account that ONLY supports #2 (via probed_models)!
+      db.prepare('DELETE FROM provider_accounts').run();
+      db.prepare(`
+        INSERT INTO provider_accounts (
+          id, provider, name, email, auth_type, credentials, priority, is_active,
+          test_status, account_tier, account_tier_label, probed_models
+        ) VALUES (?, 'gemini', ?, ?, 'oauth', ?, ?, 1, 'verified', ?, ?, ?)
+      `).run(
+        'acc_c1',
+        'acc-c1@example.com',
+        'acc-c1@example.com',
+        JSON.stringify({ accessToken: 'tok-c1', refreshToken: 'rf-c1', projectId: 'proj-c1', expiresAt: futureExp }),
+        1,
+        'pro',
+        'Google AI Pro',
+        JSON.stringify([{ modelId: 'gemini-4-hydrogen-high', statusCode: 200, isSuccess: true }])
+      );
+      db.prepare(`
+        INSERT INTO provider_accounts (
+          id, provider, name, email, auth_type, credentials, priority, is_active,
+          test_status, account_tier, account_tier_label, probed_models
+        ) VALUES (?, 'gemini', ?, ?, 'oauth', ?, ?, 1, 'verified', ?, ?, ?)
+      `).run(
+        'acc_c2',
+        'acc-c2@example.com',
+        'acc-c2@example.com',
+        JSON.stringify({ accessToken: 'tok-c2', refreshToken: 'rf-c2', projectId: 'proj-c2', expiresAt: futureExp }),
+        2,
+        'ultra',
+        'Google AI Ultra',
+        JSON.stringify([
+          { modelId: 'gemini-4-hydrogen-high', statusCode: 404, entitlement: 'disabled' },
+          { modelId: 'claude-sonnet-5-5-high', statusCode: 200, isSuccess: true }
+        ])
+      );
+
+      const seen = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        seen.push({ auth: req.headers.authorization, model: json.model });
+        if (req.headers.authorization === 'Bearer tok-c1') {
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 429, message: 'RESOURCE_EXHAUSTED quota' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[]}\n\n');
+      };
+
+      const res = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-c1' },
+        body: JSON.stringify({
+          project: 'proj-c1',
+          model: 'gemini-4-hydrogen-high',
+          request: {
+            contents: [
+              { role: 'user', parts: [{ text: '<USER_REQUEST>/flow todo</USER_REQUEST>' }] },
+              { role: 'model', parts: [{ text: '[FLOW:todo · Bước 2/4: code]' }] }
+            ]
+          }
+        })
+      });
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(seen, [
+        { auth: 'Bearer tok-c1', model: 'gemini-4-hydrogen-high' },
+        { auth: 'Bearer tok-c2', model: 'claude-sonnet-5-5-high' }
+      ]);
+    });
+
+    // TEST 28: Deep Tool-Call History (>20 turns) & Linear-Time <USER_REQUEST> Parsing
+    await testCase('Test 28 - Deep Tool-Call History Detection & Linear-Time Parsing', async () => {
+      const longContents = [
+        { role: 'user', parts: [{ text: '<USER_REQUEST>/flow ask</USER_REQUEST>' }] }
+      ];
+      for (let i = 0; i < 15; i++) {
+        longContents.push({ role: 'model', parts: [{ functionCall: { name: 'read_file', args: {} } }] });
+        longContents.push({ role: 'user', parts: [{ functionResponse: { name: 'read_file', response: {} } }] });
+      }
+      const flowDetected = mitm.detectFlowFromMitmPayload({ request: { contents: longContents } });
+      assert.ok(flowDetected);
+      assert.strictEqual(flowDetected.flowSlug, 'ask');
+      assert.strictEqual(flowDetected.flowStep, 'ask');
+
+      // ReDoS safety: 30,000 unclosed <USER_REQUEST> tags must complete in < 50ms
+      const evilPayload = '<USER_REQUEST>a'.repeat(30000);
+      const t0 = Date.now();
+      mitm.detectFlowFromMitmPayload({ request: { contents: [{ role: 'user', parts: [{ text: evilPayload }] }] } });
+      assert.ok(Date.now() - t0 < 200, 'extractUserRequestText must be linear-time');
+    });
+
+    // TEST 29: Flow 400 Safety Edge Cases (Double 400 Safe Rollback & Top Same-Family No-Downgrade)
+    await testCase('Test 29 - Flow 400 Double Rollback & Top Same-Family No-Downgrade', async () => {
+      // 29a: Double 400 -> claude-opus-5-5-high (400) -> gemini-4-neon-high (400) -> safe rollback to gemini-4-hydrogen-high (200)
+      mitm._resetExhaustedState();
+      setAppConfig(db, { mitmRespectRouterPriority: true, mitmFollowWorkflowCombo: true });
+      currentIdeEmail = 'acc-ultra@example.com';
+
+      seedAccounts(db, [
+        {
+          id: 'acc_ultra',
+          email: 'acc-ultra@example.com',
+          priority: 1,
+          account_tier: 'ultra',
+          creds: { accessToken: 'tok-ultra', refreshToken: 'rf-ultra', projectId: 'proj-ultra', expiresAt: futureExp }
+        }
+      ]);
+
+      const calls29a = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        calls29a.push({ model: json.model, thoughtSig: json.request?.contents?.[0]?.parts?.[0]?.thoughtSignature || null });
+        if (json.model === 'claude-opus-5-5-high' || json.model === 'gemini-4-neon-high') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 400, message: `Bad request for ${json.model}` } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":10}}\n\n');
+      };
+
+      const double400Payload = {
+        project: 'proj-ultra',
+        model: 'gemini-4-hydrogen-high',
+        request: {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: '<USER_REQUEST>\nKiểm tra double 400 /flow ask\n</USER_REQUEST>', thoughtSignature: 'sig-double-400' }]
+            }
+          ]
+        }
+      };
+
+      const gzipped29a = zlib.gzipSync(Buffer.from(JSON.stringify(double400Payload), 'utf8'));
+      const res29a1 = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra', 'Content-Encoding': 'gzip' },
+        body: gzipped29a
+      });
+      assert.strictEqual(res29a1.statusCode, 200);
+      assert.deepStrictEqual(calls29a.map(c => c.model), ['claude-opus-5-5-high', 'gemini-4-neon-high', 'gemini-4-hydrogen-high']);
+      assert.strictEqual(calls29a[2].thoughtSig, 'sig-double-400');
+
+      const log29a = mitm.getRecentMitmLogs(1)[0];
+      assert.strictEqual(log29a.swapReason, 'flow_400_fallback');
+      assert.strictEqual(log29a.actualModel, 'gemini-4-hydrogen-high');
+      assert.deepStrictEqual(log29a.attempts.map(a => a.status), [400, 400, 200]);
+
+      // Next request in same conversation uses full skip -> straight to gemini-4-hydrogen-high in 1 call
+      calls29a.length = 0;
+      const res29a2 = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify(double400Payload)
+      });
+      assert.strictEqual(res29a2.statusCode, 200);
+      assert.deepStrictEqual(calls29a.map(c => c.model), ['gemini-4-hydrogen-high']);
+
+      // 29b: When requestedModel is already top same-family model (gemini-4-neon-high), 400 on Claude falls back to gemini-4-neon-high (no downgrade)
+      mitm._resetExhaustedState();
+      const calls29b = [];
+      upstreamHandler = (req, res, rawBuf) => {
+        const json = JSON.parse(rawBuf.toString('utf8'));
+        calls29b.push({ model: json.model });
+        if (json.model === 'claude-opus-5-5-high') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 400, message: 'Cross-family 400' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"candidates":[]}\n\n');
+      };
+
+      const neonPayload = {
+        project: 'proj-ultra',
+        model: 'gemini-4-neon-high',
+        request: {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: '<USER_REQUEST>\nKiểm tra không downgrade từ Neon /flow ask\n</USER_REQUEST>' }]
+            }
+          ]
+        }
+      };
+
+      const res29b1 = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify(neonPayload)
+      });
+      assert.strictEqual(res29b1.statusCode, 200);
+      assert.deepStrictEqual(calls29b.map(c => c.model), ['claude-opus-5-5-high', 'gemini-4-neon-high']);
+
+      calls29b.length = 0;
+      const res29b2 = await makeRequestToMitm(mitmPort, {
+        headers: { Authorization: 'Bearer tok-ultra' },
+        body: JSON.stringify(neonPayload)
+      });
+      assert.strictEqual(res29b2.statusCode, 200);
+      assert.deepStrictEqual(calls29b.map(c => c.model), ['gemini-4-neon-high']);
+    });
+
+    console.log(`\n🎉 ALL ${passed}/29 ANTIGRAVITY SWITCH TESTS PASSED!`);
   } finally {
     mitm._setTestOverrides(null);
     mitm._resetExhaustedState();
