@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import {
   Settings, Save, Check, RefreshCw, Zap, Shield,
   HardDrive, Trash2, Wifi, Sliders, Terminal,
-  AlertTriangle, RotateCcw, Globe, ShieldCheck, Power,
+  AlertTriangle, RotateCcw, ShieldCheck, Power,
   Radio, KeyRound, Plus, Copy, Eye, EyeOff, ArrowUpRight,
   CheckCircle2, Sparkles, Sun, Moon, Monitor
 } from 'lucide-react';
@@ -694,7 +694,11 @@ export default function SettingsView({ status, onStatusChange }) {
                             : 'is-muted'
                     }`}
                   >
-                    <Globe size={18} />
+                    <img
+                      src="/brand/antigravity-icon.png"
+                      alt="Google Antigravity"
+                      className="settings-ide-brand-img"
+                    />
                   </div>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div className="settings-ide-title-row">
@@ -762,7 +766,7 @@ export default function SettingsView({ status, onStatusChange }) {
                       disabled={mitmLoading}
                     >
                       <Power size={14} />
-                      <span>{mitmLoading ? 'Đang xử lý...' : 'Tắt Proxy & Trả mạng gốc'}</span>
+                      <span>{mitmLoading ? 'Đang xử lý...' : 'Tắt Proxy'}</span>
                     </button>
                   ) : (
                     <button
@@ -772,7 +776,7 @@ export default function SettingsView({ status, onStatusChange }) {
                       disabled={mitmLoading}
                     >
                       <Zap size={14} />
-                      <span>{mitmLoading ? 'Đang cấu hình...' : 'Kích hoạt 1-Click'}</span>
+                      <span>{mitmLoading ? 'Đang cấu hình...' : 'Kích hoạt'}</span>
                     </button>
                   )}
                 </div>
@@ -782,7 +786,7 @@ export default function SettingsView({ status, onStatusChange }) {
                 <div className="settings-ide-alert">
                   <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
                   <span>
-                    File hosts đang trỏ cloudcode-pa về 127.0.0.1 nhưng cổng 443 chưa lắng nghe — Antigravity sẽ báo lỗi mạng. Hãy bấm &ldquo;Bật lại cổng 443&rdquo; hoặc &ldquo;Tắt Proxy &amp; Trả mạng gốc&rdquo;.
+                    File hosts đang trỏ cloudcode-pa về 127.0.0.1 nhưng cổng 443 chưa lắng nghe — Antigravity sẽ báo lỗi mạng. Hãy bấm &ldquo;Bật lại cổng 443&rdquo; hoặc &ldquo;Tắt Proxy&rdquo;.
                   </span>
                 </div>
               )}
@@ -826,7 +830,9 @@ export default function SettingsView({ status, onStatusChange }) {
                   <div className="settings-ide-row-info">
                     <div className="settings-ide-row-title">Chính sách khi hết acc Ultra/Pro</div>
                     <div className="settings-ide-row-desc">
-                      Xử lý khi tài khoản Ultra cạn quota và chỉ còn tài khoản Pro/Free.
+                      {config.mitmFailoverPolicy === 'strict'
+                        ? 'Dừng lại và báo lỗi hết lượt (429) nếu tài khoản Ultra cạn quota — không tự động chuyển sang tài khoản Pro/Free hay hạ cấp model.'
+                        : 'Tự động hạ xuống tài khoản Pro/Free hoặc model nhẹ hơn trong Combo dự phòng để giữ mạch công việc không bị gián đoạn.'}
                     </div>
                   </div>
                   <div className="settings-ide-row-control">
@@ -905,11 +911,13 @@ export default function SettingsView({ status, onStatusChange }) {
                   </div>
                 </div>
 
-                <div className="settings-ide-row">
+                <div className={`settings-ide-row ${config.mitmFailoverPolicy === 'strict' ? 'is-disabled' : ''}`}>
                   <div className="settings-ide-row-info">
                     <div className="settings-ide-row-title">Combo Fallback cho MITM</div>
                     <div className="settings-ide-row-desc">
-                      Khi Smart Downgrade kích hoạt, ưu tiên trượt qua chuỗi model trong Combo này trước.
+                      {config.mitmFailoverPolicy === 'strict'
+                        ? 'Vô hiệu hóa khi đang ở Strict Mode (chỉ khả dụng với Smart Downgrade).'
+                        : 'Khi Smart Downgrade kích hoạt, ưu tiên trượt qua chuỗi model trong Combo này trước.'}
                     </div>
                   </div>
                   <div className="settings-ide-row-control">
@@ -918,6 +926,7 @@ export default function SettingsView({ status, onStatusChange }) {
                         size="md"
                         className="mono-text"
                         menuAlign="right"
+                        disabled={config.mitmFailoverPolicy === 'strict'}
                         ariaLabel="Combo Fallback cho Antigravity MITM"
                         value={config.mitmFallbackCombo || ''}
                         onChange={(val) => handleSaveMitmPolicy({ mitmFallbackCombo: val })}
@@ -937,16 +946,20 @@ export default function SettingsView({ status, onStatusChange }) {
               </div>
             </section>
 
-            {/* 1B. OpenAI Codex CLI / Desktop 1-Click */}
+            {/* 1B. OpenAI Codex CLI / Desktop */}
             <section className="settings-ide-card">
               <div className="settings-ide-head">
                 <div className="settings-ide-head-left">
                   <div className={`settings-ide-icon ${codexInfo?.isConfigured ? 'is-sky' : 'is-muted'}`}>
-                    <Terminal size={18} />
+                    <img
+                      src="/brand/openai-icon.png"
+                      alt="OpenAI Codex"
+                      className="settings-ide-brand-img settings-ide-brand-img--openai"
+                    />
                   </div>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div className="settings-ide-title-row">
-                      <h2 className="settings-ide-title">OpenAI Codex CLI &amp; Desktop (1-Click)</h2>
+                      <h2 className="settings-ide-title">OpenAI Codex CLI &amp; Desktop</h2>
                       <span
                         className={`settings-ide-badge ${
                           codexInfo?.isConfigured
@@ -998,8 +1011,8 @@ export default function SettingsView({ status, onStatusChange }) {
                       {codexLoading
                         ? 'Đang cấu hình...'
                         : codexInfo?.isConfigured
-                          ? 'Đồng bộ lại Codex'
-                          : 'Cấu hình Codex 1-Click'}
+                          ? 'Đồng bộ lại'
+                          : 'Kích hoạt'}
                     </span>
                   </button>
                 </div>

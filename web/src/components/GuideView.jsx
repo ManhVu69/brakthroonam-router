@@ -25,7 +25,7 @@ function getClientGuides(baseUrl) {
         <>Mở <strong>Antigravity IDE</strong> và dùng bình thường — router sẽ tự xử lý việc đổi tài khoản ở nền.</>
       ],
       warning: 'Trên Windows, khi bấm bật MITM lần đầu hệ thống sẽ hỏi quyền Admin (UAC) để cài đặt kết nối cục bộ. Hãy chọn Yes/Đồng ý. Nếu không dùng Antigravity IDE nữa, bạn có thể tắt MITM trong Settings.',
-      successSignal: 'Góc dưới bên trái Sidebar hiện chấm xanh "MITM Live" (kèm thông tin tài khoản đang chạy).'
+      successSignal: 'Góc dưới bên trái Sidebar hiện chấm xanh "MITM Proxy — Live" (rê chuột để xem tài khoản và model đang chạy).'
     },
     {
       id: 'codex',
@@ -52,7 +52,7 @@ function getClientGuides(baseUrl) {
         <>Chọn tên model muốn dùng (như <code className="mono-text">gemini-2.5-pro</code>, <code className="mono-text">gpt-4o</code>, <code className="mono-text">claude-3-7-sonnet</code>) hoặc tên <strong>Combo</strong> bạn tạo.</>
       ],
       warning: null,
-      successSignal: 'Góc dưới bên trái hiện "Gateway Online" và khi gửi tin nhắn từ IDE, biểu đồ/logs sẽ nhảy số trong tab Usage & Analytics.'
+      successSignal: 'Góc dưới bên trái hiện chấm xanh "Gateway" kèm cổng cục bộ và khi gửi tin nhắn từ IDE, biểu đồ/logs sẽ nhảy số trong tab Usage & Analytics.'
     }
   ];
 }

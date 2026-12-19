@@ -1066,6 +1066,18 @@
   flex-shrink: 0;
 }
 
+.settings-ide-brand-img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+:root[data-theme="dark"] .settings-ide-brand-img--openai {
+  filter: invert(1);
+}
+
 .settings-ide-icon.is-active {
   background: var(--status-success-bg);
   color: var(--status-success-ink);
@@ -1390,6 +1402,15 @@
   gap: 20px;
   padding: 14px 0;
   border-bottom: 1px solid var(--border-subtle);
+  transition: opacity 0.15s ease;
+}
+
+.settings-ide-row.is-disabled {
+  opacity: 0.48;
+}
+
+.settings-ide-row.is-disabled .settings-ide-row-control {
+  pointer-events: none;
 }
 
 .settings-ide-row:last-child {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Radio, AlertTriangle, Sparkles, Workflow, Sun, Moon, BookOpen } from 'lucide-react';
+import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Sparkles, Workflow, Sun, Moon, BookOpen } from 'lucide-react';
 import { getStoredThemeMode, resolveEffectiveTheme, setThemeMode, subscribeThemeChanges } from '../utils/theme';
 
 export default function Sidebar({ currentTab, setCurrentTab, status }) {
@@ -88,9 +88,8 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
           <span className="sidebar-title" style={{ fontSize: '13.5px', fontWeight: 500, color: 'var(--text-main)', letterSpacing: '-0.025em', whiteSpace: 'nowrap' }}>
             Brakthroonam Router
           </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '3px', whiteSpace: 'nowrap' }}>
-            <span className="sidebar-version" style={{ fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>Gateway</span>
-            <span className="badge-tag" style={{ fontSize: 'var(--text-xs)', padding: '1px 6px', borderRadius: 'var(--radius-sm)', whiteSpace: 'nowrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', marginTop: '3px', whiteSpace: 'nowrap' }}>
+            <span className="badge-tag" style={{ fontSize: '11px', padding: '1px 6px', borderRadius: 'var(--radius-sm)', whiteSpace: 'nowrap' }}>
               v{status?.version || '1.0.0'}
             </span>
           </div>
@@ -132,184 +131,88 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
       </nav>
 
       {/* Server Status & Gateway Quick-Connect */}
-      <div className="sidebar-footer" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        {(() => {
-          const isMitmActive = Boolean(mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
-          const isMitmBroken = Boolean(mitmStatus?.hostsConfigured && !mitmStatus?.isRunning);
-          const isMitmPendingHosts = Boolean(!mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
-          const openIdeSettings = () => {
-            setCurrentTab('settings');
-            window.dispatchEvent(new CustomEvent('settings-open-section', { detail: 'ide' }));
-          };
+      <div className="sidebar-footer">
+        <div className="sidebar-status-dock">
+          {(() => {
+            const isMitmActive = Boolean(mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
+            const isMitmBroken = Boolean(mitmStatus?.hostsConfigured && !mitmStatus?.isRunning);
+            const isMitmPendingHosts = Boolean(!mitmStatus?.hostsConfigured && mitmStatus?.isRunning);
+            const openIdeSettings = () => {
+              setCurrentTab('settings');
+              window.dispatchEvent(new CustomEvent('settings-open-section', { detail: 'ide' }));
+            };
 
-          if (isMitmBroken) {
+            const act = mitmActivity;
+            const shortMail = (em) => (em ? String(em).split('@')[0] : '');
+            const tier = (act?.actualTier || mitmStatus?.priorityAccount?.tier || 'free').toLowerCase();
+            const isSwapped = act?.ideEmail && act?.actualEmail && act.ideEmail.toLowerCase() !== act.actualEmail.toLowerCase();
+
+            let rowClass = 'sidebar-status-row';
+            let dotClass = 'sidebar-status-dot';
+            let pillClass = 'sidebar-status-pill';
+            let pillText = 'OFF';
+            let tooltipText = 'Antigravity MITM Proxy đang tắt (IDE đi thẳng Google) — Nhấp để mở Settings → Kết nối IDE';
+            let onRowClick = openIdeSettings;
+
+            if (isMitmBroken) {
+              rowClass += ' sidebar-status-row--danger';
+              dotClass += ' sidebar-status-dot--danger';
+              pillClass += ' sidebar-status-pill--danger';
+              pillText = 'ERR';
+              tooltipText = 'Hosts đang trỏ 127.0.0.1 nhưng cổng :443 chưa chạy — Nhấp để sửa trong Settings';
+            } else if (isMitmPendingHosts) {
+              rowClass += ' sidebar-status-row--warning';
+              dotClass += ' sidebar-status-dot--warning';
+              pillClass += ' sidebar-status-pill--warning';
+              pillText = 'WAIT';
+              tooltipText = 'Cổng :443 đang chạy nhưng file hosts chưa trỏ 127.0.0.1 — Nhấp để mở Kết nối IDE';
+            } else if (isMitmActive) {
+              dotClass += act?.status === 'error' ? ' sidebar-status-dot--danger' : ' sidebar-status-dot--live';
+              pillClass += act?.isDowngraded ? ' sidebar-status-pill--warning' : ' sidebar-status-pill--live';
+              pillText = act?.isDowngraded ? 'Live !' : 'Live';
+              onRowClick = () => setCurrentTab('usage');
+
+              const accountInfo = act
+                ? `${isSwapped ? `${shortMail(act.ideEmail)} → ${shortMail(act.actualEmail)}` : shortMail(act.actualEmail)} • ${act.actualModel}`
+                : `#1: ${shortMail(mitmStatus?.priorityAccount?.email || mitmStatus?.currentAccount || 'None')}`;
+              const downgradeInfo = act?.isDowngraded ? ` • Hạ: ${act.requestedModel} → ${act.actualModel}` : '';
+              tooltipText = `MITM Live (${tier.toUpperCase()}) • ${accountInfo}${downgradeInfo} — Nhấp để xem Execution Trace`;
+            }
+
             return (
-              <div
-                onClick={openIdeSettings}
-                title="Hosts đang trỏ 127.0.0.1 nhưng cổng 443 chưa chạy — Bấm để sửa trong Settings"
-                style={{
-                  background: 'var(--highlight-peach)',
-                  border: 'var(--border-width) solid var(--status-danger)',
-                  borderRadius: 'var(--radius-sm)',
-                  padding: '8px 11px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '3px',
-                  fontSize: 'var(--text-xs)'
-                }}
+              <button
+                type="button"
+                className={rowClass}
+                onClick={onRowClick}
+                title={tooltipText}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: 'var(--status-danger)' }}>
-                    <AlertTriangle size={12} />
-                    <span>MITM Lỗi :443</span>
-                  </span>
-                  <span className="mono-text" style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--status-danger)', background: 'var(--bg-surface)', color: 'var(--status-danger)' }}>
-                    ERR
-                  </span>
-                </div>
-                <div style={{ color: 'var(--ink-primary)', fontSize: 'var(--text-xs)', fontWeight: 500 }}>
-                  Hosts lệch • Bấm để sửa
-                </div>
-              </div>
-            );
-          }
-
-          if (!isMitmActive) {
-            return (
-              <div
-                onClick={openIdeSettings}
-                title={
-                  isMitmPendingHosts
-                    ? 'Cổng 443 đang chạy nhưng file hosts chưa trỏ 127.0.0.1 — Bấm để mở Kết nối IDE'
-                    : 'Antigravity MITM Proxy đang tắt — Bấm để mở Kết nối IDE'
-                }
-                style={{
-                  background: isMitmPendingHosts ? 'var(--status-warning-bg)' : 'var(--bg-surface-muted)',
-                  border: `1px solid ${isMitmPendingHosts ? 'var(--status-warning-border)' : 'var(--border-subtle)'}`,
-                  borderRadius: 'var(--radius-sm)',
-                  padding: '8px 11px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '3px',
-                  fontSize: 'var(--text-xs)'
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      fontWeight: 700,
-                      color: isMitmPendingHosts ? 'var(--status-warning-ink)' : 'var(--ink-secondary)'
-                    }}
-                  >
-                    <Radio size={12} />
-                    <span>{isMitmPendingHosts ? 'MITM: Chờ Hosts' : 'MITM: Đang tắt'}</span>
-                  </span>
-                  <span
-                    className="mono-text"
-                    style={{
-                      fontSize: '10px',
-                      fontWeight: 700,
-                      padding: '1px 6px',
-                      borderRadius: 'var(--radius-sm)',
-                      border: `1px solid ${isMitmPendingHosts ? 'var(--status-warning-border)' : 'var(--border-subtle)'}`,
-                      background: 'var(--bg-surface)',
-                      color: isMitmPendingHosts ? 'var(--status-warning-ink)' : 'var(--ink-muted)'
-                    }}
-                  >
-                    {isMitmPendingHosts ? 'WAIT' : 'OFF'}
-                  </span>
-                </div>
-                <div style={{ color: isMitmPendingHosts ? 'var(--status-warning-ink)' : 'var(--ink-secondary)', fontSize: 'var(--text-xs)', fontWeight: 500 }}>
-                  {isMitmPendingHosts ? 'Cổng :443 mở • Chờ UAC Hosts' : 'IDE đi thẳng Google • Bấm bật'}
-                </div>
-              </div>
-            );
-          }
-
-          const act = mitmActivity;
-          const shortMail = (em) => (em ? String(em).split('@')[0] : '');
-          const tier = (act?.actualTier || mitmStatus?.priorityAccount?.tier || 'free').toLowerCase();
-          const tierColors = tier === 'ultra'
-            ? { bg: 'var(--highlight-peach)', fg: 'var(--ink-primary)' }
-            : tier === 'pro'
-              ? { bg: 'var(--highlight-mint)', fg: 'var(--ink-primary)' }
-              : { bg: 'var(--bg-surface)', fg: 'var(--ink-secondary)' };
-          const isStreaming = act?.status === 'streaming';
-          const isError = act?.status === 'error';
-          const isSwapped = act?.ideEmail && act?.actualEmail && act.ideEmail.toLowerCase() !== act.actualEmail.toLowerCase();
-
-          return (
-            <div
-              onClick={() => setCurrentTab('usage')}
-              title="Nhấp để xem chi tiết MITM Live Execution Trace"
-              style={{
-                background: act?.isDowngraded ? 'var(--highlight-peach)' : 'var(--bg-surface-muted)',
-                border: 'var(--border-width) solid var(--border-ink)',
-                borderRadius: 'var(--radius-sm)',
-                padding: '9px 11px',
-                cursor: 'pointer',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '4px',
-                fontSize: 'var(--text-xs)'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: isError ? 'var(--status-danger)' : 'var(--ink-primary)' }}>
-                  <Radio size={12} className={isStreaming ? 'animate-pulse' : ''} />
-                  <span>MITM Live</span>
+                <span className="sidebar-status-left">
+                  <span className={dotClass} />
+                  <span>MITM Proxy</span>
                 </span>
-                <span className="mono-text" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, padding: '1px 6px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-ink)', background: tierColors.bg, color: tierColors.fg }}>
-                  {tier.toUpperCase()}
-                </span>
-              </div>
+                <span className={pillClass}>{pillText}</span>
+              </button>
+            );
+          })()}
 
-              {act ? (
-                <>
-                  <div className="mono-text" style={{ color: 'var(--ink-primary)', fontSize: 'var(--text-xs)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {isSwapped ? `${shortMail(act.ideEmail)} → ${shortMail(act.actualEmail)}` : shortMail(act.actualEmail)}
-                  </div>
-                  <div className="mono-text" style={{ color: 'var(--ink-secondary)', fontSize: 'var(--text-xs)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{act.actualModel}</span>
-                    <span style={{ color: 'var(--ink-muted)', flexShrink: 0 }}>T{act.modelTier || 2}</span>
-                  </div>
-                  {act.isDowngraded && (
-                    <div className="mono-text" style={{ color: 'var(--status-danger)', fontSize: 'var(--text-xs)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px', marginTop: '1px' }}>
-                      <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        Hạ: {act.requestedModel} → {act.actualModel}
-                      </span>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="mono-text" style={{ color: 'var(--ink-secondary)', fontSize: 'var(--text-xs)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  #1: {shortMail(mitmStatus?.priorityAccount?.email || mitmStatus?.currentAccount || 'None')}
-                </div>
-              )}
-            </div>
-          );
-        })()}
-
-        <div className="server-status-card" onClick={handleCopyPort} title="Click để sao chép Endpoint URL">
-          <div className="server-status-header">
-            <div className="pulse-indicator">
-              <span className="pulse-dot"></span>
-              <span className="pulse-ping"></span>
-            </div>
-            <span className="server-status-text" style={{ fontSize: 'var(--text-xs)' }}>Gateway Online</span>
-            <span className="server-status-copy-hint">
-              {copied ? <Check size={13} style={{ color: 'var(--ink-primary)' }} /> : <Copy size={13} />}
+          <button
+            type="button"
+            className="sidebar-status-row"
+            onClick={handleCopyPort}
+            title={`Endpoint: http://localhost:${status?.port || 20129}/v1 — Nhấp để sao chép`}
+          >
+            <span className="sidebar-status-left">
+              <span className="pulse-indicator">
+                <span className="pulse-dot"></span>
+                <span className="pulse-ping"></span>
+              </span>
+              <span>Gateway</span>
             </span>
-          </div>
-          <div className="server-status-port" style={{ fontSize: 'var(--text-xs)' }}>
-            Port {status?.port || 20129} • /v1
-          </div>
+            <span className="sidebar-status-right">
+              <span>:{status?.port || 20129}</span>
+              {copied ? <Check size={12} style={{ color: 'var(--status-success-ink)' }} /> : <Copy size={12} />}
+            </span>
+          </button>
         </div>
       </div>
     </aside>
