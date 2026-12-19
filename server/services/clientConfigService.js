@@ -5,7 +5,9 @@ const { getDb } = require('../db');
 
 const CODEX_DIR = path.join(os.homedir(), '.codex');
 const CODEX_CONFIG_PATH = path.join(CODEX_DIR, 'config.toml');
+const CODEX_CONFIG_BACKUP_PATH = CODEX_CONFIG_PATH + '.bak';
 const CODEX_AUTH_PATH = path.join(CODEX_DIR, 'auth.json');
+const CODEX_AUTH_BACKUP_PATH = CODEX_AUTH_PATH + '.bak';
 const MASTER_API_KEY = 'sk-brakthroonam-master';
 
 /**
@@ -61,6 +63,7 @@ function getCodexStatus(port = 20129) {
       hasCorrectUrl,
       hasBrakthroonam,
       authClean,
+      hasBackup: fs.existsSync(CODEX_CONFIG_BACKUP_PATH) || fs.existsSync(CODEX_AUTH_BACKUP_PATH),
       configPath: CODEX_CONFIG_PATH,
       authPath: CODEX_AUTH_PATH,
       targetPort: port
@@ -84,10 +87,15 @@ function configureCodex(port = 20129) {
 
   ensureMasterApiKey();
 
-  // 1. Backup existing config.toml if exists
-  if (fs.existsSync(CODEX_CONFIG_PATH)) {
+  // 1. Backup existing config.toml & auth.json once if not already backed up
+  if (fs.existsSync(CODEX_CONFIG_PATH) && !fs.existsSync(CODEX_CONFIG_BACKUP_PATH)) {
     try {
-      fs.copyFileSync(CODEX_CONFIG_PATH, CODEX_CONFIG_PATH + '.bak');
+      fs.copyFileSync(CODEX_CONFIG_PATH, CODEX_CONFIG_BACKUP_PATH);
+    } catch {}
+  }
+  if (fs.existsSync(CODEX_AUTH_PATH) && !fs.existsSync(CODEX_AUTH_BACKUP_PATH)) {
+    try {
+      fs.copyFileSync(CODEX_AUTH_PATH, CODEX_AUTH_BACKUP_PATH);
     } catch {}
   }
 
@@ -147,9 +155,78 @@ Authorization = "Bearer ${MASTER_API_KEY}"
   };
 }
 
+/**
+ * Strip Brakthroonam Router entries from config.toml content
+ */
+function stripBrakthroonamFromToml(content) {
+  let cleaned = content || '';
+  cleaned = cleaned.replace(/^model_provider\s*=\s*["']brakthroonam["'][ \t]*\r?\n?/gm, '');
+  cleaned = cleaned.replace(/\[model_providers\.brakthroonam\.http_headers\][\s\S]*?(?=\n\[|$)/g, '');
+  cleaned = cleaned.replace(/\[model_providers\.brakthroonam\][\s\S]*?(?=\n\[|$)/g, '');
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim() + (cleaned.trim() ? '\n' : '');
+}
+
+/**
+ * Restore original Codex Desktop and CLI configuration
+ */
+function restoreCodex() {
+  let restoredFromBackup = false;
+
+  // 1. Restore config.toml from backup if available, otherwise strip brakthroonam
+  if (fs.existsSync(CODEX_CONFIG_BACKUP_PATH)) {
+    fs.copyFileSync(CODEX_CONFIG_BACKUP_PATH, CODEX_CONFIG_PATH);
+    try {
+      fs.unlinkSync(CODEX_CONFIG_BACKUP_PATH);
+    } catch {}
+    restoredFromBackup = true;
+
+    // Safety net: if an older version overwrote .bak with brakthroonam config, strip it
+    try {
+      const restored = fs.readFileSync(CODEX_CONFIG_PATH, 'utf8');
+      if (/^model_provider\s*=\s*["']brakthroonam["']/m.test(restored)) {
+        fs.writeFileSync(CODEX_CONFIG_PATH, stripBrakthroonamFromToml(restored), 'utf8');
+      }
+    } catch {}
+  } else if (fs.existsSync(CODEX_CONFIG_PATH)) {
+    const content = fs.readFileSync(CODEX_CONFIG_PATH, 'utf8');
+    fs.writeFileSync(CODEX_CONFIG_PATH, stripBrakthroonamFromToml(content), 'utf8');
+  }
+
+  // 2. Restore auth.json from backup if available, otherwise remove router master key
+  if (fs.existsSync(CODEX_AUTH_BACKUP_PATH)) {
+    fs.copyFileSync(CODEX_AUTH_BACKUP_PATH, CODEX_AUTH_PATH);
+    try {
+      fs.unlinkSync(CODEX_AUTH_BACKUP_PATH);
+    } catch {}
+    restoredFromBackup = true;
+  } else if (fs.existsSync(CODEX_AUTH_PATH)) {
+    try {
+      const authJson = JSON.parse(fs.readFileSync(CODEX_AUTH_PATH, 'utf8'));
+      if (authJson.OPENAI_API_KEY === MASTER_API_KEY || authJson.OPENAI_API_KEY === 'sk_brakthroonam') {
+        delete authJson.OPENAI_API_KEY;
+        if (authJson.auth_mode === 'apikey' && Object.keys(authJson).length === 1) {
+          delete authJson.auth_mode;
+        }
+        fs.writeFileSync(CODEX_AUTH_PATH, JSON.stringify(authJson, null, 2), 'utf8');
+      }
+    } catch {}
+  }
+
+  return {
+    success: true,
+    restoredFromBackup,
+    message: restoredFromBackup
+      ? 'Đã khôi phục cấu hình Codex về bản gốc!'
+      : 'Đã gỡ bỏ cấu hình Brakthroonam Router khỏi Codex!',
+    configPath: CODEX_CONFIG_PATH,
+    authPath: CODEX_AUTH_PATH
+  };
+}
+
 module.exports = {
   getCodexStatus,
   configureCodex,
+  restoreCodex,
   ensureMasterApiKey,
   MASTER_API_KEY
 };

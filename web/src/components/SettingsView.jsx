@@ -109,6 +109,7 @@ export default function SettingsView({ status, onStatusChange }) {
   const [mitmLoading, setMitmLoading] = useState(false);
   const [clientsStatus, setClientsStatus] = useState(null);
   const [codexLoading, setCodexLoading] = useState(false);
+  const [codexRestoring, setCodexRestoring] = useState(false);
   const [combos, setCombos] = useState([]);
 
   const [apiKeys, setApiKeys] = useState([]);
@@ -454,6 +455,23 @@ export default function SettingsView({ status, onStatusChange }) {
       showToast('Lỗi cấu hình Codex: ' + err.message, 'error');
     } finally {
       setCodexLoading(false);
+    }
+  };
+
+  const handleRestoreCodex = async () => {
+    try {
+      setCodexRestoring(true);
+      const res = await fetch('/api/clients/codex/restore', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Khôi phục cấu hình Codex thất bại');
+      }
+      showToast(data.message || 'Đã khôi phục cấu hình Codex gốc!');
+      await fetchClientsStatus();
+    } catch (err) {
+      showToast('Lỗi khôi phục Codex: ' + err.message, 'error');
+    } finally {
+      setCodexRestoring(false);
     }
   };
 
@@ -1017,11 +1035,22 @@ export default function SettingsView({ status, onStatusChange }) {
                 </div>
 
                 <div className="settings-ide-actions">
+                  {codexInfo?.isConfigured && (
+                    <button
+                      type="button"
+                      className="settings-ide-btn is-danger"
+                      onClick={handleRestoreCodex}
+                      disabled={codexLoading || codexRestoring}
+                    >
+                      <RotateCcw size={14} />
+                      <span>{codexRestoring ? 'Đang khôi phục...' : 'Khôi phục gốc'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`settings-ide-btn ${codexInfo?.isConfigured ? '' : 'is-primary'}`}
                     onClick={handleConfigureCodex}
-                    disabled={codexLoading}
+                    disabled={codexLoading || codexRestoring}
                   >
                     <Terminal size={14} />
                     <span>

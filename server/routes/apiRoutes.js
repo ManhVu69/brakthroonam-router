@@ -1377,6 +1377,15 @@ router.post('/clients/codex/configure', (req, res) => {
   }
 });
 
+router.post('/clients/codex/restore', (req, res) => {
+  try {
+    const result = clientConfigService.restoreCodex();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.post('/clients/antigravity/configure', async (req, res) => {
   try {
     const result = await antigravityMitmService.enableMitmAll();
