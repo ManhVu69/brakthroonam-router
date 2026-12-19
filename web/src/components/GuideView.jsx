@@ -118,6 +118,10 @@ const FAQS = [
   {
     q: 'Có cần tạo API Key trong Settings để dùng /v1 không?',
     a: 'Mặc định tùy chọn Require API Key đang tắt nên có thể điền chuỗi bất kỳ (như dummy-key) ở IDE. Nếu mở cổng LAN (0.0.0.0) cho máy khác dùng chung, hãy bật Require API Key trong Settings và tạo key riêng.'
+  },
+  {
+    q: 'Smart Downgrade và Strict Mode khác nhau thế nào?',
+    a: 'Smart Downgrade tự động hạ sang tài khoản Pro/Free hoặc thử lần lượt các model trong Combo dự phòng để giữ mạch làm việc không bị gián đoạn. Strict Mode giữ nguyên tài khoản/model đang chọn và dừng lại báo lỗi 429 khi hết lượt để đảm bảo chất lượng.'
   }
 ];
 

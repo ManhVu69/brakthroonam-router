@@ -831,8 +831,8 @@ export default function SettingsView({ status, onStatusChange }) {
                     <div className="settings-ide-row-title">Chính sách khi hết acc Ultra/Pro</div>
                     <div className="settings-ide-row-desc">
                       {config.mitmFailoverPolicy === 'strict'
-                        ? 'Dừng lại và báo lỗi hết lượt (429) nếu tài khoản Ultra cạn quota — không tự động chuyển sang tài khoản Pro/Free hay hạ cấp model.'
-                        : 'Tự động hạ xuống tài khoản Pro/Free hoặc model nhẹ hơn trong Combo dự phòng để giữ mạch công việc không bị gián đoạn.'}
+                        ? 'Giữ nguyên tài khoản/model đang chọn; báo lỗi 429 khi hết lượt.'
+                        : 'Tự động hạ sang tài khoản Pro/Free hoặc model dự phòng để không bị ngắt quãng.'}
                     </div>
                   </div>
                   <div className="settings-ide-row-control">
@@ -913,12 +913,29 @@ export default function SettingsView({ status, onStatusChange }) {
 
                 <div className={`settings-ide-row ${config.mitmFailoverPolicy === 'strict' ? 'is-disabled' : ''}`}>
                   <div className="settings-ide-row-info">
-                    <div className="settings-ide-row-title">Combo Fallback cho MITM</div>
+                    <div className="settings-ide-row-title">Combo model dự phòng</div>
                     <div className="settings-ide-row-desc">
                       {config.mitmFailoverPolicy === 'strict'
                         ? 'Vô hiệu hóa khi đang ở Strict Mode (chỉ khả dụng với Smart Downgrade).'
                         : 'Khi Smart Downgrade kích hoạt, ưu tiên trượt qua chuỗi model trong Combo này trước.'}
                     </div>
+                    {config.mitmFailoverPolicy !== 'strict' && (
+                      <div
+                        className="settings-ide-row-desc"
+                        style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginTop: '2px', fontSize: '12px' }}
+                      >
+                        <span>Thử lần lượt các model từ trên xuống theo thứ tự trong Combo.</span>
+                        <button
+                          type="button"
+                          className="settings-ide-meta-link"
+                          onClick={() => {
+                            window.location.hash = '#combos';
+                          }}
+                        >
+                          <span>Chỉnh ở tab Combos →</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <div className="settings-ide-row-control">
                     <div className="settings-ide-select-wrap">
