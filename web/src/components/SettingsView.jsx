@@ -584,7 +584,6 @@ export default function SettingsView({ status, onStatusChange }) {
   const effectivePort = status?.port || config.port || 20129;
   const endpointUrl = `http://127.0.0.1:${effectivePort}/v1`;
   const dbPathDisplay = status?.dbPath || 'data.sqlite';
-  const skillsDirDisplay = status?.skillsDir || '~/.gemini/config/skills';
   const geminiStrategyLabel = formatStrategyChipLabel(config.providerStrategies?.gemini);
   const codexStrategyLabel = formatStrategyChipLabel(config.providerStrategies?.codex);
   const isManualSaveTab = activeSection === 'network' || activeSection === 'routing';
@@ -1602,6 +1601,22 @@ export default function SettingsView({ status, onStatusChange }) {
                     Xóa toàn bộ lịch sử request &amp; thống kê token đã ghi nhận trong cơ sở dữ liệu{' '}
                     <code className="mono-text">data.sqlite</code>. Hành động này không thể hoàn tác.
                   </p>
+                  <div className="settings-diag-value-row" style={{ marginTop: '8px' }}>
+                    <code className="settings-diag-code" title={dbPathDisplay}>
+                      {dbPathDisplay}
+                    </code>
+                    {status?.dbPath && (
+                      <button
+                        type="button"
+                        className="settings-btn-icon"
+                        onClick={() => handleCopyText(status.dbPath, 'diag_db', 'Đã sao chép đường dẫn DB')}
+                        title="Sao chép đường dẫn DB"
+                        aria-label="Sao chép đường dẫn cơ sở dữ liệu"
+                      >
+                        {copiedId === 'diag_db' ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
@@ -1635,65 +1650,6 @@ export default function SettingsView({ status, onStatusChange }) {
                       <span>Dọn dẹp Logs</span>
                     </button>
                   )}
-                </div>
-              </div>
-            </div>
-
-            {/* System Diagnostics Strip */}
-            <div className="settings-diag-strip">
-              <div className="settings-diag-item">
-                <span className="settings-field-label">Gateway Endpoint</span>
-                <div className="settings-diag-value-row">
-                  <code className="settings-diag-code" title={endpointUrl}>
-                    {endpointUrl}
-                  </code>
-                  <button
-                    type="button"
-                    className="settings-btn-icon"
-                    onClick={() => handleCopyText(endpointUrl, 'diag_endpoint', 'Đã sao chép Gateway Endpoint')}
-                    title="Sao chép Endpoint URL"
-                    aria-label="Sao chép Gateway Endpoint"
-                  >
-                    {copiedId === 'diag_endpoint' ? <Check size={12} /> : <Copy size={12} />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="settings-diag-item">
-                <span className="settings-field-label">Phiên Bản</span>
-                <div className="settings-diag-value-row">
-                  <code className="settings-diag-code">
-                    Brakthroonam Router v{status?.version || '1.0.2'}
-                  </code>
-                </div>
-              </div>
-
-              <div className="settings-diag-item">
-                <span className="settings-field-label">Cơ Sở Dữ Liệu</span>
-                <div className="settings-diag-value-row">
-                  <code className="settings-diag-code" title={dbPathDisplay}>
-                    {dbPathDisplay}
-                  </code>
-                  {status?.dbPath && (
-                    <button
-                      type="button"
-                      className="settings-btn-icon"
-                      onClick={() => handleCopyText(status.dbPath, 'diag_db', 'Đã sao chép đường dẫn DB')}
-                      title="Sao chép đường dẫn DB"
-                      aria-label="Sao chép đường dẫn cơ sở dữ liệu"
-                    >
-                      {copiedId === 'diag_db' ? <Check size={12} /> : <Copy size={12} />}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="settings-diag-item">
-                <span className="settings-field-label">Thư Mục Skills</span>
-                <div className="settings-diag-value-row">
-                  <code className="settings-diag-code" title={skillsDirDisplay}>
-                    {skillsDirDisplay}
-                  </code>
                 </div>
               </div>
             </div>
