@@ -12,7 +12,7 @@
   /* Ink & Borders */
   --ink-primary: #123c32;
   --ink-secondary: #3f6056;
-  --ink-muted: #668078;
+  --ink-muted: #4f6d63;
   --border-ink: #123c32;
   --border-default: #b8c9c2;
   --border-subtle: #d4ddd8;
@@ -58,12 +58,14 @@
   --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --text-xs: 0.75rem;
+  --text-body-sm: 0.8125rem;
   --text-sm: 0.875rem;
   --text-base: 0.9375rem;
   --text-lg: 1.125rem;
   --text-xl: 1.5rem;
   --leading-tight: 1.25;
-  --leading-normal: 1.45;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.6;
   --tracking-tight: -0.02em;
   --tracking-caps: 0.07em;
 
@@ -121,7 +123,7 @@
   /* Ink & Borders */
   --ink-primary: #eef5ef;
   --ink-secondary: #a6bfb5;
-  --ink-muted: #749187;
+  --ink-muted: #8aa89e;
   --border-ink: #466b5e;
   --border-default: #355249;
   --border-subtle: #253b35;

@@ -20,9 +20,9 @@ function getClientGuides(baseUrl) {
       badge: 'Cần bật MITM',
       summary: 'Bật MITM để router tự động đổi sang tài khoản còn lượt khi bạn dùng Antigravity IDE.',
       steps: [
-        'Mở tab Provider và thêm ít nhất 1 tài khoản Google Gemini.',
-        'Mở tab Settings -> mục Kết nối IDE (hoặc bấm vào thẻ MITM ở góc dưới bên trái) để bật MITM.',
-        'Mở Antigravity IDE và dùng bình thường — router sẽ tự xử lý việc đổi tài khoản ở nền.'
+        <>Mở tab <strong>Provider</strong> và thêm ít nhất 1 tài khoản <strong>Google Gemini</strong>.</>,
+        <>Mở tab <strong>Settings → Kết nối IDE</strong> (hoặc bấm vào thẻ MITM ở góc dưới bên trái) để bật MITM.</>,
+        <>Mở <strong>Antigravity IDE</strong> và dùng bình thường — router sẽ tự xử lý việc đổi tài khoản ở nền.</>
       ],
       warning: 'Trên Windows, khi bấm bật MITM lần đầu hệ thống sẽ hỏi quyền Admin (UAC) để cài đặt kết nối cục bộ. Hãy chọn Yes/Đồng ý. Nếu không dùng Antigravity IDE nữa, bạn có thể tắt MITM trong Settings.',
       successSignal: 'Góc dưới bên trái Sidebar hiện chấm xanh "MITM Live" (kèm thông tin tài khoản đang chạy).'
@@ -33,9 +33,9 @@ function getClientGuides(baseUrl) {
       badge: '1-Click',
       summary: 'Tự động cấu hình chỉ với 1 nút bấm để Codex CLI hoặc ChatGPT Desktop chạy qua router.',
       steps: [
-        'Mở tab Provider và thêm tài khoản OpenAI Codex của bạn.',
-        'Mở tab Settings -> mục Kết nối IDE và bấm nút Cấu hình Codex 1-Click.',
-        'Mở lại Codex CLI hoặc ChatGPT Desktop để áp dụng kết nối mới.'
+        <>Mở tab <strong>Provider</strong> và thêm tài khoản <strong>OpenAI Codex</strong> của bạn.</>,
+        <>Mở tab <strong>Settings → Kết nối IDE</strong> và bấm nút <strong>Cấu hình Codex 1-Click</strong>.</>,
+        <>Mở lại <strong>Codex CLI</strong> hoặc <strong>ChatGPT Desktop</strong> để áp dụng kết nối mới.</>
       ],
       warning: null,
       successSignal: 'Nút cấu hình báo thành công và không cần bật MITM. Request sẽ xuất hiện trong tab Usage & Analytics khi bạn chat/code.'
@@ -46,10 +46,10 @@ function getClientGuides(baseUrl) {
       badge: 'Dán Base URL',
       summary: 'Kết nối trực tiếp bằng địa chỉ máy chủ cục bộ, không cần bật MITM.',
       steps: [
-        'Mở tab Provider -> thêm tài khoản Google Gemini, OpenAI hoặc Claude và bấm Probe để kiểm tra.',
-        'Vào phần cài đặt Model / Custom Provider trong Cursor, Claude Code, Cline, Roo Code hoặc Windsurf.',
-        `Dán Base URL là ${baseUrl} và nhập API Key bất kỳ (ví dụ: dummy-key).`,
-        'Chọn tên model muốn dùng (như gemini-2.5-pro, gpt-4o, claude-3-7-sonnet) hoặc tên Combo bạn tạo.'
+        <>Mở tab <strong>Provider</strong> → thêm tài khoản Google Gemini, OpenAI hoặc Claude và bấm <strong>Probe</strong> để kiểm tra.</>,
+        <>Vào phần cài đặt <strong>Model / Custom Provider</strong> trong Cursor, Claude Code, Cline, Roo Code hoặc Windsurf.</>,
+        <>Dán <strong>Base URL</strong> là <code className="mono-text">{baseUrl}</code> và nhập <strong>API Key</strong> bất kỳ (ví dụ: <code className="mono-text">dummy-key</code>).</>,
+        <>Chọn tên model muốn dùng (như <code className="mono-text">gemini-2.5-pro</code>, <code className="mono-text">gpt-4o</code>, <code className="mono-text">claude-3-7-sonnet</code>) hoặc tên <strong>Combo</strong> bạn tạo.</>
       ],
       warning: null,
       successSignal: 'Góc dưới bên trái hiện "Gateway Online" và khi gửi tin nhắn từ IDE, biểu đồ/logs sẽ nhảy số trong tab Usage & Analytics.'

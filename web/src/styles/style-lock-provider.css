@@ -8,6 +8,7 @@ input,
 button,
 textarea {
   font-family: var(--font-sans);
+  letter-spacing: 0;
 }
 
 code,
@@ -65,15 +66,17 @@ pre,
 }
 
 .sidebar-version {
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   font-family: var(--font-mono);
+  font-weight: 500;
 }
 
 .badge-tag,
 :root[data-theme="light"] .badge-tag {
   background: var(--bg-surface-muted);
   color: var(--ink-primary);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-default);
+  font-weight: 600;
 }
 
 .nav-list {

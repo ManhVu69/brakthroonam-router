@@ -168,7 +168,7 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
                     ERR
                   </span>
                 </div>
-                <div style={{ color: 'var(--ink-primary)', fontSize: '11px', fontWeight: 500 }}>
+                <div style={{ color: 'var(--ink-primary)', fontSize: 'var(--text-xs)', fontWeight: 500 }}>
                   Hosts lệch • Bấm để sửa
                 </div>
               </div>
@@ -224,7 +224,7 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
                     {isMitmPendingHosts ? 'WAIT' : 'OFF'}
                   </span>
                 </div>
-                <div style={{ color: isMitmPendingHosts ? 'var(--status-warning-ink)' : 'var(--ink-muted)', fontSize: '11px', fontWeight: 500 }}>
+                <div style={{ color: isMitmPendingHosts ? 'var(--status-warning-ink)' : 'var(--ink-secondary)', fontSize: 'var(--text-xs)', fontWeight: 500 }}>
                   {isMitmPendingHosts ? 'Cổng :443 mở • Chờ UAC Hosts' : 'IDE đi thẳng Google • Bấm bật'}
                 </div>
               </div>
