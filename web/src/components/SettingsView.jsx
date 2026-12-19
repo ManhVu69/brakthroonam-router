@@ -564,7 +564,7 @@ export default function SettingsView({ status, onStatusChange }) {
   const codexInfo = clientsStatus?.codex || null;
   const activeKeysCount = apiKeys.filter((k) => Number(k.is_active) === 1).length;
   const effectivePort = status?.port || config.port || 20129;
-  const endpointUrl = `http://localhost:${effectivePort}/v1`;
+  const endpointUrl = `http://127.0.0.1:${effectivePort}/v1`;
   const dbPathDisplay = status?.dbPath || 'data.sqlite';
   const skillsDirDisplay = status?.skillsDir || '~/.gemini/config/skills';
   const geminiStrategyLabel = formatStrategyChipLabel(config.providerStrategies?.gemini);
