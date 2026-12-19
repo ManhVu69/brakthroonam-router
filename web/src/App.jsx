@@ -8,10 +8,11 @@ import WorkflowView from './components/WorkflowView';
 import UsageView from './components/UsageView';
 import SettingsView from './components/SettingsView';
 import DonateView from './components/DonateView';
+import GuideView from './components/GuideView';
 import ErrorBoundary from './components/ErrorBoundary';
 import { initTheme, subscribeThemeChanges } from './utils/theme';
 
-const VALID_TABS = ['provider', 'gateway', 'quotas', 'skills', 'combos', 'workflow', 'usage', 'settings', 'donate'];
+const VALID_TABS = ['provider', 'gateway', 'quotas', 'skills', 'combos', 'workflow', 'usage', 'settings', 'guide', 'donate'];
 
 function getTabFromHash() {
   const raw = window.location.hash.replace(/^#\/?/, '').toLowerCase();
@@ -55,6 +56,7 @@ export default function App() {
   }, [fetchStatus]);
 
   const handleSelectTab = (tabId) => {
+    if (!VALID_TABS.includes(tabId)) return;
     setCurrentTab(tabId);
     window.location.hash = `#${tabId}`;
   };
@@ -101,6 +103,13 @@ export default function App() {
               <SettingsView
                 status={status}
                 onStatusChange={fetchStatus}
+              />
+            )}
+
+            {currentTab === 'guide' && (
+              <GuideView
+                status={status}
+                onNavigateTab={handleSelectTab}
               />
             )}
 
