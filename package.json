@@ -20,7 +20,8 @@
   "scripts": {
     "start": "node bin/cli.js",
     "build:web": "cd web && npm run build",
-    "test": "node tests/antigravitySwitch.test.js"
+    "build:exe": "node scripts/build-exe.js",
+    "test": "node tests/antigravitySwitch.test.js && node tests/claudeAuth.test.js && node tests/anthropicGateway.test.js && node tests/claudeMcp.test.js"
   },
   "keywords": [
     "ai",
@@ -39,10 +40,15 @@
   "type": "commonjs",
   "preferGlobal": true,
   "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
     "better-sqlite3": "^13.0.3",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
     "express": "^5.3.0",
-    "node-forge": "^1.4.3"
+    "node-forge": "^1.4.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }
