@@ -12,7 +12,7 @@ function resolveValidPort(rawPort) {
   return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : 20129;
 }
 
-function getClientGuides(baseUrl) {
+function getClientGuides(baseUrl, anthropicUrl) {
   return [
     {
       id: 'antigravity',
@@ -42,17 +42,31 @@ function getClientGuides(baseUrl) {
     },
     {
       id: 'openai-compat',
-      label: 'Cursor / Claude Code / Cline',
+      label: 'Cursor / Cline',
       badge: 'Dán Base URL',
       summary: 'Kết nối trực tiếp bằng địa chỉ máy chủ cục bộ, không cần bật MITM.',
       steps: [
         <>Mở tab <strong>Provider</strong> → thêm tài khoản Google Gemini, OpenAI hoặc Claude và bấm <strong>Probe</strong> để kiểm tra.</>,
-        <>Vào phần cài đặt <strong>Model / Custom Provider</strong> trong Cursor, Claude Code, Cline, Roo Code hoặc Windsurf.</>,
+        <>Vào phần cài đặt <strong>Model / Custom Provider</strong> trong Cursor, Cline, Roo Code hoặc Windsurf.</>,
         <>Dán <strong>Base URL</strong> là <code className="mono-text">{baseUrl}</code> và nhập <strong>API Key</strong> bất kỳ (ví dụ: <code className="mono-text">dummy-key</code>).</>,
-        <>Chọn tên model muốn dùng (như <code className="mono-text">gemini-2.5-pro</code>, <code className="mono-text">gpt-4o</code>, <code className="mono-text">claude-3-7-sonnet</code>) hoặc tên <strong>Combo</strong> bạn tạo.</>
+        <>Chọn tên model muốn dùng (như <code className="mono-text">gemini-2.5-pro</code>, <code className="mono-text">gpt-4o</code>, <code className="mono-text">claude-sonnet-5-5</code>) hoặc tên <strong>Combo</strong> bạn tạo.</>
       ],
       warning: null,
       successSignal: 'Góc dưới bên trái hiện chấm xanh "Gateway" kèm cổng cục bộ và khi gửi tin nhắn từ IDE, biểu đồ/logs sẽ nhảy số trong tab Usage & Analytics.'
+    },
+    {
+      id: 'claude-code',
+      label: 'Claude Code',
+      badge: '1-Click',
+      summary: 'Chạy Claude Code qua Router bằng API Key Anthropic Console (không dùng đăng nhập gói Claude.ai).',
+      steps: [
+        <>Mở tab <strong>Provider</strong> → thêm <strong>API Key Anthropic</strong> (sk-ant-...) và bấm <strong>Probe</strong>.</>,
+        <>Vào <strong>Settings</strong> → thẻ <strong>Claude Code</strong> → bấm <strong>Kích hoạt</strong>.</>,
+        <>Cấu hình thủ công: trong <code className="mono-text">env</code> của <code className="mono-text">~/.claude/settings.json</code> đặt <code className="mono-text">ANTHROPIC_BASE_URL={anthropicUrl}</code> (không thêm <code className="mono-text">/v1</code>), <code className="mono-text">ANTHROPIC_AUTH_TOKEN</code> là một API Key của Router và <code className="mono-text">CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1</code>.</>,
+        <>Mở lại Claude Code, gõ <code className="mono-text">/model</code> để chọn trong các model tài khoản của bạn gọi được.</>
+      ],
+      warning: null,
+      successSignal: 'Claude Code trả lời bình thường và request xuất hiện trong tab Usage & Analytics.'
     }
   ];
 }
@@ -139,7 +153,7 @@ export default function GuideView({ status, onNavigateTab }) {
 
   const port = resolveValidPort(status?.port);
   const baseUrl = `http://localhost:${port}/v1`;
-  const clientGuides = getClientGuides(baseUrl);
+  const clientGuides = getClientGuides(baseUrl, `http://127.0.0.1:${port}/anthropic`);
   const activeClient = clientGuides.find((c) => c.id === activeClientId) || clientGuides[0];
 
   const handleCopy = async (text, key) => {
@@ -229,7 +243,7 @@ export default function GuideView({ status, onNavigateTab }) {
           </div>
           <h3 className="guide-card-title">Thêm tài khoản (làm 1 lần)</h3>
           <p className="guide-card-desc">
-            Đăng nhập Gemini, ChatGPT/Codex hoặc Claude để router tự động đổi tài khoản khi sắp hết lượt. Xong khi thấy nhãn <strong>Active</strong>.
+            Đăng nhập Gemini, ChatGPT/Codex hoặc thêm API Key Anthropic (Claude) để router tự động đổi tài khoản khi sắp hết lượt. Xong khi thấy nhãn <strong>Active</strong>.
           </p>
           <button
             type="button"

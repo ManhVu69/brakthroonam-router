@@ -54,6 +54,10 @@ const HEURISTIC_CANDIDATES = {
     'codex-mini-latest'
   ],
   claude: [
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
+    'claude-haiku-5-5',
+    'claude-fable-5-2',
     'claude-sonnet-4-6',
     'claude-opus-4-6',
     'claude-opus-4-6-thinking',
@@ -203,7 +207,7 @@ function getHeuristicCandidates(provider) {
 async function fetchAnthropicModels(apiKey) {
   if (!apiKey) return [];
   try {
-    const res = await fetch('https://api.anthropic.com/v1/models', {
+    const res = await fetch('https://api.anthropic.com/v1/models?limit=1000', {
       method: 'GET',
       headers: {
         'x-api-key': apiKey,

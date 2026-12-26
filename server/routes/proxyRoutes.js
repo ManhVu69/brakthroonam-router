@@ -7,6 +7,15 @@ const { detectProviderForModel, getAllCatalogModels, buildCandidateRouteChain } 
 const { getActiveAccountsForProvider, recordAccountSuccess, recordAccountError } = require('../services/accountService');
 const { handleQuotaExhausted } = require('../services/antigravitySyncService');
 const { callGemini, callOpenAiCompatible, callClaude } = require('../services/upstreamAdapter');
+const { isBillingError, CLAUDE_NO_CREDIT_MESSAGE } = require('../services/claudeAuthService');
+const { callClaudeNative, CLIENT_ABORTED_CODE } = require('../services/anthropicPassthroughService');
+const { listCallableClaudeModels } = require('../services/claudeModelCatalogService');
+const {
+  resolveAnthropicProvider,
+  needsNativeClaude,
+  withLegacyMessageDefaults,
+  relayUpstreamError
+} = require('../services/anthropicRoutingService');
 const { logUsage, addActiveRequest, removeActiveRequest } = require('../services/usageService');
 
 function sendProxyError(res, statusCode, message, type = 'invalid_request_error', outputFormat = 'openai') {
@@ -26,12 +35,18 @@ function checkApiKey(req, res, next) {
   const db = getDb();
   const settingsRow = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
   const config = settingsRow ? JSON.parse(settingsRow.value) : { requireApiKey: false };
-  const outputFormat = req.path === '/messages' ? 'anthropic' : 'openai';
+  const isAnthropic = req.baseUrl.startsWith('/anthropic') || req.path.startsWith('/messages');
+  const outputFormat = isAnthropic ? 'anthropic' : 'openai';
 
   if (!config.requireApiKey) {
     return next();
   }
 
+  return requireRouterKey(req, res, next, outputFormat);
+}
+
+function requireRouterKey(req, res, next, outputFormat) {
+  const db = getDb();
   const authHeader = req.headers.authorization || '';
   const bearerKey = authHeader.replace(/^Bearer\s+/i, '').trim();
   const xApiKey = String(req.headers['x-api-key'] || '').trim();
@@ -59,15 +74,23 @@ function classifyUpstreamError(err) {
   const msg = String(err?.message || '');
   const status = Number(err?.status || err?.statusCode || 0);
   const isTimeout = err?.code === 'ETIMEDOUT' || status === 504 || /timed?\s*out/i.test(msg);
-  const isQuota = status === 429 || /429|RESOURCE_EXHAUSTED|rate[_ ]?limit|quota/i.test(msg);
+  // Out of credit is an account problem, not a bad request: other accounts can still serve it
+  const isBilling = isBillingError(status, msg);
+  // A relayed Anthropic error has an exact status; its body text (request ids, field names) must not be guessed from
+  const isNative = Boolean(err?.upstream);
+  const isQuota = !isBilling && (status === 429 || (!isNative && /429|RESOURCE_EXHAUSTED|rate[_ ]?limit|quota/i.test(msg)));
   const isContextLength = status === 400 && /context.*length|maximum context|too many tokens|token limit/i.test(msg);
   const isDeprecatedModel = status === 410 || err?.code === 'MODEL_DEPRECATED';
-  const isModelUnsupported = status === 404 || isDeprecatedModel || (status === 400 && /model.*not.*found|not supported|unknown model|invalid model|does not exist|entitlement|thinking/i.test(msg));
-  const isNonRetriableClientError = (status === 400 || status === 422) && !isModelUnsupported && !isContextLength;
+  const unsupportedPattern = isNative
+    ? /model.*not.*found|unknown model|invalid model|model.*does not exist/i
+    : /model.*not.*found|not supported|unknown model|invalid model|does not exist|entitlement|thinking/i;
+  const isModelUnsupported = status === 404 || isDeprecatedModel || (status === 400 && unsupportedPattern.test(msg));
+  const isNonRetriableClientError = (status === 400 || status === 422 || (isNative && status === 413)) && !isBilling && !isModelUnsupported && !isContextLength;
 
   return {
     status,
     isTimeout,
+    isBilling,
     isQuota,
     isContextLength,
     isDeprecatedModel,
@@ -253,14 +276,18 @@ router.get('/models', checkApiKey, (req, res) => {
 
 /**
  * Unified Inference Handler for OpenAI (/v1/chat/completions, /v1/responses) and Anthropic (/v1/messages)
+ * claudeOnly: the /anthropic gateway, which never substitutes another provider or model.
+ * countTokens: same routing, but it is a free lookup, so it is not logged and never demotes accounts.
  */
-async function handleInferenceRequest(req, res, outputFormat = 'openai') {
+async function handleInferenceRequest(req, res, outputFormat = 'openai', { claudeOnly = false, countTokens = false } = {}) {
   const startTime = Date.now();
   const requestId = 'req_' + Math.random().toString(36).substring(2, 10);
   const body = normalizeRequestBody(req.body, outputFormat);
+  const isAnthropic = outputFormat === 'anthropic';
+  const providerOf = isAnthropic ? resolveAnthropicProvider : detectProviderForModel;
   const defaultModel = outputFormat === 'responses'
     ? 'gpt-5.6-sol'
-    : (outputFormat === 'anthropic' ? 'claude-3-7-sonnet' : 'gemini-4-hydrogen-high');
+    : (outputFormat === 'anthropic' ? 'claude-sonnet-5-5' : 'gemini-4-hydrogen-high');
   const requestedModel = body.model || defaultModel;
 
   // 1. Resolve Flow virtual route (flow:<slug> or flow:<slug>:<step>) & Combo/direct chain
@@ -293,14 +320,34 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
     comboStrategy = combo.strategy || 'fallback';
     const orderedModels = orderComboModels(combo);
     candidateChain = orderedModels.map((m) => ({
-      providerId: detectProviderForModel(m),
+      providerId: providerOf(m),
       model: m
     }));
+  } else if (claudeOnly) {
+    candidateChain = [{ providerId: 'claude', model: effectiveTarget }];
+  } else if (countTokens) {
+    // No fallback tiers: a count taken with a substituted model would be wrong
+    const providerId = /^claude[-/]/i.test(effectiveTarget) ? 'claude' : providerOf(effectiveTarget);
+    candidateChain = [{ providerId, model: effectiveTarget }];
   } else {
-    candidateChain = buildCandidateRouteChain(effectiveTarget);
+    candidateChain = buildCandidateRouteChain(effectiveTarget, providerOf(effectiveTarget));
+  }
+
+  if (isAnthropic && (claudeOnly || countTokens || needsNativeClaude(req.body))) {
+    candidateChain = candidateChain.filter((c) => c.providerId === 'claude');
+    if (candidateChain.length === 0) {
+      return sendProxyError(
+        res,
+        400,
+        `'${requestedModel}' không có model Claude khả dụng. Yêu cầu này (gateway /anthropic, đếm token, tool hoặc ảnh) chỉ chạy được trên tài khoản Anthropic Claude.`,
+        'invalid_request_error',
+        outputFormat
+      );
+    }
   }
 
   let lastError = null;
+  let sawBillingError = false;
   let requestHandled = false;
   const agentRole = inferAgentRole(
     flowRoute.flowStep ? `${flowRoute.flowStep} ${effectiveTarget}` : effectiveTarget
@@ -314,7 +361,8 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
     const activeAccounts = getActiveAccountsForProvider(providerId, currentModel);
 
     if (!activeAccounts || activeAccounts.length === 0) {
-      lastError = new Error(`No healthy active accounts configured for provider '${providerId}' (model: ${currentModel})`);
+      // Don't let an unconfigured fallback hide the real error from an earlier candidate
+      lastError = lastError || new Error(`No healthy active accounts configured for provider '${providerId}' (model: ${currentModel})`);
       continue;
     }
 
@@ -322,8 +370,9 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
     for (let aIdx = 0; aIdx < activeAccounts.length; aIdx++) {
       const account = activeAccounts[aIdx];
       const accountIdentifier = account.email || account.name;
+      if (res.destroyed) return;
 
-      addActiveRequest(requestId, {
+      if (!countTokens) addActiveRequest(requestId, {
         provider: providerId,
         accountName: accountIdentifier,
         model: currentModel,
@@ -350,16 +399,23 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
       } catch (_) {}
 
       try {
-        const tokenStats = await dispatchToProvider(
-          providerId,
-          account,
-          currentModel,
-          body,
-          res,
-          { outputFormat }
-        );
+        let tokenStats;
+        if (isAnthropic && providerId === 'claude') {
+          const rawBody = claudeOnly || countTokens
+            ? req.body
+            : withLegacyMessageDefaults(req.body, currentModel);
+          const queryStart = req.originalUrl.indexOf('?');
+          const query = queryStart === -1 ? '' : req.originalUrl.slice(queryStart);
+          tokenStats = await callClaudeNative(account, currentModel, rawBody, res, {
+            clientHeaders: req.headers,
+            path: `${countTokens ? '/v1/messages/count_tokens' : '/v1/messages'}${query}`
+          });
+        } else {
+          tokenStats = await dispatchToProvider(providerId, account, currentModel, body, res, { outputFormat });
+        }
 
         removeActiveRequest(requestId);
+        if (countTokens) return;
         recordAccountSuccess(account.id);
 
         const durationMs = Date.now() - startTime;
@@ -392,12 +448,17 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
         return;
       } catch (err) {
         removeActiveRequest(requestId);
+        // The user pressing Esc says nothing about the account
+        if (err.code === CLIENT_ABORTED_CODE) return;
         console.warn(`[Universal Router] Candidate '${providerId}/${currentModel}' failed on account '${accountIdentifier}': ${err.message}`);
-        recordAccountError(account.id, err.message);
 
         const classified = classifyUpstreamError(err);
+        // A request the client got wrong says nothing about the health of the account
+        if (!classified.isNonRetriableClientError) recordAccountError(account.id, err.message);
 
-        if (classified.isQuota) {
+        // Claude 429s are short burst limits: demoting the last account would block it for far longer than retry-after
+        const keepLastClaude = providerId === 'claude' && aIdx === activeAccounts.length - 1;
+        if (classified.isQuota && !countTokens && !keepLastClaude) {
           console.warn(`[Universal Router] Quota limit triggered on ${accountIdentifier}. Executing automated failover...`);
           handleQuotaExhausted(account.id, currentModel);
           if (providerId === 'gemini' && account.email) {
@@ -408,13 +469,21 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
           }
         }
 
+        if (classified.isBilling) sawBillingError = true;
+        // Demote only while a sibling remains, so the last account keeps reporting the billing reason
+        if (classified.isBilling && !countTokens && aIdx < activeAccounts.length - 1) {
+          handleQuotaExhausted(account.id, currentModel, CLAUDE_NO_CREDIT_MESSAGE);
+        }
+
         lastError = err;
+        lastError.accountName = account.name;
 
         if (res.headersSent) {
           return;
         }
 
         if (classified.isNonRetriableClientError) {
+          if (err.upstream) return relayUpstreamError(res, err.upstream);
           return sendProxyError(
             res,
             classified.status || 400,
@@ -437,10 +506,27 @@ async function handleInferenceRequest(req, res, outputFormat = 'openai') {
   }
 
   if (!res.headersSent && !requestHandled) {
+    if (lastError && classifyUpstreamError(lastError).isBilling) {
+      return sendProxyError(res, 402, `${CLAUDE_NO_CREDIT_MESSAGE} (${lastError.message})`, 'billing_error', outputFormat);
+    }
+    // Claude Code reads a 401 as its own token being wrong, but here the account's key was refused
+    if (lastError?.upstream?.status === 401) {
+      return sendProxyError(
+        res,
+        502,
+        `Tài khoản Claude "${lastError.accountName}" bị Anthropic từ chối (401): API key không hợp lệ hoặc đã bị thu hồi. Cập nhật key trong Router.`,
+        'api_error',
+        outputFormat
+      );
+    }
+    // Claude Code acts on the real status, retry-after and error body
+    if (lastError?.upstream) {
+      return relayUpstreamError(res, lastError.upstream);
+    }
     return sendProxyError(
       res,
       502,
-      `All models and accounts in combo failed. Last error: ${lastError ? lastError.message : 'No accounts available'}`,
+      `${sawBillingError ? `${CLAUDE_NO_CREDIT_MESSAGE} ` : ''}All models and accounts in combo failed. Last error: ${lastError ? lastError.message : 'No accounts available'}`,
       'router_exhaustion_error',
       outputFormat
     );
@@ -600,7 +686,42 @@ router.post('/messages', checkApiKey, (req, res) => {
   return handleInferenceRequest(req, res, 'anthropic');
 });
 
+router.post('/messages/count_tokens', checkApiKey, (req, res) => {
+  return handleInferenceRequest(req, res, 'anthropic', { countTokens: true });
+});
+
+/**
+ * Anthropic gateway for Claude Code (ANTHROPIC_BASE_URL=<router>/anthropic)
+ */
+const anthropicRouter = express.Router();
+
+// Always authenticated, whatever requireApiKey says: these routes spend the user's Anthropic credit
+anthropicRouter.use((req, res, next) => requireRouterKey(req, res, next, 'anthropic'));
+
+anthropicRouter.post('/v1/messages', (req, res) => {
+  return handleInferenceRequest(req, res, 'anthropic', { claudeOnly: true });
+});
+
+anthropicRouter.post('/v1/messages/count_tokens', (req, res) => {
+  return handleInferenceRequest(req, res, 'anthropic', { claudeOnly: true, countTokens: true });
+});
+
+anthropicRouter.get('/v1/models', async (req, res) => {
+  try {
+    const data = await listCallableClaudeModels();
+    res.json({ data, has_more: false, first_id: data[0]?.id || null, last_id: data.at(-1)?.id || null });
+  } catch (err) {
+    console.error('[Gateway] Failed to list Claude models:', err.message);
+    sendProxyError(res, 500, 'Không lấy được danh sách model Claude.', 'api_error', 'anthropic');
+  }
+});
+
+anthropicRouter.use((req, res) => {
+  sendProxyError(res, 404, 'Endpoint not found', 'not_found_error', 'anthropic');
+});
+
 router.runComboDiagnostics = runComboDiagnostics;
 router.resolveFlowRouting = resolveFlowRouting;
+router.anthropicRouter = anthropicRouter;
 
 module.exports = router;

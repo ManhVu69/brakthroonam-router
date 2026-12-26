@@ -6,6 +6,7 @@ const openAiAuthService = require('./openAiAuthService');
 const { formatRelativeTime, invalidateAccountQuotaCache } = require('./liveQuotaService');
 const { getDb } = require('../db');
 const { resolveDirectHost } = require('./googleDnsHelper');
+const claudeAuthService = require('./claudeAuthService');
 
 let testOverrides = null;
 function _setTestOverrides(overrides) {
@@ -105,7 +106,7 @@ async function pingSingleModel(modelId, key, accessToken, projectId = 'aicode-co
   });
 }
 
-async function pingSingleClaudeModel(modelId, key, accessToken) {
+async function pingSingleClaudeModel(modelId, key) {
   const t0 = Date.now();
   return new Promise(resolve => {
     const postData = JSON.stringify({
@@ -118,11 +119,7 @@ async function pingSingleClaudeModel(modelId, key, accessToken) {
       'Content-Type': 'application/json',
       'anthropic-version': '2023-06-01'
     };
-    if (key) {
-      headers['x-api-key'] = key;
-    } else if (accessToken) {
-      headers['Authorization'] = `Bearer ${accessToken}`;
-    }
+    if (key) headers['x-api-key'] = key;
 
     const req = https.request({
       hostname: 'api.anthropic.com',
@@ -140,14 +137,19 @@ async function pingSingleClaudeModel(modelId, key, accessToken) {
         let statusText = res.statusCode === 200 ? '200 OK (Anthropic Claude)' : `HTTP ${res.statusCode}`;
         if (res.statusCode === 429) statusText = '429 Quota Exceeded (Anthropic)';
         if (res.statusCode === 404) statusText = '404 Model Not Found';
+        const noCredit = claudeAuthService.isBillingError(res.statusCode, d);
+        if (noCredit) statusText = 'Hết credit Anthropic';
+        let upstreamMsg = '';
+        try { upstreamMsg = JSON.parse(d)?.error?.message || ''; } catch (_) {}
         resolve({
           modelId,
           statusCode: res.statusCode,
           statusText,
+          errorKind: noCredit ? 'insufficient_credit' : undefined,
           channel: 'Anthropic Claude',
           isSuccess,
           latencyMs: latency,
-          responseSnippet: d.substring(0, 150).replace(/\s+/g, ' ')
+          responseSnippet: (upstreamMsg || d).substring(0, 300).replace(/\s+/g, ' ')
         });
       });
     });
@@ -389,6 +391,10 @@ async function probeAccountModels(accountId, options = {}) {
   const db = getDb();
   const account = db.prepare('SELECT * FROM provider_accounts WHERE id = ?').get(accountId);
   if (!account) throw new Error('Account not found');
+  // Legacy Claude OAuth tokens must never be sent anywhere (incl. the generic Google refresh below)
+  if (account.provider === 'claude' && account.auth_type === 'oauth') {
+    throw claudeAuthService.createOAuthUnsupportedError(claudeAuthService.LEGACY_OAUTH_ACCOUNT_MESSAGE);
+  }
 
   const {
     recordDiscoveredModel,
@@ -687,29 +693,38 @@ async function probeAccountModels(accountId, options = {}) {
 
   // 1. Dedicated live probe flow for Anthropic Claude accounts
   if (account.provider === 'claude') {
-    let liveClaudeIds = [];
-    if (keyToUse) {
-      const liveList = await fetchAnthropicModels(keyToUse);
-      liveClaudeIds = liveList.map(m => m.id);
-    }
-    const baseClaudeIds = (providerDef.models || []).map(m => m.id);
+    const liveList = keyToUse ? await fetchAnthropicModels(keyToUse) : [];
+    const liveClaudeIds = liveList.map(m => m.id);
+    const liveNames = new Map(liveList.map(m => [m.id, m.name]));
+    // The key's own list is authoritative; the static catalog only covers a failed listing
+    const baseClaudeIds = liveClaudeIds.length > 0 ? [] : (providerDef.models || []).map(m => m.id);
     const heuristicClaudeIds = options.deepScan ? getHeuristicCandidates('claude') : [];
     const claudeModels = Array.from(new Set([...baseClaudeIds, ...liveClaudeIds, ...heuristicClaudeIds]));
 
-    const probeResults = await Promise.all(claudeModels.map(m => pingSingleClaudeModel(m, keyToUse, accessTokenToUse)));
+    const probeResults = await Promise.all(claudeModels.map(async (m) => ({
+      ...(await pingSingleClaudeModel(m, keyToUse)),
+      displayName: liveNames.get(m)
+    })));
     const readyResults = probeResults.filter(r => r.statusCode === 200);
     const readyCount = readyResults.length;
     const cappedCount = probeResults.filter(r => r.statusCode === 429).length;
     const unsupportedCount = probeResults.filter(r => r.statusCode === 404).length;
     const avgLatency = readyResults.length > 0
       ? Math.round(readyResults.reduce((sum, r) => sum + (r.latencyMs || 0), 0) / readyResults.length)
-      : 150;
-    const statusMsg = `${readyCount} models sẵn sàng • ${avgLatency}ms`;
+      : 0;
+    // Nothing usable: persist the real upstream reason instead of a bare "0 models"
+    const noCredit = readyCount === 0 && probeResults.some(r => r.errorKind === 'insufficient_credit');
+    const firstError = probeResults.find(r => r.statusCode !== 404) || probeResults[0];
+    let errorMsg = null;
+    if (noCredit) errorMsg = claudeAuthService.CLAUDE_NO_CREDIT_MESSAGE;
+    else if (readyCount === 0) errorMsg = `0 models sẵn sàng: ${firstError ? `${firstError.statusText} - ${firstError.responseSnippet}` : 'không có model để quét'}`;
+    const statusMsg = errorMsg || `${readyCount} models sẵn sàng • ${avgLatency}ms`;
 
     for (const r of probeResults) {
       if (r.statusCode === 200 || r.statusCode === 429) {
         const src = liveClaudeIds.includes(r.modelId) ? 'api_scan' : 'heuristic_probe';
         recordDiscoveredModel(r.modelId, 'claude', src, {
+          displayName: r.displayName,
           isVerified: true,
           latencyMs: r.latencyMs
         });
@@ -722,13 +737,17 @@ async function probeAccountModels(accountId, options = {}) {
           test_message = ?,
           models_count = ?,
           probed_models = ?,
+          last_error = ?,
+          priority = CASE WHEN ? > 0 AND priority >= 90 THEN 2 ELSE priority END,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(
-      readyCount > 0 ? 'verified' : (cappedCount > 0 ? 'warning' : 'failed'),
+      readyCount > 0 ? 'verified' : (noCredit || cappedCount > 0 ? 'warning' : 'failed'),
       statusMsg,
       readyCount,
       JSON.stringify(probeResults),
+      errorMsg,
+      readyCount,
       account.id
     );
 
@@ -738,6 +757,7 @@ async function probeAccountModels(accountId, options = {}) {
       readyCount,
       cappedCount,
       unsupportedCount,
+      error: errorMsg,
       totalCatalogFromGoogle: probeResults.length,
       catalogSource: 'Anthropic Claude',
       googleCatalogSample: probeResults.map(p => p.modelId),
@@ -1242,24 +1262,8 @@ async function verifyAccountConnection(account) {
     }
 
     if (provider === 'claude' || provider === 'anthropic') {
-      try {
-        let creds = {};
-        try {
-          creds = typeof account.credentials === 'string' ? JSON.parse(account.credentials) : (account.credentials || {});
-        } catch {
-          return { status: 'failed', message: 'Invalid Claude OAuth credentials format' };
-        }
-        if (!creds.accessToken && !creds.refreshToken) {
-          return { status: 'failed', message: 'No Claude OAuth access token available' };
-        }
-        return {
-          status: 'verified',
-          modelsCount: account.models_count || 4,
-          message: 'Claude OAuth connected'
-        };
-      } catch (err) {
-        return { status: 'failed', message: `Claude OAuth verification error: ${err.message}` };
-      }
+      // Claude OAuth is not available to third-party apps: require an API key instead.
+      return { status: 'failed', modelsCount: 0, message: claudeAuthService.LEGACY_OAUTH_ACCOUNT_MESSAGE };
     }
 
     // Google Antigravity / Gemini OAuth
@@ -1369,12 +1373,7 @@ async function verifyAccountConnection(account) {
         };
       }
     } else if (provider === 'claude' || provider === 'anthropic') {
-      // For Claude, verify with a lightweight GET or headers check
-      return {
-        status: 'verified',
-        modelsCount: 3,
-        message: 'Anthropic Claude API Key configured successfully!'
-      };
+      return await claudeAuthService.verifyClaudeApiKey(apiKey, fetchImpl);
     } else {
       return {
         status: 'verified',

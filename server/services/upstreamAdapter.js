@@ -3,10 +3,8 @@ const http = require('http');
 const dns = require('dns').promises;
 const googleAuthService = require('./googleAuthService');
 const openAiAuthService = require('./openAiAuthService');
+const claudeAuthService = require('./claudeAuthService');
 const { getDb } = require('../db');
-
-const CLAUDE_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
-const CLAUDE_TOKEN_URL = 'https://api.anthropic.com/v1/oauth/token';
 
 const GOOGLE_ALIASES = {
   'gemini-3.8-flash': 'gemini-3-flash',
@@ -83,7 +81,9 @@ async function makeRequest(urlStr, options = {}, bodyData) {
       port: url.port || (isHttps ? 443 : 80),
       path: url.pathname + url.search,
       headers: reqHeaders,
-      rejectUnauthorized: false
+      // Callers carrying an Anthropic API key opt in to certificate verification
+      rejectUnauthorized: options.rejectUnauthorized === true,
+      signal: options.signal
     };
 
     let settled = false;
@@ -203,45 +203,13 @@ async function refreshOpenAIAccessToken(refreshToken) {
 }
 
 /**
- * Refresh Anthropic Claude OAuth Access Token
- */
-async function refreshClaudeAccessToken(refreshToken) {
-  if (!refreshToken) return null;
-  try {
-    const res = await makeRequest(CLAUDE_TOKEN_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        'User-Agent': 'claude-code/0.2.29'
-      },
-      timeoutMs: 15000
-    }, {
-      grant_type: 'refresh_token',
-      client_id: CLAUDE_OAUTH_CLIENT_ID,
-      refresh_token: refreshToken
-    });
-
-    if (res.statusCode < 200 || res.statusCode >= 300) return null;
-    let raw = '';
-    for await (const chunk of res) raw += chunk.toString();
-    const data = JSON.parse(raw);
-    if (!data.access_token) return null;
-    return {
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token || refreshToken,
-      expiresAt: Date.now() + ((data.expires_in || 86400) * 1000)
-    };
-  } catch (err) {
-    console.error('[TokenRefresh] Failed to refresh Claude token:', err.message);
-    return null;
-  }
-}
-
-/**
  * Ensure account OAuth token is valid, refreshing if needed
  */
 async function resolveAccountToken(account) {
+  // Claude OAuth tokens came from a client this router may not use; never send or refresh them.
+  if (account.provider === 'claude' && account.auth_type === 'oauth') {
+    throw claudeAuthService.createOAuthUnsupportedError(claudeAuthService.LEGACY_OAUTH_ACCOUNT_MESSAGE);
+  }
   if (account.auth_type === 'oauth') {
     let creds = {};
     try {
@@ -259,15 +227,6 @@ async function resolveAccountToken(account) {
             if (renewed.idToken) {
               creds.idToken = renewed.idToken;
             }
-            creds.expiresAt = renewed.expiresAt;
-            const db = getDb();
-            db.prepare("UPDATE provider_accounts SET credentials = ? WHERE id = ?").run(JSON.stringify(creds), account.id);
-          }
-        } else if (account.provider === 'claude') {
-          const renewed = await refreshClaudeAccessToken(creds.refreshToken);
-          if (renewed) {
-            creds.accessToken = renewed.accessToken;
-            creds.refreshToken = renewed.refreshToken;
             creds.expiresAt = renewed.expiresAt;
             const db = getDb();
             db.prepare("UPDATE provider_accounts SET credentials = ? WHERE id = ?").run(JSON.stringify(creds), account.id);
@@ -830,13 +789,21 @@ async function callOpenAiCompatible(account, model, body, clientRes, options = {
 }
 
 /**
- * Forward request to Anthropic Claude Messages API (supports both API Key & OAuth)
+ * Claude 4.7 and later reject a non-default temperature with HTTP 400, so only the older
+ * generations receive the caller's value. Unknown/new ids are treated as new models.
+ */
+function claudeAcceptsTemperature(model) {
+  return /^claude-(3-|(opus|sonnet|haiku)-4-([0-6](?!\d)|20\d{6}))/.test(model);
+}
+
+/**
+ * Forward request to Anthropic Claude Messages API (API key only)
  */
 async function callClaude(account, model, body, clientRes, options = {}) {
   const { outputFormat, timeoutMs, captureOnly } = normalizeCallOptions(options);
-  const { token, isOAuth } = await resolveAccountToken(account);
+  const { token } = await resolveAccountToken(account);
   if (!token) {
-    const err = new Error('Missing Claude API key or OAuth access token');
+    const err = new Error('Missing Anthropic API key for Claude account');
     err.status = 401;
     throw err;
   }
@@ -868,9 +835,11 @@ async function callClaude(account, model, body, clientRes, options = {}) {
     model: cleanModel,
     messages,
     max_tokens: body.max_tokens || body.max_completion_tokens || 4096,
-    temperature: body.temperature !== undefined ? body.temperature : 0.7,
     stream: isStream
   };
+  if (body.temperature !== undefined && claudeAcceptsTemperature(cleanModel)) {
+    claudePayload.temperature = body.temperature;
+  }
   if (systemParts.length > 0) {
     claudePayload.system = systemParts.join('\n\n');
   }
@@ -878,16 +847,11 @@ async function callClaude(account, model, body, clientRes, options = {}) {
   const url = 'https://api.anthropic.com/v1/messages';
   const headers = {
     'Content-Type': 'application/json',
-    'anthropic-version': '2023-06-01'
+    'anthropic-version': '2023-06-01',
+    'x-api-key': token
   };
-  if (isOAuth) {
-    headers['Authorization'] = `Bearer ${token}`;
-    headers['anthropic-beta'] = 'oauth-2025-04-20';
-  } else {
-    headers['x-api-key'] = token;
-  }
 
-  const upstreamRes = await makeRequest(url, { method: 'POST', headers, timeoutMs }, claudePayload);
+  const upstreamRes = await makeRequest(url, { method: 'POST', headers, timeoutMs, rejectUnauthorized: true }, claudePayload);
 
   let promptTokens = Math.ceil(JSON.stringify(messages).length / 4);
   let completionTokens = 0;
@@ -1016,5 +980,6 @@ module.exports = {
   callGemini,
   callOpenAiCompatible,
   callClaude,
+  claudeAcceptsTemperature,
   _setTestOverrides
 };

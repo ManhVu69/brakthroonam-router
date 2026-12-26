@@ -100,7 +100,7 @@ function syncAntigravityActiveAccount() {
  * Handle account quota exhaustion (429 Rate Limit / Resource Exhausted):
  * Auto-demote exhausted account and promote next ready account seamlessly
  */
-function handleQuotaExhausted(accountId, model = '') {
+function handleQuotaExhausted(accountId, model = '', reason = '429 Quota Exhausted (Auto-failover active)') {
   const db = getDb();
   const acc = db.prepare("SELECT * FROM provider_accounts WHERE id = ?").get(accountId);
   if (!acc) return null;
@@ -108,7 +108,7 @@ function handleQuotaExhausted(accountId, model = '') {
   const { isAccountExhausted } = require('./antigravityMitmService');
   const isGeminiGroup = acc.provider === 'gemini' || acc.provider === 'antigravity';
 
-  console.warn(`[QuotaFailover] ⚠️ Account ${acc.email || acc.name} hit 429 quota exhaustion on model '${model}'. Auto-failing over...`);
+  console.warn(`[QuotaFailover] ⚠️ Account ${acc.email || acc.name} demoted on model '${model}': ${reason}. Auto-failing over...`);
 
   // Find next best candidate account with is_active = 1 and priority < 90 (never promote already-demoted accounts!)
   const candidates = isGeminiGroup
@@ -130,11 +130,11 @@ function handleQuotaExhausted(accountId, model = '') {
     db.prepare(`
       UPDATE provider_accounts 
       SET priority = 99, 
-          last_error = '429 Quota Exhausted (Auto-failover active)', 
+          last_error = ?, 
           last_error_at = CURRENT_TIMESTAMP,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(accountId);
+    `).run(reason, accountId);
 
     if (nextAcc) {
       // Promote next ready account to Priority 1

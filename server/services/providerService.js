@@ -67,14 +67,15 @@ const PROVIDERS = {
     id: 'claude',
     name: 'Anthropic Claude',
     badge: 'Anthropic Official',
-    description: 'Claude 3.7 Sonnet (Hybrid), Claude 3.5 Sonnet, 3.5 Haiku & Opus',
+    description: 'Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 & Fable 5.2 (Anthropic API Key)',
     defaultBaseUrl: 'https://api.anthropic.com/v1',
-    authTypes: ['oauth', 'api_key'],
+    // Claude.ai OAuth is not available to third-party apps; only Console API keys
+    authTypes: ['api_key'],
     models: [
-      { id: 'claude-3-7-sonnet', name: 'Claude 3.7 Sonnet (Hybrid reasoning)', tier: 1, ctx: '200K' },
-      { id: 'claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet (Coding champion)', tier: 1, ctx: '200K' },
-      { id: 'claude-3-opus-latest', name: 'Claude 3 Opus (Complex reasoning)', tier: 1, ctx: '200K' },
-      { id: 'claude-3-5-haiku-latest', name: 'Claude 3.5 Haiku (Sub-second response)', tier: 2, ctx: '200K' }
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5 (Complex reasoning)', tier: 1, ctx: '200K' },
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5 (Coding & agents)', tier: 1, ctx: '200K' },
+      { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', tier: 1, ctx: '200K' },
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5 (Fast & economical)', tier: 2, ctx: '200K' }
     ]
   }
 };
@@ -367,9 +368,9 @@ function mapModelToProviderModel(sourceModel, targetProvider) {
       return sourceModel;
     }
     if (m.includes('haiku') || m.includes('mini') || m.includes('flash') || m.includes('lite') || m.includes('low')) {
-      return 'claude-3-5-haiku-latest';
+      return 'claude-haiku-5-5';
     }
-    return 'claude-3-7-sonnet';
+    return 'claude-sonnet-5-5';
   }
 
   return sourceModel;
@@ -379,9 +380,9 @@ function mapModelToProviderModel(sourceModel, targetProvider) {
  * Build dynamic multi-tier fallback candidate chain across providers
  * Strictly filters out providers without any active accounts to prevent false 502 exhaustion errors.
  */
-function buildCandidateRouteChain(requestedModel) {
+function buildCandidateRouteChain(requestedModel, providerHint = null) {
   const { getActiveAccountsForProvider } = require('./accountService');
-  const primaryProvider = detectProviderForModel(requestedModel);
+  const primaryProvider = providerHint || detectProviderForModel(requestedModel);
   const chain = [];
 
   // Tier 1: Primary detected provider with original model

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { isOutOfCredit } from './account-billing-status';
 import {
-  RefreshCw, Copy, Check, Activity,
+  RefreshCw, Activity,
   Server, Cpu, ShieldCheck, ArrowUpRight
 } from 'lucide-react';
 import ProviderDrawer from './ProviderDrawer';
@@ -85,7 +86,6 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
   const [selectedProvider, setSelectedProvider] = useState(null);
   const [loading, setLoading] = useState(true);
   const [probingAll, setProbingAll] = useState(false);
-  const [copiedEndpoint, setCopiedEndpoint] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
 
   useEffect(() => {
@@ -138,14 +138,6 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
     } finally {
       setLoading(false);
     }
-  };
-
-  const endpointUrl = `http://localhost:${status?.port || 20129}/v1`;
-
-  const handleCopyEndpoint = () => {
-    navigator.clipboard.writeText(endpointUrl);
-    setCopiedEndpoint(true);
-    setTimeout(() => setCopiedEndpoint(false), 2000);
   };
 
   const handleProbeAll = async () => {
@@ -238,16 +230,6 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
           >
             <RefreshCw size={13} className={probingAll ? 'spin' : ''} />
             <span>{probingAll ? 'Đang Probe...' : 'Probe Toàn Bộ'}</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-glass"
-            onClick={handleCopyEndpoint}
-            title="Sao chép Endpoint Base URL"
-          >
-            {copiedEndpoint ? <Check size={13} style={{ color: '#10b981' }} /> : <Copy size={13} />}
-            <span className="mono-text">{copiedEndpoint ? 'Đã sao chép' : endpointUrl}</span>
           </button>
         </div>
       </header>
@@ -392,6 +374,10 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
                           {isDisabled ? (
                             <span className="acc-state-pill off" title="Tài khoản đang tắt xoay tua">
                               Tắt
+                            </span>
+                          ) : isOutOfCredit(acc) ? (
+                            <span className="acc-state-pill error" title={acc.test_message}>
+                              Không có credit API
                             </span>
                           ) : isFailed ? (
                             <span

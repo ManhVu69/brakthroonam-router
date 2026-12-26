@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import CustomSelect from './CustomSelect';
+import { CLAUDE_BILLING_URL, isNoCreditProbe, isOutOfCredit } from './account-billing-status';
 import {
   X, Plus, Key, Trash2, CheckCircle2, AlertCircle, ArrowLeft,
   RefreshCw, Check, Edit2, ShieldCheck, AlertTriangle,
@@ -69,6 +70,10 @@ function OpenAIBrandIcon({ size = 22, color = '#10b981' }) {
     </svg>
   );
 }
+
+// Anthropic chỉ cho phép ứng dụng bên thứ ba dùng API Key (OAuth Claude.ai dành riêng cho Claude Code/Claude.ai)
+const CLAUDE_API_KEY_NOTICE =
+  'Anthropic không hỗ trợ đăng nhập OAuth Claude.ai cho ứng dụng bên thứ ba. Tạo API Key tại console.anthropic.com/settings/keys rồi dán vào ô bên dưới (sk-ant-...). Router sẽ kiểm tra key ngay khi lưu.';
 
 // 4. Anthropic Claude Asterisk Logo SVG
 function ClaudeBrandIcon({ size = 22, color = '#D97757' }) {
@@ -169,8 +174,22 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
   useEffect(() => {
     fetchAccounts();
     fetchSettings();
+    // Claude chỉ hỗ trợ API Key (Anthropic không cấp OAuth Claude.ai cho ứng dụng bên thứ ba)
+    setAddMode(provider?.id === 'claude' ? 'apikey' : 'oauth');
 
     const handleOAuthMessage = (event) => {
+      if (event.data && event.data.type === 'CLAUDE_AUTH_ERROR') {
+        setIsLoggingInGoogle(false);
+        setReauthingAccountId(null);
+        setAddMode('apikey');
+        showToast(
+          event.data.code === 'CANCELLED'
+            ? 'Đã hủy đăng nhập Claude.'
+            : 'Claude không hỗ trợ đăng nhập OAuth cho ứng dụng bên thứ ba. Vui lòng dùng API Key.',
+          'error'
+        );
+        return;
+      }
       if (
         event.data &&
         (event.data.type === 'GOOGLE_AUTH_SUCCESS' ||
@@ -286,8 +305,13 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
       }
 
       const res = await fetch(url);
-      const { authUrl, error } = await res.json();
-      if (error) throw new Error(error);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error || !data.authUrl) {
+        const oauthErr = new Error(data.error || `HTTP ${res.status}`);
+        oauthErr.code = data.code;
+        throw oauthErr;
+      }
+      const { authUrl } = data;
 
       const width = 560;
       const height = 700;
@@ -313,8 +337,24 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
       console.error(err);
       setIsLoggingInGoogle(false);
       setReauthingAccountId(null);
+      if (err.code === 'CLAUDE_OAUTH_UNSUPPORTED') {
+        setAddMode('apikey');
+        setShowAddForm(true);
+        showToast(err.message, 'error');
+        return;
+      }
       alert('Không thể kết nối đến máy chủ OAuth: ' + err.message);
     }
+  };
+
+  // Tài khoản Claude OAuth cũ không thể đăng nhập lại: mở form nhập API Key để chuyển đổi tại chỗ
+  const handleReauthAccount = (acc) => {
+    if (acc.provider === 'claude') {
+      setEditingAccount(acc);
+      setEditApiKey('');
+      return;
+    }
+    handleStartOAuth(acc);
   };
 
   const handleAddAccount = async (e) => {
@@ -334,6 +374,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
           role: accountRole
         })
       });
+      const created = await res.json().catch(() => null);
       if (res.ok) {
         setEmail('');
         setName('');
@@ -341,10 +382,19 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
         setShowAddForm(false);
         await fetchAccounts();
         if (onUpdated) onUpdated();
-        showToast('Đã thêm tài khoản thành công!');
+        if (isOutOfCredit(created)) {
+          showToast(created.test_message, 'error');
+        } else if (created?.test_status === 'failed') {
+          showToast(`Đã lưu tài khoản nhưng kiểm tra kết nối thất bại: ${created.test_message || 'API Key không hợp lệ'}`, 'error');
+        } else {
+          showToast('Đã thêm tài khoản thành công!');
+        }
+      } else {
+        showToast(created?.error || `Không thể thêm tài khoản (HTTP ${res.status})`, 'error');
       }
     } catch (e) {
       console.error(e);
+      showToast(`Không thể thêm tài khoản: ${e.message}`, 'error');
     } finally {
       setSaving(false);
     }
@@ -474,9 +524,14 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
         method: 'POST'
       });
       if (res.ok) {
+        const tested = await res.json().catch(() => null);
         await fetchAccounts();
         if (onUpdated) onUpdated();
-        showToast('Đã kiểm tra kết nối tài khoản');
+        if (tested?.test_status === 'failed' || isOutOfCredit(tested)) {
+          showToast(tested.test_message || 'Kiểm tra kết nối thất bại', 'error');
+        } else {
+          showToast('Đã kiểm tra kết nối tài khoản');
+        }
       }
     } catch (e) {
       console.error(e);
@@ -489,14 +544,21 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     if (accounts.length === 0) return;
     try {
       setTestingAll(true);
+      let problemCount = 0;
       for (const acc of accounts) {
-        await fetch(`/api/providers/${provider.id}/accounts/${acc.id}/test`, {
+        const res = await fetch(`/api/providers/${provider.id}/accounts/${acc.id}/test`, {
           method: 'POST'
         });
+        const tested = await res.json().catch(() => null);
+        if (!res.ok || tested?.test_status === 'failed' || isOutOfCredit(tested)) problemCount++;
       }
       await fetchAccounts();
       if (onUpdated) onUpdated();
-      showToast('Đã hoàn tất kiểm tra toàn bộ tài khoản');
+      if (problemCount > 0) {
+        showToast(`Đã kiểm tra xong: ${problemCount}/${accounts.length} tài khoản có lỗi, xem chi tiết từng dòng.`, 'error');
+      } else {
+        showToast('Đã hoàn tất kiểm tra toàn bộ tài khoản');
+      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -527,7 +589,11 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
       const targetAcc = accounts.find(a => a.id === accountId);
       const accLabel = targetAcc?.email || targetAcc?.name || 'tài khoản';
       const readyCount = data.readyCount || 0;
-      showToast(`Đã quét & nạp thành công ${readyCount} models sẵn sàng từ ${accLabel} vào Router Catalog!`);
+      if (readyCount > 0) {
+        showToast(`Đã quét & nạp thành công ${readyCount} models sẵn sàng từ ${accLabel} vào Router Catalog!`);
+      } else {
+        showToast(`${accLabel}: ${data.error || '0 model sẵn sàng, xem chi tiết kết quả quét.'}`, 'error');
+      }
     } catch (e) {
       showToast('Lỗi quét & nạp models: ' + e.message, 'error');
     } finally {
@@ -555,7 +621,11 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
       const foundReady = Array.isArray(data.results)
         ? data.results.reduce((sum, r) => sum + (Number(r.readyCount) || 0), 0)
         : 0;
-      showToast(`📡 Deep Scan hoàn tất! Đã quét ${foundReady} models sẵn sàng (${total} tổng trong Catalog).`);
+      if (foundReady > 0) {
+        showToast(`📡 Deep Scan hoàn tất! Đã quét ${foundReady} models sẵn sàng (${total} tổng trong Catalog).`);
+      } else {
+        showToast('Deep Scan: 0 model sẵn sàng, xem trạng thái từng tài khoản.', 'error');
+      }
     } catch (e) {
       showToast('Lỗi Deep Scan: ' + e.message, 'error');
     } finally {
@@ -602,15 +672,25 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ api_key: editApiKey.trim() })
       });
+      const updated = await res.json().catch(() => null);
       if (res.ok) {
         setEditingAccount(null);
         setEditApiKey('');
         await fetchAccounts();
         if (onUpdated) onUpdated();
-        showToast('Cập nhật API Key thành công!');
+        if (isOutOfCredit(updated)) {
+          showToast(updated.test_message, 'error');
+        } else if (updated?.test_status === 'failed') {
+          showToast(`Đã lưu API Key nhưng kiểm tra kết nối thất bại: ${updated.test_message || 'API Key không hợp lệ'}`, 'error');
+        } else {
+          showToast('Cập nhật API Key thành công!');
+        }
+      } else {
+        showToast(updated?.error || `Không thể cập nhật API Key (HTTP ${res.status})`, 'error');
       }
     } catch (e) {
       console.error(e);
+      showToast(`Không thể cập nhật API Key: ${e.message}`, 'error');
     }
   };
 
@@ -622,10 +702,17 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     setTimeout(() => setCopiedEmailId(null), 2000);
   };
 
-  const handleCopyToken = (acc) => {
-    const token = acc.raw_key || acc.masked_key || 'TOKEN';
-    navigator.clipboard.writeText(token);
-    showToast('Đã sao chép Access Token vào clipboard');
+  // Lists only carry the masked key; the full key is fetched on demand for this one copy
+  const handleCopyToken = async (acc) => {
+    try {
+      const res = await fetch(`/api/providers/${encodeURIComponent(acc.provider || provider.id)}/accounts/${encodeURIComponent(acc.id)}/reveal-key`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.key) throw new Error(data.error || `HTTP ${res.status}`);
+      await navigator.clipboard.writeText(data.key);
+      showToast('Đã sao chép API Key vào clipboard');
+    } catch (err) {
+      showToast(`Không sao chép được key: ${err.message}`, 'error');
+    }
   };
 
   const toggleExpandModels = (id) => {
@@ -815,7 +902,14 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
             </button>
           </div>
 
+          {isClaude && (
+            <div className="field-label" style={{ marginBottom: '12px', padding: '10px 12px', borderRadius: '8px', border: '1px solid rgba(217, 119, 6, 0.35)' }}>
+              {CLAUDE_API_KEY_NOTICE}
+            </div>
+          )}
+
           <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+            {!isClaude && (
             <button
               type="button"
               className={`btn-engine small ${addMode === 'oauth' ? 'primary' : 'secondary'}`}
@@ -824,6 +918,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
               {isGemini ? <GoogleGLogo size={14} /> : <Sparkles size={13} />}
               <span>{isGemini ? 'Đăng nhập Google (OAuth 2.0)' : 'Đăng nhập OAuth 2.0'}</span>
             </button>
+            )}
             <button
               type="button"
               className={`btn-engine small ${addMode === 'apikey' ? 'primary' : 'secondary'}`}
@@ -986,6 +1081,19 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
             {/* 1. Dual Connect Action Cards (2 Cột Bento đối xứng) */}
             <div className="bento-connect-grid">
               {/* Card 1: Google OAuth 2.0 (Khuyên dùng - Auto-Sync) */}
+              {isClaude ? (
+              <div className="bento-card oauth-bento">
+                <div className="bento-card-top">
+                  <div className="bento-icon-wrapper">
+                    <ClaudeBrandIcon size={32} />
+                  </div>
+                </div>
+                <div className="bento-card-body">
+                  <h3 className="bento-title">Anthropic API Key (bắt buộc)</h3>
+                  <p className="bento-desc">{CLAUDE_API_KEY_NOTICE}</p>
+                </div>
+              </div>
+              ) : (
               <div className="bento-card oauth-bento">
                 <div className="bento-card-top">
                   <div className="bento-badge-row">
@@ -1055,6 +1163,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                   </button>
                 </div>
               </div>
+              )}
 
               {/* Card 2: Manual API Key & Role Setup (Tùy biến cao) */}
               <div className="bento-card manual-bento">
@@ -1352,6 +1461,8 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                 const hasStale429Error = acc.last_error && (acc.last_error.includes('429') || acc.last_error.includes('Quota'));
                 const is429 = Boolean(hasStale429Error && !(hasProbed && realReadyCount > 0 && realCappedCount === 0)) || (hasProbed && realReadyCount === 0 && realCappedCount > 0);
                 const hasOAuthAuthError = parsedProbedList.some(p => p.errorKind === 'oauth_scope' || p.statusCode === 401);
+                const noCredit = isOutOfCredit(acc);
+                const isAuthError = isOAuth || hasOAuthAuthError || /api key|unauthorized|HTTP 40[13]/i.test(acc.test_message || '');
                 const needsReauth = isOAuth && (acc.test_status === 'failed' || hasOAuthAuthError);
 
                 return (
@@ -1480,7 +1591,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                           ) : (
                             <div className="quota-empty-note mono-text">
                               {!isOAuth
-                                ? 'API Key • Pay-as-you-go'
+                                ? (noCredit ? 'API Key • Không có credit API' : 'API Key • Pay-as-you-go')
                                 : (acc.test_status === 'failed'
                                   ? 'Chưa đồng bộ quota (lỗi token)'
                                   : 'Chưa đồng bộ quota')}
@@ -1502,7 +1613,12 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                       <div className="col-live-health">
                         <div className="probe-health-stack">
                           <div className="health-status-badge">
-                            {is429 ? (
+                            {noCredit ? (
+                              <span className="health-tag cooldown" title={acc.test_message}>
+                                <span className="status-dot amber"></span>
+                                <span>Không có credit API</span>
+                              </span>
+                            ) : is429 ? (
                               <span className="health-tag cooldown">
                                 <span className="status-dot amber"></span>
                                 <span>Cooldown (429 dính)</span>
@@ -1515,7 +1631,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             ) : acc.test_status === 'failed' ? (
                               <span className="health-tag failed" title={acc.test_message || 'Xác thực thất bại'}>
                                 <span className="status-dot red"></span>
-                                <span>Lỗi xác thực</span>
+                                <span>{isAuthError ? 'Lỗi xác thực' : 'Không gọi được model'}</span>
                               </span>
                             ) : (
                               <span className="health-tag untested">
@@ -1536,6 +1652,13 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             </button>
                           </div>
 
+                          {noCredit && (
+                            <div className="health-error-hint mono-text" title={acc.test_message}>
+                              API Key hợp lệ. Gói Claude Pro không kèm credit API, cần nạp credit riêng.{' '}
+                              <a href={CLAUDE_BILLING_URL} target="_blank" rel="noreferrer">Mở trang Billing</a>
+                            </div>
+                          )}
+
                           {acc.test_status === 'failed' && acc.test_message && (
                             <div className="health-error-hint mono-text" title={acc.test_message}>
                               {acc.test_message}
@@ -1546,9 +1669,9 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             <button
                               type="button"
                               className="btn-row-reauth"
-                              onClick={() => handleStartOAuth(acc)}
+                              onClick={() => handleReauthAccount(acc)}
                               disabled={isLoggingInGoogle}
-                              title={`Đăng nhập lại OAuth cho ${userEmail}`}
+                              title={isClaude ? `Nhập API Key Anthropic cho ${userEmail}` : `Đăng nhập lại OAuth cho ${userEmail}`}
                             >
                               {reauthingAccountId === acc.id ? (
                                 <RefreshCw size={11} className="spin" />
@@ -1592,9 +1715,9 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             <button
                               type="button"
                               className={`fleet-btn ${needsReauth ? 'reauth-highlight' : ''}`}
-                              onClick={() => handleStartOAuth(acc)}
+                              onClick={() => handleReauthAccount(acc)}
                               disabled={isLoggingInGoogle}
-                              title={`Đăng nhập lại OAuth cho ${userEmail}`}
+                              title={isClaude ? `Nhập API Key Anthropic cho ${userEmail}` : `Đăng nhập lại OAuth cho ${userEmail}`}
                             >
                               {reauthingAccountId === acc.id ? (
                                 <RefreshCw size={12} className="spin" />
@@ -1679,6 +1802,9 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             const isReady = !isDisabledEntitlement && probeInfo?.statusCode === 200;
                             const isCapped = !isDisabledEntitlement && probeInfo?.statusCode === 429;
                             const is404 = !isDisabledEntitlement && probeInfo?.statusCode === 404;
+                            const isNoCredit = !isDisabledEntitlement && isNoCreditProbe(probeInfo);
+                            const isOtherError = !isDisabledEntitlement && !isNoCredit && probeInfo?.statusCode >= 400
+                              && ![403, 404, 429].includes(probeInfo.statusCode);
                             const pctRemaining = (probeInfo?.remainingFraction !== null && probeInfo?.remainingFraction !== undefined)
                               ? Math.round(Number(probeInfo.remainingFraction) * 100)
                               : null;
@@ -1686,7 +1812,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             return (
                               <div
                                 key={m.id}
-                                className={`matrix-model-card ${isReady ? 'ready' : isCapped ? 'capped' : (is404 || isDisabledEntitlement || isScopeError) ? 'unsupported' : ''}`}
+                                className={`matrix-model-card ${isReady ? 'ready' : isCapped ? 'capped' : (is404 || isDisabledEntitlement || isScopeError || isNoCredit || isOtherError) ? 'unsupported' : ''}`}
                               >
                                 <div className="card-top-row">
                                   <span className="tier-tag mono-text">T{m.tier || 2}</span>
@@ -1700,6 +1826,8 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                                     <span style={{ color: '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                                       <Lock size={10} /> Khóa theo gói ({probeInfo?.tagTitle || 'Pro/Ultra'})
                                     </span>
+                                  ) : isNoCredit ? (
+                                    <span className="status-capped">✕ Không có credit</span>
                                   ) : isScopeError ? (
                                     <span style={{ color: '#f87171' }}>⚠ Thiếu quyền OAuth (Đăng nhập lại)</span>
                                   ) : isReady ? (
@@ -1710,6 +1838,8 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                                     <span className="status-capped">▲ Hết quota (429)</span>
                                   ) : is404 ? (
                                     <span className="status-unsupported">✕ Không hỗ trợ</span>
+                                  ) : isOtherError ? (
+                                    <span className="status-unsupported" title={probeInfo.responseSnippet}>✕ Lỗi HTTP {probeInfo.statusCode}</span>
                                   ) : (
                                     <span className="status-untested">○ Chưa test</span>
                                   )}
@@ -1946,7 +2076,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                   {probeModalData.tierLabel && (
                     <> • Gói: <strong style={{ color: 'var(--ink-primary)' }}>{probeModalData.tierLabel}</strong></>
                   )}
-                  {' '}• Xác nhận <strong style={{ color: 'var(--ink-primary)' }}>{probeModalData.totalCatalogFromGoogle} models</strong>
+                  {' '}• Đã quét <strong style={{ color: 'var(--ink-primary)' }}>{probeModalData.totalCatalogFromGoogle} models</strong>, {probeModalData.readyCount || 0} sẵn sàng
                 </p>
               </div>
               <button type="button" className="btn-icon" onClick={() => setProbeModalData(null)}>
