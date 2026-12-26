@@ -1,6 +1,10 @@
 const express = require('express');
+const { adminApiSameOriginGuard } = require('./admin-api-same-origin-guard');
 const router = express.Router();
+// Applied inside the router so every mount of /api (server and tests) is protected
+router.use(adminApiSameOriginGuard);
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const os = require('os');
 const { getDb, getDbPath } = require('../db');
@@ -12,6 +16,8 @@ const {
   listAccountsByProvider,
   getAllActiveAccounts,
   getAccountById,
+  toPublicAccount,
+  getAccountApiKey,
   createAccount,
   updateAccount,
   deleteAccount,
@@ -42,6 +48,9 @@ const {
 } = require('../services/usageService');
 const antigravityMitmService = require('../services/antigravityMitmService');
 const clientConfigService = require('../services/clientConfigService');
+const claudeCodeConfigService = require('../services/claudeCodeConfigService');
+const claudeMcpConfigService = require('../services/claudeMcpConfigService');
+const { listCallableClaudeModels } = require('../services/claudeModelCatalogService');
 const {
   fetchAntigravityLiveQuota,
   fetchCodexLiveQuota,
@@ -142,8 +151,8 @@ router.get('/keys', (req, res) => {
 router.post('/keys', (req, res) => {
   const db = getDb();
   const name = String(req.body?.name || '').trim() || 'Client Key';
-  const id = 'key_' + Math.random().toString(36).substring(2, 10);
-  const key = 'sk-airouter-' + Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
+  const id = 'key_' + crypto.randomBytes(6).toString('hex');
+  const key = 'sk-airouter-' + crypto.randomBytes(24).toString('hex');
 
   db.prepare("INSERT INTO api_keys (id, name, key, is_active) VALUES (?, ?, ?, 1)").run(id, name, key);
   const created = db.prepare("SELECT id, name, key, is_active, created_at FROM api_keys WHERE id = ?").get(id);
@@ -188,75 +197,19 @@ router.get('/auth/openai/start', (req, res) => {
   }
 });
 
-// --- 3.2 ANTHROPIC CLAUDE OAUTH ---
+// --- 3.2 ANTHROPIC CLAUDE ---
+// Claude.ai OAuth is not available to third-party apps; Claude accounts use API keys.
+// Both endpoints stay so old UI builds / stale popups get an explicit answer.
 router.get('/auth/claude/start', (req, res) => {
-  try {
-    const host = req.get('host') || 'localhost:20129';
-    const protocol = req.protocol || 'http';
-    const redirectUri = `${protocol}://${host}/api/auth/claude/callback`;
-    const authUrl = claudeAuthService.getClaudeAuthUrl(redirectUri);
-    res.json({ authUrl, redirectUri });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+  res.status(410).json({
+    error: claudeAuthService.CLAUDE_OAUTH_UNSUPPORTED_MESSAGE,
+    code: claudeAuthService.CLAUDE_OAUTH_UNSUPPORTED_CODE,
+    authMethod: 'api_key'
+  });
 });
 
-router.get('/auth/claude/callback', async (req, res) => {
-  const code = req.query.code;
-  if (!code) {
-    return res.status(400).send('<h3>Error: Missing authorization code from Claude</h3>');
-  }
-
-  const host = req.get('host') || 'localhost:20129';
-  const protocol = req.protocol || 'http';
-  const redirectUri = `${protocol}://${host}/api/auth/claude/callback`;
-
-  try {
-    const result = await claudeAuthService.exchangeClaudeCode(code, redirectUri);
-    const email = result.email;
-
-    res.send(`
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta charset="utf-8">
-        <title>Claude Authentication Successful</title>
-        <style>
-          body { background: #0d0d10; color: #fff; font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; text-align: center; }
-          .card { background: #18181e; border: 1px solid #272732; border-radius: 12px; padding: 32px; max-width: 420px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
-          .icon { font-size: 48px; margin-bottom: 16px; }
-          .email { color: #d97706; font-weight: bold; margin: 8px 0; }
-          .btn { display: inline-block; background: #d97706; color: white; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-weight: bold; margin-top: 16px; cursor: pointer; border: none; }
-        </style>
-      </head>
-      <body>
-        <div class="card">
-          <div class="icon">✅</div>
-          <h2>Đăng nhập Claude Thành Công!</h2>
-          <p>Tài khoản <span class="email">${email}</span> đã được liên kết với Brakthroonam Router.</p>
-          <button class="btn" onclick="if (window.opener) { window.opener.postMessage({ type: 'CLAUDE_AUTH_SUCCESS', email: '${email}' }, '*'); window.close(); } else { window.location.href = '/'; }">Quay lại Dashboard</button>
-        </div>
-        <script>
-          if (window.opener) {
-            window.opener.postMessage({ type: 'CLAUDE_AUTH_SUCCESS', email: '${email}' }, '*');
-            setTimeout(() => window.close(), 1200);
-          } else {
-            setTimeout(() => { window.location.href = '/'; }, 2000);
-          }
-        </script>
-      </body>
-      </html>
-    `);
-  } catch (err) {
-    console.error('[Claude OAuth Callback] Error:', err);
-    res.status(500).send(`
-      <div style="background:#0d0d10;color:#ef4444;font-family:sans-serif;padding:30px;text-align:center;">
-        <h2>Đăng nhập Claude thất bại</h2>
-        <p>${err.message}</p>
-        <a href="/" style="color:#d97706;">Quay lại Dashboard</a>
-      </div>
-    `);
-  }
+router.get('/auth/claude/callback', (req, res) => {
+  res.status(410).type('html').send(claudeAuthService.renderCallbackRejectedPage(req.query));
 });
 
 router.get('/auth/google/callback', async (req, res) => {
@@ -443,6 +396,12 @@ router.get('/providers/:provider/accounts', async (req, res) => {
 
 router.post('/providers/:provider/accounts', async (req, res) => {
   const { name, email, api_key, auth_type = 'api_key', credentials, base_url, priority, role = 'all' } = req.body;
+  if (req.params.provider === 'claude' && auth_type === 'oauth') {
+    return res.status(410).json({
+      error: claudeAuthService.CLAUDE_OAUTH_UNSUPPORTED_MESSAGE,
+      code: claudeAuthService.CLAUDE_OAUTH_UNSUPPORTED_CODE
+    });
+  }
   if (!name && !email) {
     return res.status(400).json({ error: 'Email hoặc tên tài khoản là bắt buộc (ví dụ user@gmail.com)' });
   }
@@ -459,13 +418,21 @@ router.post('/providers/:provider/accounts', async (req, res) => {
     role
   });
 
-  res.json(account);
+  res.json(toPublicAccount(account));
+});
+
+// Explicit per-account action; account lists only ever carry the masked key
+router.post('/providers/:provider/accounts/:id/reveal-key', (req, res) => {
+  const key = getAccountApiKey(req.params.id, req.params.provider);
+  if (!key) return res.status(404).json({ error: 'Tài khoản này không có API Key để sao chép (OAuth tự quản lý token).' });
+  res.set('Cache-Control', 'no-store');
+  res.json({ key });
 });
 
 router.post('/providers/:provider/accounts/:id/test', async (req, res) => {
   const tested = await testAndSaveAccountStatus(req.params.id);
   invalidateAccountQuotaCache(req.params.id, tested?.email);
-  res.json(tested);
+  res.json(toPublicAccount(tested));
 });
 
 router.post('/providers/:provider/accounts/:id/probe', async (req, res) => {
@@ -545,12 +512,29 @@ router.post('/providers/probe-all', async (req, res) => {
 });
 
 router.patch('/providers/:provider/accounts/:id', async (req, res) => {
-  const updated = updateAccount(req.params.id, req.body);
-  if (req.body.api_key) {
-    await testAndSaveAccountStatus(req.params.id);
+  const patch = { ...req.body };
+  if (patch.api_key !== undefined) {
+    patch.api_key = String(patch.api_key || '').trim();
+    if (!patch.api_key) return res.status(400).json({ error: 'API Key không được để trống' });
+  }
+  const converted = patch.api_key
+    ? claudeAuthService.convertLegacyOAuthAccountToApiKey(req.params.id)
+    : false;
+  if (patch.api_key && req.params.provider === 'claude') {
+    // Old scan results belong to the previous key
+    getDb().prepare("UPDATE provider_accounts SET probed_models = '[]' WHERE id = ? AND provider = 'claude'").run(req.params.id);
+  }
+  let updated = updateAccount(req.params.id, patch);
+  if (patch.api_key) {
+    const tested = await testAndSaveAccountStatus(req.params.id);
+    // A converted legacy account only rejoins rotation once its new key is accepted
+    if (converted && tested && tested.test_status !== 'failed') {
+      updateAccount(req.params.id, { is_active: true });
+    }
+    updated = getAccountById(req.params.id);
   }
   invalidateAccountQuotaCache(req.params.id, updated?.email);
-  res.json(updated);
+  res.json(toPublicAccount(updated));
 });
 
 router.delete('/providers/:provider/accounts/:id', (req, res) => {
@@ -1207,6 +1191,8 @@ router.get('/quota-tracker', async (req, res) => {
           accountTierLabel = meta.tierLabel;
         }
       }
+    } else if (isClaude && acc.test_message === claudeAuthService.CLAUDE_NO_CREDIT_MESSAGE) {
+      message = acc.test_message;
     } else if (isClaude) {
       quotas = [
         { name: 'Claude 3.7 Sonnet (5h)', used: 0, total: 1000, remainingPercentage: 100, resetTime: 'in 5h 0m' },
@@ -1342,8 +1328,15 @@ router.post('/antigravity/mitm/disable', (req, res) => {
   }
 });
 
-// --- 17. 1-CLICK CLIENT CONFIGURATION (CODEX / ANTIGRAVITY) ---
-router.get('/clients/status', (req, res) => {
+// --- 17. 1-CLICK CLIENT CONFIGURATION (CODEX / ANTIGRAVITY / CLAUDE CODE) ---
+// The port actually bound wins over the saved one (--port flag, pending restart)
+function getListeningPort() {
+  const { getRuntimeNetwork } = require('../index');
+  const row = getDb().prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
+  return getRuntimeNetwork().port || (row ? JSON.parse(row.value).port : null) || 20129;
+}
+
+router.get('/clients/status', async (req, res) => {
   try {
     const db = getDb();
     const settingsRow = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
@@ -1353,9 +1346,14 @@ router.get('/clients/status', (req, res) => {
     const antigravityStatus = antigravityMitmService.getMitmStatus();
     const codexStatus = clientConfigService.getCodexStatus(port);
 
+    const claudeCode = claudeCodeConfigService.getClaudeCodeStatus(getListeningPort());
+    claudeCode.modelCount = (await listCallableClaudeModels()).length;
+
     res.json({
       antigravity: antigravityStatus,
       codex: codexStatus,
+      claudeCode,
+      claudeMcp: claudeMcpConfigService.getStatus(getListeningPort()),
       port
     });
   } catch (err) {
@@ -1381,6 +1379,38 @@ router.post('/clients/codex/restore', (req, res) => {
   try {
     const result = clientConfigService.restoreCodex();
     res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/clients/claude-code/configure', (req, res) => {
+  try {
+    res.json(claudeCodeConfigService.configureClaudeCode(getListeningPort()));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/clients/claude-code/restore', (req, res) => {
+  try {
+    res.json(claudeCodeConfigService.restoreClaudeCode());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/clients/claude-mcp/configure', async (req, res) => {
+  try {
+    res.json(await claudeMcpConfigService.configure(getListeningPort()));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/clients/claude-mcp/restore', async (req, res) => {
+  try {
+    res.json(await claudeMcpConfigService.restore());
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

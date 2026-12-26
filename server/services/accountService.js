@@ -45,26 +45,28 @@ function backfillCodexTiers(db, rows) {
   return rows;
 }
 
+// 'gemini' and 'antigravity' accounts are interchangeable
+function providerFamily(provider) {
+  return (provider === 'gemini' || provider === 'antigravity') ? ['gemini', 'antigravity'] : [String(provider)];
+}
+
 function listAccountsByProvider(provider) {
   const db = getDb();
-  // Support 'gemini' and 'antigravity' interoperability
-  const providerFilter = (provider === 'gemini' || provider === 'antigravity') 
-    ? "('gemini', 'antigravity')" 
-    : `('${provider}')`;
+  const providers = providerFamily(provider);
 
+  // The provider comes straight from the URL, so it is bound, never spliced into the SQL
   const rows = db.prepare(`
     SELECT id, provider, name, email, auth_type, priority, is_active, role,
            account_tier, account_tier_label,
            consecutive_uses, test_status, test_message, models_count, quotas, probed_models,
            last_used_at, last_error, last_error_at, created_at, updated_at,
-           CASE WHEN api_key IS NOT NULL AND length(api_key) > 8 
-                THEN substr(api_key, 1, 6) || '••••••••' || substr(api_key, -4) 
-                ELSE (CASE WHEN auth_type = 'oauth' THEN 'OAuth Token (Auto)' ELSE '••••••••' END) END as masked_key,
-           api_key as raw_key
+           CASE WHEN api_key IS NOT NULL AND length(api_key) > 8
+                THEN substr(api_key, 1, 6) || '••••••••' || substr(api_key, -4)
+                ELSE (CASE WHEN auth_type = 'oauth' THEN 'OAuth Token (Auto)' ELSE '••••••••' END) END as masked_key
     FROM provider_accounts
-    WHERE provider IN ${providerFilter}
+    WHERE provider IN (${providers.map(() => '?').join(', ')})
     ORDER BY priority ASC, created_at ASC
-  `).all();
+  `).all(...providers);
 
   if (provider === 'codex') {
     backfillCodexTiers(db, rows);
@@ -97,11 +99,27 @@ function getAccountById(id) {
            CASE WHEN api_key IS NOT NULL AND length(api_key) > 8 
                 THEN substr(api_key, 1, 6) || '••••••••' || substr(api_key, -4) 
                 ELSE (CASE WHEN auth_type = 'oauth' THEN 'OAuth Token (Auto)' ELSE '••••••••' END) END as masked_key,
-           api_key as raw_key,
            credentials
     FROM provider_accounts
     WHERE id = ?
   `).get(id);
+}
+
+/** Account row as the dashboard may see it: OAuth credentials and raw keys stay server-side. */
+function toPublicAccount(account) {
+  if (!account || typeof account !== 'object') return account;
+  const { credentials, api_key, raw_key, ...rest } = account;
+  return rest;
+}
+
+/** Full API key of one account, for the dashboard's explicit "copy key" action only. */
+function getAccountApiKey(id, provider) {
+  const providers = providerFamily(provider);
+  const row = getDb().prepare(`
+    SELECT api_key FROM provider_accounts
+    WHERE id = ? AND provider IN (${providers.map(() => '?').join(', ')})
+  `).get(id, ...providers);
+  return row?.api_key || null;
 }
 
 async function createAccount({ id, provider, name, email = null, auth_type = 'api_key', api_key = null, credentials = null, base_url = null, priority = 1, quotas = null, role = 'all' }) {
@@ -180,7 +198,7 @@ async function testAndSaveAccountStatus(id) {
   }
   if (testResult.status === 'verified') {
     updates.push("last_error = NULL");
-  } else if (testResult.status === 'failed' && testResult.message) {
+  } else if ((testResult.status === 'failed' || testResult.status === 'warning') && testResult.message) {
     updates.push("last_error = ?");
     params.push(testResult.message);
   }
@@ -492,6 +510,8 @@ module.exports = {
   listAccountsByProvider,
   getAllActiveAccounts,
   getAccountById,
+  toPublicAccount,
+  getAccountApiKey,
   createAccount,
   updateAccount,
   testAndSaveAccountStatus,

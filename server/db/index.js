@@ -1,7 +1,9 @@
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const os = require('os');
 const Database = require('better-sqlite3');
+const { getNativeSqliteBinding } = require('../seaRuntime');
 
 function getDbPath() {
   const dataDir = process.env.DATA_DIR || (
@@ -20,7 +22,8 @@ let dbInstance = null;
 function getDb() {
   if (!dbInstance) {
     const dbPath = getDbPath();
-    dbInstance = new Database(dbPath);
+    const nativeBinding = getNativeSqliteBinding();
+    dbInstance = nativeBinding ? new Database(dbPath, { nativeBinding }) : new Database(dbPath);
     dbInstance.pragma('journal_mode = WAL');
     initTables(dbInstance);
   }
@@ -369,7 +372,7 @@ function initTables(db) {
   // Initialize default Master API key if none exists
   const existingKey = db.prepare("SELECT COUNT(*) as count FROM api_keys").get();
   if (existingKey.count === 0) {
-    const defaultKey = 'sk-airouter-' + Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
+    const defaultKey = 'sk-airouter-' + crypto.randomBytes(24).toString('hex');
     db.prepare("INSERT INTO api_keys (id, name, key, is_active) VALUES (?, ?, ?, 1)").run(
       'default',
       'Default Key',

@@ -5,8 +5,11 @@ const { getDb } = require('./db');
 const { initGlobalSkillsOnStartup } = require('./services/skillSyncService');
 const { startAntigravityWatcher } = require('./services/antigravitySyncService');
 const antigravityMitmService = require('./services/antigravityMitmService');
+const { retireLegacyClaudeOAuthAccounts } = require('./services/claudeAuthService');
+const { retireLegacyMasterKeys } = require('./services/clientConfigService');
 const apiRoutes = require('./routes/apiRoutes');
 const proxyRoutes = require('./routes/proxyRoutes');
+const { getPublicDir } = require('./seaRuntime');
 
 function createApp() {
   const app = express();
@@ -18,14 +21,31 @@ function createApp() {
   // Khởi động Daemon theo dõi live chuyển đổi tài khoản Antigravity IDE (2s polling)
   startAntigravityWatcher();
 
+  // Vô hiệu hóa tài khoản Claude OAuth cũ (Anthropic không cấp OAuth cho app bên thứ ba) và xóa token đã lưu
+  try {
+    const retired = retireLegacyClaudeOAuthAccounts();
+    if (retired > 0) console.warn(`[Claude] Disabled ${retired} legacy Claude OAuth account(s); add an Anthropic API key instead.`);
+  } catch (err) {
+    console.error('[Claude] Failed to retire legacy OAuth accounts:', err.message);
+  }
+
+  // Earlier versions shipped one fixed, public client key; swap it for a per-install random one
+  try {
+    if (retireLegacyMasterKeys()) console.warn('[Security] Replaced the legacy built-in client key with a random one (Codex config updated).');
+  } catch (err) {
+    console.error('[Security] Failed to retire the legacy client key:', err.message);
+  }
+
   // Basic middleware
-  app.use(cors());
+  // CORS only for the proxy APIs (clients authenticate with router keys). /api gets no CORS
+  // headers, so other web pages cannot read admin responses; see admin-api-same-origin-guard.
+  app.use(['/v1', '/anthropic'], cors());
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
   // Request logger (optional debug)
   app.use((req, res, next) => {
-    if (req.path.startsWith('/v1')) {
+    if (req.path.startsWith('/v1') || req.path.startsWith('/anthropic')) {
       console.log(`[${new Date().toLocaleTimeString()}] ${req.method} ${req.path}`);
     }
     next();
@@ -36,9 +56,10 @@ function createApp() {
 
   // OpenAI / Claude Proxy routes
   app.use('/v1', proxyRoutes);
+  app.use('/anthropic', proxyRoutes.anthropicRouter);
 
   // Serve Frontend UI static build if exists
-  const publicDir = path.join(__dirname, '..', 'web', 'dist');
+  const publicDir = getPublicDir();
   app.use(express.static(publicDir));
 
   // SPA fallback
