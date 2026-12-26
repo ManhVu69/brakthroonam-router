@@ -252,7 +252,7 @@ async function runTests() {
       mitm._resetExhaustedState();
     });
 
-    await testCase('Test 5 - upstreamAdapter: OAuth alias preservation, timeout, and Claude OAuth header', async () => {
+    await testCase('Test 5 - upstreamAdapter: OAuth alias preservation, timeout, and Claude API-key header', async () => {
       const oauthHigh = upstreamAdapter.resolveGeminiUpstreamModel('gemini-4-hydrogen-high', true);
       assert.strictEqual(oauthHigh.upstreamModel, 'gemini-4-hydrogen-high');
       const oauthLow = upstreamAdapter.resolveGeminiUpstreamModel('gemini-4-hydrogen-low', true);
@@ -275,10 +275,12 @@ async function runTests() {
 
       let seenAuthHeader = null;
       let seenXApiKey = null;
+      let upstreamHits = 0;
       upstreamAdapter._setTestOverrides({
         urlRewriter: () => `http://127.0.0.1:${mockPort}/v1/messages`
       });
       mockUpstreamHandler = (req, res) => {
+        upstreamHits++;
         seenAuthHeader = req.headers.authorization || null;
         seenXApiKey = req.headers['x-api-key'] || null;
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -286,29 +288,39 @@ async function runTests() {
           id: 'msg_1',
           type: 'message',
           role: 'assistant',
-          content: [{ type: 'text', text: 'claude oauth ok' }],
+          content: [{ type: 'text', text: 'claude api key ok' }],
           usage: { input_tokens: 5, output_tokens: 3 }
         }));
       };
 
+      // Claude.ai OAuth tokens are not usable by third-party apps: rejected before any upstream call
+      await assert.rejects(
+        () => upstreamAdapter.callClaude(
+          {
+            id: 'acc_cl_oauth',
+            provider: 'claude',
+            auth_type: 'oauth',
+            credentials: JSON.stringify({ accessToken: 'claude-oauth-tok-xyz', expiresAt: Date.now() + 3600000 })
+          },
+          'claude-3-7-sonnet',
+          { messages: [{ role: 'user', content: 'hi' }], stream: false },
+          null,
+          { outputFormat: 'openai', captureOnly: true }
+        ),
+        (err) => err.status === 401 && err.code === 'CLAUDE_OAUTH_UNSUPPORTED'
+      );
+      assert.strictEqual(upstreamHits, 0);
+
       const claudeRes = await upstreamAdapter.callClaude(
-        {
-          id: 'acc_cl_oauth',
-          provider: 'claude',
-          auth_type: 'oauth',
-          credentials: JSON.stringify({
-            accessToken: 'claude-oauth-tok-xyz',
-            expiresAt: Date.now() + 3600000
-          })
-        },
+        { id: 'acc_cl_key', provider: 'claude', auth_type: 'api_key', api_key: 'sk-ant-api03-test-key' },
         'claude-3-7-sonnet',
         { messages: [{ role: 'user', content: 'hi' }], stream: false },
         null,
         { outputFormat: 'openai', captureOnly: true }
       );
-      assert.strictEqual(seenAuthHeader, 'Bearer claude-oauth-tok-xyz');
-      assert.strictEqual(seenXApiKey, null);
-      assert.strictEqual(claudeRes.replyText, 'claude oauth ok');
+      assert.strictEqual(seenXApiKey, 'sk-ant-api03-test-key');
+      assert.strictEqual(seenAuthHeader, null);
+      assert.strictEqual(claudeRes.replyText, 'claude api key ok');
       upstreamAdapter._setTestOverrides(null);
     });
 
