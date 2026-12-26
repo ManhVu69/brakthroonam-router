@@ -37,9 +37,9 @@ export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpe
           } else if (msg.type === 'cleared') {
             setMitmActivity(null);
           }
-        } catch (_) {}
+        } catch {}
       };
-    } catch (_) {}
+    } catch {}
 
     const unsubTheme = subscribeThemeChanges(({ effective }) => {
       setEffectiveTheme(effective);

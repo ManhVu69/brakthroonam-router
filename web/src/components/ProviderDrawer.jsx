@@ -1,94 +1,23 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import CustomSelect from './CustomSelect';
-import { CLAUDE_BILLING_URL, isNoCreditProbe, isOutOfCredit } from './account-billing-status';
 import {
-  X, Plus, Key, Trash2, CheckCircle2, AlertCircle, ArrowLeft,
-  RefreshCw, Check, Edit2, ShieldCheck, AlertTriangle,
-  Copy, Cpu, Layers, Zap, ChevronDown, ChevronUp,
-  Server, Activity, Shield, Terminal, ArrowRight, Gauge,
-  SlidersHorizontal, Sliders, Settings, Upload, MoveUp, MoveDown,
-  UserCheck, HardDrive, Radio, Sparkles, ExternalLink, ArrowUpRight,
-  Code2, FileCode, CheckSquare, Search, Network, Lock, LogIn
+  GoogleGLogo,
+  GeminiIcon as GeminiBrandIcon,
+  OpenAIIcon as OpenAIBrandIcon,
+  ClaudeIcon as ClaudeBrandIcon
+} from './brand-icons';
+import {
+  CLAUDE_BILLING_URL, isNoCreditProbe, isOutOfCredit } from './account-billing-status';
+import {
+  X, Plus, Key, Trash2, AlertCircle, ArrowLeft,
+  RefreshCw, Check, Edit2, Copy, ChevronDown, ChevronUp, Server, Terminal,
+  Settings, Upload, MoveUp, MoveDown, Radio, Sparkles, Code2, Search,
+  Network, Lock, LogIn
 } from 'lucide-react';
-
-// 1. Google Full-color SVG Official
-function GoogleGLogo({ size = 20 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
-      <path
-        fill="#4285F4"
-        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-      />
-      <path
-        fill="#34A853"
-        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-      />
-      <path
-        fill="#EA4335"
-        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-      />
-    </svg>
-  );
-}
-
-// 2. Google Gemini Sparkle Official SVG
-function GeminiBrandIcon({ size = 22 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
-      <path
-        d="M12 24C12 17.3726 6.62742 12 0 12C6.62742 12 12 6.62742 12 0C12 6.62742 17.3726 12 24 12C17.3726 12 12 17.3726 12 24Z"
-        fill="url(#gemini_pro_gradient)"
-      />
-      <defs>
-        <radialGradient
-          id="gemini_pro_gradient"
-          cx="0"
-          cy="0"
-          r="1"
-          gradientUnits="userSpaceOnUse"
-          gradientTransform="translate(3 3) rotate(45) scale(26)"
-        >
-          <stop offset="0%" stopColor="#4285F4" />
-          <stop offset="35%" stopColor="#2563EB" />
-          <stop offset="70%" stopColor="#06B6D4" />
-          <stop offset="100%" stopColor="#10B981" />
-        </radialGradient>
-      </defs>
-    </svg>
-  );
-}
-
-// 3. OpenAI Spiral SVG
-function OpenAIBrandIcon({ size = 22, color = '#10b981' }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill={color} style={{ flexShrink: 0 }}>
-      <path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.08 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.493zm-9.66-4.22a4.47 4.47 0 0 1-.534-3.037l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062l-4.832 2.79a4.5 4.5 0 0 1-6.15-1.622zm-1.89-9.52a4.484 4.484 0 0 1 2.34-1.996v5.665a.792.792 0 0 0 .39.681l5.84 3.37-2.02 1.168a.082.082 0 0 1-.071 0l-4.83-2.79a4.508 4.508 0 0 1-1.65-6.098zm15.908 3.73-5.84-3.37 2.02-1.168a.082.082 0 0 1 .071 0l4.83 2.79a4.5 4.5 0 0 1 1.65 6.098 4.494 4.494 0 0 1-2.34 2v-5.669a.783.783 0 0 0-.391-.681zm2.01-3.69a4.47 4.47 0 0 1 .533 3.037l-.142-.085-4.783-2.759a.771.771 0 0 0-.78 0l-5.843 3.369v-2.332a.08.08 0 0 1 .033-.062l4.832-2.79a4.5 4.5 0 0 1 6.15 1.632zM8.307 8.328l2.02-1.168a.076.076 0 0 1 .077 0l4.832 2.79a4.495 4.495 0 0 1 1.65 6.098 4.48 4.48 0 0 1-2.34 2v-5.665a.792.792 0 0 0-.39-.681zm.996 3.12 2.697-1.558 2.698 1.558v3.114l-2.698 1.558-2.697-1.558z" />
-    </svg>
-  );
-}
 
 // Anthropic chỉ cho phép ứng dụng bên thứ ba dùng API Key (OAuth Claude.ai dành riêng cho Claude Code/Claude.ai)
 const CLAUDE_API_KEY_NOTICE =
   'Anthropic không hỗ trợ đăng nhập OAuth Claude.ai cho ứng dụng bên thứ ba. Tạo API Key tại console.anthropic.com/settings/keys rồi dán vào ô bên dưới (sk-ant-...). Router sẽ kiểm tra key ngay khi lưu.';
-
-// 4. Anthropic Claude Asterisk Logo SVG
-function ClaudeBrandIcon({ size = 22, color = '#D97757' }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
-      <circle cx="12" cy="12" r="3.2" fill={color} />
-      <path
-        d="M12 2.5v5.2m0 8.6v5.2M2.5 12h5.2m8.6 0h5.2M5.28 5.28l3.68 3.68m6.08 6.08l3.68 3.68M5.28 18.72l3.68-3.68m6.08-6.08l3.68-3.68"
-        stroke={color}
-        strokeWidth="2.8"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
 
 // Format reset time
 function formatResetTime(rawTime) {
@@ -118,20 +47,36 @@ function formatResetTime(rawTime) {
 }
 
 // Role configurations dictionary
+// Text uses the readable status ink; bar fills use the accent swatch (DESIGN.md tokens)
+const TONES = {
+  good: { text: 'var(--status-success-ink)', fill: 'var(--accent-mint)' },
+  warn: { text: 'var(--status-warning-ink)', fill: 'var(--accent-peach)' },
+  bad: { text: 'var(--status-danger)', fill: 'var(--status-danger)' }
+};
+
+// Tinted badge colours derived from one token, so both themes stay in step
+const tint = (token) => ({
+  color: `var(${token})`,
+  bg: `color-mix(in srgb, var(${token}) 12%, transparent)`,
+  border: `color-mix(in srgb, var(${token}) 35%, transparent)`
+});
+
 const ROLE_CONFIGS = {
-  all: { label: 'All Roles', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.1)', border: 'rgba(148, 163, 184, 0.25)' },
-  planner: { label: 'Planner', color: '#60a5fa', bg: 'rgba(96, 165, 250, 0.1)', border: 'rgba(96, 165, 250, 0.25)' },
-  coder: { label: 'Coder', color: '#10b981', bg: 'rgba(16, 185, 129, 0.1)', border: 'rgba(16, 185, 129, 0.25)' },
-  reviewer: { label: 'Code Reviewer', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.1)', border: 'rgba(245, 158, 11, 0.25)' },
-  tester: { label: 'Tester', color: '#06b6d4', bg: 'rgba(6, 182, 212, 0.1)', border: 'rgba(6, 182, 212, 0.25)' },
-  background: { label: 'Background Agent', color: '#a855f7', bg: 'rgba(168, 85, 247, 0.1)', border: 'rgba(168, 85, 247, 0.25)' }
+  all: { label: 'All Roles', ...tint('--ink-muted') },
+  planner: { label: 'Planner', ...tint('--accent-sky') },
+  coder: { label: 'Coder', ...tint('--status-success-ink') },
+  reviewer: { label: 'Code Reviewer', ...tint('--status-warning-ink') },
+  tester: { label: 'Tester', ...tint('--ink-secondary') },
+  background: { label: 'Background Agent', ...tint('--accent-peach') }
 };
 
 export default function ProviderDrawer({ provider, onClose, onUpdated }) {
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddForm, setShowAddForm] = useState(false);
-  const [addMode, setAddMode] = useState('oauth');
+  // Claude chỉ hỗ trợ API Key (Anthropic không cấp OAuth Claude.ai cho ứng dụng bên thứ ba).
+  // The parent keys this drawer by provider id, so initial state is per provider.
+  const [addMode, setAddMode] = useState(provider?.id === 'claude' ? 'apikey' : 'oauth');
   const [showImportModal, setShowImportModal] = useState(false);
   const [showAdvancedSettingsModal, setShowAdvancedSettingsModal] = useState(false);
   const [roleModalAccount, setRoleModalAccount] = useState(null);
@@ -154,7 +99,6 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
   const [importing, setImporting] = useState(false);
 
   // Action states
-  const [testingId, setTestingId] = useState(null);
   const [testingAll, setTestingAll] = useState(false);
   const [deepScanning, setDeepScanning] = useState(false);
   const [probingId, setProbingId] = useState(null);
@@ -171,47 +115,6 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
   const [editingAccount, setEditingAccount] = useState(null);
   const [editApiKey, setEditApiKey] = useState('');
 
-  useEffect(() => {
-    fetchAccounts();
-    fetchSettings();
-    // Claude chỉ hỗ trợ API Key (Anthropic không cấp OAuth Claude.ai cho ứng dụng bên thứ ba)
-    setAddMode(provider?.id === 'claude' ? 'apikey' : 'oauth');
-
-    const handleOAuthMessage = (event) => {
-      if (event.data && event.data.type === 'CLAUDE_AUTH_ERROR') {
-        setIsLoggingInGoogle(false);
-        setReauthingAccountId(null);
-        setAddMode('apikey');
-        showToast(
-          event.data.code === 'CANCELLED'
-            ? 'Đã hủy đăng nhập Claude.'
-            : 'Claude không hỗ trợ đăng nhập OAuth cho ứng dụng bên thứ ba. Vui lòng dùng API Key.',
-          'error'
-        );
-        return;
-      }
-      if (
-        event.data &&
-        (event.data.type === 'GOOGLE_AUTH_SUCCESS' ||
-          event.data.type === 'OPENAI_AUTH_SUCCESS' ||
-          event.data.type === 'CLAUDE_AUTH_SUCCESS')
-      ) {
-        setIsLoggingInGoogle(false);
-        setReauthingAccountId(null);
-        setShowAddForm(false);
-        fetchAccounts();
-        if (onUpdated) onUpdated();
-        showToast(
-          event.data.email
-            ? `Đã kết nối thành công tài khoản ${event.data.email}!`
-            : 'Kết nối tài khoản OAuth thành công!'
-        );
-      }
-    };
-
-    window.addEventListener('message', handleOAuthMessage);
-    return () => window.removeEventListener('message', handleOAuthMessage);
-  }, [provider]);
 
   const showToast = (msg, type = 'success') => {
     setToastType(type);
@@ -231,7 +134,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
         if (stratCfg.heartbeat) setHeartbeatInterval(stratCfg.heartbeat);
         if (stratCfg.autoEvict429 !== undefined) setAutoEvict429(Boolean(stratCfg.autoEvict429));
       }
-    } catch (_) {}
+    } catch {}
   };
 
   const saveSettings = async (strategy, hb, evict) => {
@@ -262,7 +165,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
         body: JSON.stringify(updated)
       });
       showToast('Đã lưu cấu hình Gateway thành công');
-    } catch (_) {}
+    } catch {}
   };
 
   const fetchAccounts = async () => {
@@ -283,6 +186,52 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
       setLoading(false);
     }
   };
+
+  // Latest parent callback for the long-lived OAuth message listener
+  const onUpdatedRef = useRef(onUpdated);
+  useEffect(() => { onUpdatedRef.current = onUpdated; }, [onUpdated]);
+
+  useEffect(() => {
+    fetchAccounts();
+    fetchSettings();
+
+    const handleOAuthMessage = (event) => {
+      if (event.data && event.data.type === 'CLAUDE_AUTH_ERROR') {
+        setIsLoggingInGoogle(false);
+        setReauthingAccountId(null);
+        setAddMode('apikey');
+        showToast(
+          event.data.code === 'CANCELLED'
+            ? 'Đã hủy đăng nhập Claude.'
+            : 'Claude không hỗ trợ đăng nhập OAuth cho ứng dụng bên thứ ba. Vui lòng dùng API Key.',
+          'error'
+        );
+        return;
+      }
+      if (
+        event.data &&
+        (event.data.type === 'GOOGLE_AUTH_SUCCESS' ||
+          event.data.type === 'OPENAI_AUTH_SUCCESS' ||
+          event.data.type === 'CLAUDE_AUTH_SUCCESS')
+      ) {
+        setIsLoggingInGoogle(false);
+        setReauthingAccountId(null);
+        setShowAddForm(false);
+        fetchAccounts();
+        onUpdatedRef.current?.();
+        showToast(
+          event.data.email
+            ? `Đã kết nối thành công tài khoản ${event.data.email}!`
+            : 'Kết nối tài khoản OAuth thành công!'
+        );
+      }
+    };
+
+    window.addEventListener('message', handleOAuthMessage);
+    return () => window.removeEventListener('message', handleOAuthMessage);
+    // Once per mount: the parent keys this drawer by provider id
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleStartOAuth = async (targetAccount = null) => {
     const accTarget = (targetAccount && typeof targetAccount === 'object' && targetAccount.id)
@@ -410,7 +359,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
       let parsed = null;
       try {
         parsed = JSON.parse(importText);
-      } catch (_) {}
+      } catch {}
 
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
@@ -517,29 +466,6 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     }
   };
 
-  const handleTestConnection = async (accountId) => {
-    try {
-      setTestingId(accountId);
-      const res = await fetch(`/api/providers/${provider.id}/accounts/${accountId}/test`, {
-        method: 'POST'
-      });
-      if (res.ok) {
-        const tested = await res.json().catch(() => null);
-        await fetchAccounts();
-        if (onUpdated) onUpdated();
-        if (tested?.test_status === 'failed' || isOutOfCredit(tested)) {
-          showToast(tested.test_message || 'Kiểm tra kết nối thất bại', 'error');
-        } else {
-          showToast('Đã kiểm tra kết nối tài khoản');
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setTestingId(null);
-    }
-  };
-
   const handleTestAllAccounts = async () => {
     if (accounts.length === 0) return;
     try {
@@ -599,10 +525,6 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
     } finally {
       setProbingId(null);
     }
-  };
-
-  const handleProbeModels = async (accountId) => {
-    return handleProbeAndSync(accountId, true);
   };
 
   const handleDeepScanProvider = async () => {
@@ -754,7 +676,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
               style={{
                 background: 'none',
                 border: 'none',
-                color: '#fca5a5',
+                color: 'var(--status-danger)',
                 cursor: 'pointer',
                 padding: '0 0 0 6px',
                 display: 'flex',
@@ -891,9 +813,9 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
           <div className="form-head">
             <div className="form-head-left">
               {addMode === 'oauth' ? (
-                isGemini ? <GoogleGLogo size={16} /> : <Sparkles size={15} style={{ color: '#06b6d4' }} />
+                isGemini ? <GoogleGLogo size={16} /> : <Sparkles size={15} style={{ color: 'var(--ink-primary)' }} />
               ) : (
-                <Key size={15} style={{ color: '#06b6d4' }} />
+                <Key size={15} style={{ color: 'var(--ink-primary)' }} />
               )}
               <span className="form-title">Thêm tài khoản mới ({provider.name})</span>
             </div>
@@ -1070,7 +992,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
       <div className="engine-main-workspace">
         {loading ? (
           <div className="loading-state-card">
-            <RefreshCw size={22} className="spin" style={{ color: '#06b6d4' }} />
+            <RefreshCw size={22} className="spin" style={{ color: 'var(--ink-primary)' }} />
             <span className="mono-text">Đang đồng bộ danh mục Nodes và Quota từ Brakthroonam Gateway...</span>
           </div>
         ) : accounts.length === 0 ? (
@@ -1175,7 +1097,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                     <span className="bento-telemetry-tag mono-text">Advanced</span>
                   </div>
                   <div className="bento-icon-wrapper terminal-icon-wrap">
-                    <Terminal size={28} style={{ color: '#06b6d4' }} />
+                    <Terminal size={28} style={{ color: 'var(--ink-primary)' }} />
                   </div>
                 </div>
 
@@ -1230,7 +1152,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
             <div className="dispatcher-topology-blueprint">
               <div className="blueprint-header">
                 <div className="blueprint-header-title">
-                  <Network size={14} style={{ color: '#06b6d4' }} />
+                  <Network size={14} style={{ color: 'var(--ink-primary)' }} />
                   <span>DISPATCHER TOPOLOGY BLUEPRINT</span>
                 </div>
                 <span className="blueprint-tag mono-text">PORT :20129 • ZERO NODES DETECTED</span>
@@ -1261,7 +1183,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                   <div className="topo-node gateway-node">
                     <div className="topo-node-badge mono-text">CORE DISPATCHER</div>
                     <div className="topo-node-title">
-                      <Server size={14} style={{ color: '#10b981' }} />
+                      <Server size={14} style={{ color: 'var(--status-success-ink)' }} />
                       <span>Brakthroonam Gateway</span>
                     </div>
                     <div className="topo-node-sub mono-text">127.0.0.1:20129</div>
@@ -1341,7 +1263,6 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
               {/* TABLE ROWS */}
               {accounts.map((acc, index) => {
                 const isOAuth = acc.auth_type === 'oauth';
-                const isTesting = testingId === acc.id;
                 const isProbing = probingId === acc.id;
                 const isCopiedEmail = copiedEmailId === acc.id;
                 const isExpanded = expandedModelsMap[acc.id] === true;
@@ -1351,7 +1272,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                 try {
                   const parsed = acc.quotas ? JSON.parse(acc.quotas) : [];
                   if (Array.isArray(parsed)) parsedQuotas = parsed;
-                } catch (e) {}
+                } catch {}
 
                 // Probed models parsing
                 let probedMap = {};
@@ -1390,7 +1311,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                       });
                     }
                   }
-                } catch (e) {}
+                } catch {}
 
                 // No probe timings yet: show nothing rather than an invented number
                 const avgLatency = latencyCount > 0 ? Math.round(totalLatency / latencyCount) : null;
@@ -1517,7 +1438,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                               onClick={() => handleCopyEmail(userEmail, acc.id)}
                               title="Sao chép định danh tài khoản"
                             >
-                              {isCopiedEmail ? <Check size={11} style={{ color: '#10b981' }} /> : <Copy size={11} />}
+                              {isCopiedEmail ? <Check size={11} style={{ color: 'var(--status-success-ink)' }} /> : <Copy size={11} />}
                             </button>
                           </div>
 
@@ -1564,7 +1485,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                           {parsedQuotas.length > 0 ? (
                             parsedQuotas.slice(0, 2).map((q, qIdx) => {
                               const pct = q.remainingPercentage ?? 100;
-                              const barColor = pct > 50 ? '#10b981' : pct > 20 ? '#f59e0b' : '#ef4444';
+                              const tone = TONES[pct > 50 ? 'good' : pct > 20 ? 'warn' : 'bad'];
                               const isWeekly = q.window === 'Weekly' || q.name?.toLowerCase().includes('weekly');
                               const shortLabel = isWeekly ? 'Tuần' : (q.window || '5h');
                               const humanReset = formatResetTime(q.resetTime);
@@ -1573,14 +1494,14 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                                 <div key={qIdx} className="gauge-item">
                                   <div className="gauge-meta">
                                     <span className="gauge-window-name mono-text">{shortLabel}</span>
-                                    <span className="gauge-pct mono-text" style={{ color: barColor }}>
+                                    <span className="gauge-pct mono-text" style={{ color: tone.text }}>
                                       {pct}% còn
                                     </span>
                                   </div>
                                   <div className="gauge-track">
                                     <div
                                       className="gauge-fill"
-                                      style={{ width: `${pct}%`, background: barColor }}
+                                      style={{ width: `${pct}%`, background: tone.fill }}
                                     ></div>
                                   </div>
                                   {humanReset && (
@@ -1830,13 +1751,13 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                                 </div>
                                 <div className="card-status-line mono-text">
                                   {isDisabledEntitlement ? (
-                                    <span style={{ color: '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <span style={{ color: 'var(--ink-muted)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                                       <Lock size={10} /> Khóa theo gói ({probeInfo?.tagTitle || 'Pro/Ultra'})
                                     </span>
                                   ) : isNoCredit ? (
                                     <span className="status-capped">✕ Không có credit</span>
                                   ) : isScopeError ? (
-                                    <span style={{ color: '#f87171' }}>⚠ Thiếu quyền OAuth (Đăng nhập lại)</span>
+                                    <span style={{ color: 'var(--status-danger)' }}>⚠ Thiếu quyền OAuth (Đăng nhập lại)</span>
                                   ) : isReady ? (
                                     <span className="status-ready">
                                       ● Sẵn sàng{pctRemaining !== null ? ` • ${pctRemaining}%` : ''} ({probeInfo.latencyMs}ms)
@@ -1875,7 +1796,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
           <div className="modal-card-linear">
             <div className="modal-head">
               <div className="modal-title-wrap">
-                <Upload size={17} style={{ color: '#06b6d4' }} />
+                <Upload size={17} style={{ color: 'var(--ink-primary)' }} />
                 <h3 className="modal-title">Import Profiles & API Keys ({provider.name})</h3>
               </div>
               <button type="button" className="btn-icon" onClick={() => setShowImportModal(false)}>
@@ -1924,7 +1845,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
           <div className="modal-card-linear">
             <div className="modal-head">
               <div className="modal-title-wrap">
-                <Settings size={17} style={{ color: '#3b82f6' }} />
+                <Settings size={17} style={{ color: 'var(--ink-primary)' }} />
                 <h3 className="modal-title">Cấu Hình Nâng Cao Gateway ({provider.name})</h3>
               </div>
               <button type="button" className="btn-icon" onClick={() => setShowAdvancedSettingsModal(false)}>
@@ -2006,7 +1927,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
           <div className="modal-card-linear small-modal">
             <div className="modal-head">
               <div className="modal-title-wrap">
-                <Code2 size={16} style={{ color: '#06b6d4' }} />
+                <Code2 size={16} style={{ color: 'var(--ink-primary)' }} />
                 <h3 className="modal-title">Gán vai trò cho {roleModalAccount.email || roleModalAccount.name}</h3>
               </div>
               <button type="button" className="btn-icon" onClick={() => setRoleModalAccount(null)}>
@@ -2026,7 +1947,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                     <span className="role-color-dot" style={{ background: rCfg.color }}></span>
                     <span className="role-item-name">{rCfg.label}</span>
                   </div>
-                  {roleModalAccount.role === rKey && <Check size={14} style={{ color: '#10b981' }} />}
+                  {roleModalAccount.role === rKey && <Check size={14} style={{ color: 'var(--status-success-ink)' }} />}
                 </button>
               ))}
             </div>
@@ -2095,7 +2016,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
               {probeModalData.probeResults?.map((res) => {
                 const is200 = res.statusCode === 200;
                 const is429 = res.statusCode === 429;
-                const statusColor = is200 ? '#10b981' : is429 ? '#f59e0b' : '#ef4444';
+                const statusColor = TONES[is200 ? 'good' : is429 ? 'warn' : 'bad'].text;
 
                 return (
                   <div key={res.modelId} className={`probe-res-item ${is200 ? 'ready' : ''}`}>

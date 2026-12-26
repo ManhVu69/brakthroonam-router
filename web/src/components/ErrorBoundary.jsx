@@ -27,42 +27,42 @@ export default class ErrorBoundary extends React.Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div style={{
-          padding: '40px 32px',
+        <div role="alert" style={{
+          padding: '32px 28px',
           margin: '30px auto',
           maxWidth: '600px',
-          background: 'var(--bg-card)',
-          borderRadius: '16px',
-          border: '1px solid rgba(244, 63, 94, 0.4)',
+          background: 'var(--bg-surface)',
+          borderRadius: 'var(--radius-md)',
+          border: 'var(--border-width) solid var(--border-ink)',
           textAlign: 'center',
-          color: '#fff',
-          boxShadow: '0 20px 40px rgba(0, 0, 0, 0.5)'
+          color: 'var(--ink-primary)',
+          boxShadow: 'var(--shadow-peach)'
         }}>
           <div style={{
             width: '56px',
             height: '56px',
-            borderRadius: '16px',
-            background: 'rgba(244, 63, 94, 0.12)',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--highlight-peach)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             margin: '0 auto 16px',
-            border: '1px solid rgba(244, 63, 94, 0.25)'
+            border: 'var(--border-width) solid var(--border-ink)'
           }}>
-            <AlertTriangle size={28} style={{ color: 'var(--error)' }} />
+            <AlertTriangle size={28} style={{ color: 'var(--status-danger)' }} />
           </div>
-          <h2 style={{ fontSize: '18px', fontWeight: '800', letterSpacing: '-0.3px' }}>Đã xảy ra sự cố hiển thị</h2>
+          <h2 style={{ fontSize: '18px', fontWeight: '700', letterSpacing: '-0.3px' }}>Đã xảy ra sự cố hiển thị</h2>
           <p style={{
-            color: 'var(--text-muted)',
+            color: 'var(--ink-secondary)',
             fontSize: '12.5px',
             margin: '10px 0 24px',
-            fontFamily: 'JetBrains Mono',
-            background: 'rgba(0,0,0,0.3)',
+            fontFamily: 'var(--font-mono)',
+            background: 'var(--bg-surface-muted)',
             padding: '12px',
-            borderRadius: '8px',
-            border: '1px solid rgba(255,255,255,0.05)',
+            borderRadius: 'var(--radius-sm)',
+            border: '1px solid var(--border-subtle)',
             textAlign: 'left',
-            overflowX: 'auto'
+            overflowWrap: 'anywhere'
           }}>
             {this.state.error?.message || 'Lỗi không xác định.'}
           </p>

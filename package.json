@@ -21,7 +21,8 @@
     "start": "node bin/cli.js",
     "build:web": "cd web && npm run build",
     "build:exe": "node scripts/build-exe.js",
-    "test": "node scripts/run-all-tests.js"
+    "test": "node scripts/run-all-tests.js",
+    "bench": "node scripts/bench-router-overhead.js"
   },
   "keywords": [
     "ai",

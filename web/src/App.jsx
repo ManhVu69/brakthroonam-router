@@ -51,6 +51,8 @@ export default function App() {
     initTheme();
     const unsubTheme = subscribeThemeChanges(() => {});
 
+    // Async fetch: state is set after the response arrives, not during this effect
+    // eslint-disable-next-line react/set-state-in-effect
     fetchStatus();
 
     const handleHashChange = () => {

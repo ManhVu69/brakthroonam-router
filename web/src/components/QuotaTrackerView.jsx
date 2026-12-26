@@ -5,57 +5,7 @@ import {
   Activity, Gauge, ShieldCheck, ArrowRight, SlidersHorizontal, AlertCircle
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
-
-// 1. Google Antigravity Official Logo (from Antigravity binary /brand/antigravity-icon.png)
-function AntigravityIcon({ size = 20 }) {
-  return (
-    <img
-      src="/brand/antigravity-icon.png"
-      width={size}
-      height={size}
-      alt="Antigravity Logo"
-      style={{
-        width: `${size}px`,
-        height: `${size}px`,
-        objectFit: 'contain',
-        flexShrink: 0,
-        borderRadius: '5px'
-      }}
-    />
-  );
-}
-
-// 2. OpenAI Official Mathematical Vector Rosette SVG (Smooth vector curves, 0% pixelation, no sharp corner artifacts)
-function OpenAIIcon({ size = 20, color = '#10b981' }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill={color}
-      style={{ flexShrink: 0, display: 'inline-block' }}
-      aria-hidden="true"
-    >
-      <path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.08 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.493zm-9.66-4.22a4.47 4.47 0 0 1-.534-3.037l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062l-4.832 2.79a4.5 4.5 0 0 1-6.15-1.622zm-1.89-9.52a4.484 4.484 0 0 1 2.34-1.996v5.665a.792.792 0 0 0 .39.681l5.84 3.37-2.02 1.168a.082.082 0 0 1-.071 0l-4.83-2.79a4.508 4.508 0 0 1-1.65-6.098zm15.908 3.73-5.84-3.37 2.02-1.168a.082.082 0 0 1 .071 0l4.83 2.79a4.5 4.5 0 0 1 1.65 6.098 4.494 4.494 0 0 1-2.34 2v-5.669a.783.783 0 0 0-.391-.681zm2.01-3.69a4.47 4.47 0 0 1 .533 3.037l-.142-.085-4.783-2.759a.771.771 0 0 0-.78 0l-5.843 3.369v-2.332a.08.08 0 0 1 .033-.062l4.832-2.79a4.5 4.5 0 0 1 6.15 1.632zM8.307 8.328l2.02-1.168a.076.076 0 0 1 .077 0l4.832 2.79a4.495 4.495 0 0 1 1.65 6.098 4.48 4.48 0 0 1-2.34 2v-5.665a.792.792 0 0 0-.39-.681zm.996 3.12 2.697-1.558 2.698 1.558v3.114l-2.698 1.558-2.697-1.558z" />
-    </svg>
-  );
-}
-
-// 3. Anthropic Official Asterisk Logo SVG
-function ClaudeIcon({ size = 20, color = '#D97757' }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" style={{ flexShrink: 0 }}>
-      <path
-        d="M12 2.5v5.2m0 8.6v5.2M2.5 12h5.2m8.6 0h5.2M5.28 5.28l3.68 3.68m6.08 6.08l3.68 3.68M5.28 18.72l3.68-3.68m6.08-6.08l3.68-3.68"
-        stroke={color}
-        strokeWidth="3.2"
-        strokeLinecap="round"
-      />
-      <circle cx="12" cy="12" r="2.2" fill={color} />
-    </svg>
-  );
-}
-
+import { AntigravityIcon, OpenAIIcon, ClaudeIcon } from './brand-icons';
 
 // Module-level snapshot cache to avoid empty-state flash when switching tabs back to #quotas
 let lastAccountsSnapshot = null;
@@ -301,7 +251,7 @@ export default function QuotaTrackerView() {
       {
         value: 'codex',
         label: 'OpenAI Codex',
-        icon: <OpenAIIcon size={14} color="#10b981" />,
+        icon: <OpenAIIcon size={14} />,
         count: codexCount
       },
       {
@@ -755,9 +705,9 @@ export default function QuotaTrackerView() {
                 <div className="quota-card-head">
                   <div className="quota-card-identity">
                     <div className={`quota-brand-badge ${isCodex ? "codex" : (isAntigravity ? "antigravity" : "")}`}>
-                      {isCodex && <OpenAIIcon size={20} color="#10b981" />}
+                      {isCodex && <OpenAIIcon size={20} />}
                       {isAntigravity && <AntigravityIcon size={20} />}
-                                            {isClaude && <ClaudeIcon size={20} color="#D97757" />}
+                                            {isClaude && <ClaudeIcon size={20} />}
                     </div>
                     <div className="quota-info-meta">
                       <div className="quota-provider-title">
@@ -782,7 +732,7 @@ export default function QuotaTrackerView() {
                           onClick={() => handleCopyEmail(account.email)}
                           title="Sao chép email"
                         >
-                          {copiedEmail === account.email ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+                          {copiedEmail === account.email ? <Check size={12} color="var(--status-success-ink)" /> : <Copy size={12} />}
                         </button>
                       </div>
                     </div>

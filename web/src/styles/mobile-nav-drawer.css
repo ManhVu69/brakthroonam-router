@@ -85,10 +85,3 @@
     padding: var(--space-4) var(--space-3);
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .sidebar,
-  .mobile-nav-backdrop {
-    transition: none;
-  }
-}
