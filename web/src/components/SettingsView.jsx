@@ -7,6 +7,8 @@ import {
   CheckCircle2, Sparkles, Sun, Moon, Monitor
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import ClaudeCodeCard from './ClaudeCodeCard';
+import ClaudeAppMcpCard from './ClaudeAppMcpCard';
 import { getStoredThemeMode, setThemeMode, subscribeThemeChanges } from '../utils/theme';
 
 const PROVIDERS = [
@@ -23,7 +25,7 @@ const PROVIDERS = [
   {
     id: 'claude',
     title: 'Anthropic Claude',
-    subtitle: 'Pool tài khoản Claude OAuth / API Key'
+    subtitle: 'Pool tài khoản Anthropic Console API Key'
   }
 ];
 
@@ -1109,12 +1111,30 @@ export default function SettingsView({ status, onStatusChange }) {
               </div>
             </section>
 
-            {/* 1C. Other IDEs / Agents (Claude Code, Cursor, Cline...) */}
+            {/* 1C. Claude Code */}
+            <ClaudeCodeCard
+              info={clientsStatus?.claudeCode || null}
+              port={clientsStatus?.port || effectivePort}
+              copiedId={copiedId}
+              onCopy={handleCopyText}
+              onChanged={() => Promise.all([fetchClientsStatus(), fetchApiKeys()])}
+              showToast={showToast}
+            />
+
+            <ClaudeAppMcpCard
+              info={clientsStatus?.claudeMcp || null}
+              copiedId={copiedId}
+              onCopy={handleCopyText}
+              onChanged={() => Promise.all([fetchClientsStatus(), fetchApiKeys()])}
+              showToast={showToast}
+            />
+
+            {/* 1D. Other IDEs / Agents (Cursor, Cline...) */}
             <section className="settings-ide-card is-compact">
               <div className="settings-ide-other-layout">
                 <div className="settings-ide-other-copy">
                   <h2 className="settings-ide-row-title" style={{ fontSize: '14.5px', fontWeight: 600 }}>
-                    Claude Code, Cursor, Cline &amp; IDE khác
+                    Cursor, Cline &amp; IDE khác
                   </h2>
                   <p className="settings-ide-row-desc" style={{ marginTop: '3px' }}>
                     Trỏ Base URL về endpoint dưới đây để tự động xoay tài khoản theo chiến lược ở tab Điều phối.
@@ -1215,7 +1235,7 @@ export default function SettingsView({ status, onStatusChange }) {
                     {
                       value: '0.0.0.0',
                       label: '0.0.0.0 — Toàn mạng LAN',
-                      description: 'Cho phép điện thoại và máy phụ trong mạng nội bộ gọi API'
+                      description: 'Máy khác trong mạng nội bộ gọi được /v1 và /anthropic; trang quản trị vẫn chỉ mở trên máy này'
                     },
                     {
                       value: '127.0.0.1',
