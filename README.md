@@ -69,6 +69,8 @@ brakthroonam-router --port 8080 --no-browser
 | **Cline / Roo Code** | `http://localhost:20129/v1` | `dummy-key` | OpenAI Compatible |
 | **Google Antigravity** | Kích hoạt 1-Click trên Web UI | Tự động | Tự động xoay tua OAuth |
 
+`dummy-key` chỉ dùng được cho IDE chạy trên chính máy cài Router. Máy khác trong mạng LAN phải dùng API Key tạo trong **Settings**; trang quản trị chỉ mở được trên máy cài Router.
+
 ---
 
 ## 🤖 Claude Code qua Router

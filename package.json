@@ -21,7 +21,7 @@
     "start": "node bin/cli.js",
     "build:web": "cd web && npm run build",
     "build:exe": "node scripts/build-exe.js",
-    "test": "node tests/antigravitySwitch.test.js && node tests/claudeAuth.test.js && node tests/anthropicGateway.test.js && node tests/claudeMcp.test.js"
+    "test": "node scripts/run-all-tests.js"
   },
   "keywords": [
     "ai",

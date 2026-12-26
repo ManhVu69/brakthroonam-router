@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Sparkles, Workflow, Sun, Moon, BookOpen } from 'lucide-react';
 import { getStoredThemeMode, resolveEffectiveTheme, setThemeMode, subscribeThemeChanges } from '../utils/theme';
 
-export default function Sidebar({ currentTab, setCurrentTab, status }) {
+export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpen = false }) {
   const [copied, setCopied] = useState(false);
   const [mitmStatus, setMitmStatus] = useState(null);
   const [mitmActivity, setMitmActivity] = useState(null);
@@ -78,7 +78,7 @@ export default function Sidebar({ currentTab, setCurrentTab, status }) {
   };
 
   return (
-    <aside className="sidebar">
+    <aside id="app-sidebar" className={`sidebar${isMobileOpen ? ' sidebar--open' : ''}`}>
       {/* Brand & App Info */}
       <div className="sidebar-header">
         <div className="logo-badge" title="Brakthroonam Router Local Gateway Engine">

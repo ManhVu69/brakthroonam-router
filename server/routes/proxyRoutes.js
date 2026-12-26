@@ -17,6 +17,7 @@ const {
   relayUpstreamError
 } = require('../services/anthropicRoutingService');
 const { logUsage, addActiveRequest, removeActiveRequest } = require('../services/usageService');
+const { isLocalMachineAddress } = require('./admin-api-same-origin-guard');
 
 function sendProxyError(res, statusCode, message, type = 'invalid_request_error', outputFormat = 'openai') {
   if (outputFormat === 'anthropic') {
@@ -38,7 +39,10 @@ function checkApiKey(req, res, next) {
   const isAnthropic = req.baseUrl.startsWith('/anthropic') || req.path.startsWith('/messages');
   const outputFormat = isAnthropic ? 'anthropic' : 'openai';
 
-  if (!config.requireApiKey) {
+  // "Require API Key" off only waives the key for IDEs on this machine (e.g. Cursor with
+  // dummy-key). Other machines on the network always need a router key, otherwise anyone
+  // on the same Wi-Fi could spend the user's provider quota.
+  if (!config.requireApiKey && isLocalMachineAddress(req.socket?.remoteAddress)) {
     return next();
   }
 
@@ -723,5 +727,6 @@ anthropicRouter.use((req, res) => {
 router.runComboDiagnostics = runComboDiagnostics;
 router.resolveFlowRouting = resolveFlowRouting;
 router.anthropicRouter = anthropicRouter;
+router.checkApiKey = checkApiKey;
 
 module.exports = router;

@@ -10,6 +10,8 @@ import './styles/style-lock-skills.css'
 import './styles/style-lock-usage.css'
 import './styles/style-lock-donate.css'
 import './styles/style-lock-settings.css'
+import './styles/mobile-nav-drawer.css'
+import './styles/mobile-layout-overrides.css'
 import App from './App.jsx'
 import { initTheme } from './utils/theme'
 

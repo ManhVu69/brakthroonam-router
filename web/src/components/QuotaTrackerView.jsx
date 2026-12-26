@@ -890,20 +890,24 @@ export default function QuotaTrackerView() {
                             <Zap size={13} className="text-emerald" />
                             Thông lượng Gateway & Trạng thái tải
                           </span>
-                          <span className="quota-latency-chip">Độ trễ ~ 118ms</span>
                         </div>
+                        {/* Only values the router actually knows for this account */}
                         <div className="quota-balancer-grid">
                           <div className="quota-metric-chip">
-                            <span className="chip-label">Rate Limit</span>
-                            <span className="chip-val">500 RPM</span>
+                            <span className="chip-label">Còn lại</span>
+                            <span className="chip-val">
+                              {Number.isFinite(Number(account.quotas[0]?.remainingPercentage))
+                                ? `${Math.round(Number(account.quotas[0].remainingPercentage))}%`
+                                : '—'}
+                            </span>
                           </div>
                           <div className="quota-metric-chip">
                             <span className="chip-label">Chống 429</span>
                             <span className="chip-val active">Active</span>
                           </div>
                           <div className="quota-metric-chip">
-                            <span className="chip-label">Dung lượng</span>
-                            <span className="chip-val">Dồi dào</span>
+                            <span className="chip-label">Reset</span>
+                            <span className="chip-val">{account.quotas[0]?.resetTime || '—'}</span>
                           </div>
                         </div>
                       </div>

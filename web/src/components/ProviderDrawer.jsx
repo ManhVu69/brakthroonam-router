@@ -1392,7 +1392,8 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                   }
                 } catch (e) {}
 
-                const avgLatency = latencyCount > 0 ? Math.round(totalLatency / latencyCount) : 120;
+                // No probe timings yet: show nothing rather than an invented number
+                const avgLatency = latencyCount > 0 ? Math.round(totalLatency / latencyCount) : null;
 
                 // Build per-node model list: authoritative scan results when present, otherwise merge with catalog
                 const formatCtxLabel = (maxTokens) => {
@@ -1626,7 +1627,13 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
                             ) : isVerified ? (
                               <span className="health-tag healthy" title={acc.test_message || `Đã xác nhận ${realReadyCount || acc.models_count || 0} models sẵn sàng`}>
                                 <span className="status-dot green"></span>
-                                <span>Healthy ({realReadyCount > 0 ? `${realReadyCount} sẵn sàng • ` : ''}{avgLatency}ms)</span>
+                                <span>
+                                  Healthy
+                                  {(realReadyCount > 0 || avgLatency !== null) && ` (${[
+                                    realReadyCount > 0 ? `${realReadyCount} sẵn sàng` : null,
+                                    avgLatency !== null ? `${avgLatency}ms` : null
+                                  ].filter(Boolean).join(' • ')})`}
+                                </span>
                               </span>
                             ) : acc.test_status === 'failed' ? (
                               <span className="health-tag failed" title={acc.test_message || 'Xác thực thất bại'}>

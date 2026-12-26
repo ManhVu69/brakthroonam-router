@@ -40,8 +40,12 @@ function createApp() {
   // CORS only for the proxy APIs (clients authenticate with router keys). /api gets no CORS
   // headers, so other web pages cannot read admin responses; see admin-api-same-origin-guard.
   app.use(['/v1', '/anthropic'], cors());
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+  // Prompts with images need large bodies; the admin API never does (workflow bundles are the
+  // biggest), so it gets a small cap to limit memory a single request can pin.
+  app.use(['/v1', '/anthropic'], express.json({ limit: '50mb' }));
+  app.use(['/v1', '/anthropic'], express.urlencoded({ extended: true, limit: '50mb' }));
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
   // Request logger (optional debug)
   app.use((req, res, next) => {

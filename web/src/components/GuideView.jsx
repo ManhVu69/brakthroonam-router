@@ -131,7 +131,7 @@ const FAQS = [
   },
   {
     q: 'Có cần tạo API Key trong Settings để dùng /v1 không?',
-    a: 'Mặc định tùy chọn Require API Key đang tắt nên có thể điền chuỗi bất kỳ (như dummy-key) ở IDE. Nếu mở cổng LAN (0.0.0.0) cho máy khác dùng chung, hãy bật Require API Key trong Settings và tạo key riêng.'
+    a: 'IDE chạy trên chính máy này: khi tắt Require API Key có thể điền chuỗi bất kỳ (như dummy-key). Máy khác trong mạng LAN luôn phải gửi API Key tạo trong Settings, kể cả khi tắt tùy chọn này. Bật Require API Key để bắt key với mọi kết nối.'
   },
   {
     q: 'Smart Downgrade và Strict Mode khác nhau thế nào?',

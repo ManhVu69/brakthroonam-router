@@ -196,6 +196,14 @@
   gap: var(--space-4);
 }
 
+/* index.css has a one-column rule that a later two-column rule overrides; restore it for
+   tablets and phones, where two cards side by side push their tags out of the card */
+@media (max-width: 900px) {
+  .quota-cards-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .quota-pro-card {
   background: var(--bg-surface);
   border: var(--border-width) solid var(--border-ink);
@@ -426,6 +434,30 @@
   border-radius: var(--radius-sm);
   padding: 6px 10px;
   font-size: var(--text-xs);
+  /* Narrow cards (two columns at ~1024px) would otherwise push the reset chip past the card */
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.quota-metric-line .quota-name-cell {
+  width: auto;
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.quota-metric-line .quota-fraction-cell {
+  min-width: 0;
+}
+
+/* Upstream messages can carry long URLs (e.g. Anthropic billing links) */
+.quota-card-message {
+  overflow-wrap: anywhere;
+}
+
+.quota-metric-line .quota-gauge-cell {
+  flex: 1 1 60px;
+  min-width: 40px;
 }
 
 .quota-metric-line:hover {

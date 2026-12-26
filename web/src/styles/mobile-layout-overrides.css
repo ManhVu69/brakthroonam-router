@@ -1,0 +1,39 @@
+/*
+ * Narrow-screen fixes for page layouts. Loaded last so it wins over earlier same-specificity
+ * rules that re-declared multi-column grids after their own media queries.
+ *
+ * `1fr` columns cannot shrink below their content's min width, so wide cards pushed the page
+ * sideways on phones; `minmax(0, 1fr)` lets them shrink to the column.
+ */
+@media (max-width: 1024px) {
+  .grid-2,
+  .grid-3,
+  .bento-trio-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1024px) {
+  .usage-console-bar {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 900px) {
+  .skills-targets-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .provider-card-v2,
+  .skills-target-card,
+  .guide-card {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .quota-header-row {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+}

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { isOutOfCredit } from './account-billing-status';
 import {
   RefreshCw, Activity,
-  Server, Cpu, ShieldCheck, ArrowUpRight
+  Server, Cpu, ShieldCheck, ArrowUpRight, Check
 } from 'lucide-react';
 import ProviderDrawer from './ProviderDrawer';
 
@@ -246,7 +246,9 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
             <span className="status-dot-mini"></span>
             <span className="metric-tag-mini">Live</span>
           </div>
-          <div className="metric-sub">&lt; 1.2ms latency · 0 dropped</div>
+          <div className="metric-sub">
+            {status?.host === '127.0.0.1' ? 'Chỉ máy này' : 'LAN mở · máy khác cần API Key'}
+          </div>
         </div>
 
         <div className="metric-segment">

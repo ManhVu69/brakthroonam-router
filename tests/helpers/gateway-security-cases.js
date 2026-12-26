@@ -41,6 +41,37 @@ module.exports = async function securityCases(testCase, port) {
     }
   });
 
+  await testCase('Security: /v1 waives the key only for this machine while Require API Key is off', async () => {
+    const { checkApiKey } = require('../../server/routes/proxyRoutes');
+    const db = h.getDb();
+    const saved = db.prepare("SELECT value FROM settings WHERE key = 'app_config'").get();
+    const setRequire = (on) => db.prepare(`
+      INSERT INTO settings (key, value) VALUES ('app_config', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(JSON.stringify({ ...(saved ? JSON.parse(saved.value) : {}), requireApiKey: on }));
+    const run = (remoteAddress, headers = {}) => {
+      const out = { next: false, status: null };
+      const res = { status(code) { out.status = code; return this; }, json() { return this; } };
+      checkApiKey({ socket: { remoteAddress }, headers, baseUrl: '/v1', path: '/chat/completions' }, res, () => { out.next = true; });
+      return out;
+    };
+    try {
+      setRequire(false);
+      assert.strictEqual(run('127.0.0.1').next, true, 'local IDE with dummy-key');
+      const remote = run('192.0.2.44', { authorization: 'Bearer dummy-key' });
+      assert.strictEqual(remote.next, false);
+      assert.strictEqual(remote.status, 401);
+      assert.strictEqual(run('192.0.2.44', { authorization: `Bearer ${h.ROUTER_KEY}` }).next, true);
+
+      setRequire(true);
+      assert.strictEqual(run('127.0.0.1').status, 401, 'Require API Key on covers local too');
+      assert.strictEqual(run('127.0.0.1', { 'x-api-key': h.ROUTER_KEY }).next, true);
+    } finally {
+      if (saved) db.prepare("UPDATE settings SET value = ? WHERE key = 'app_config'").run(saved.value);
+      else db.prepare("DELETE FROM settings WHERE key = 'app_config'").run();
+    }
+  });
+
   await testCase('Security: account list and account responses never include raw keys or credentials', async () => {
     h.reset();
     h.addAccount('sec1', { key: 'sk-ant-secret-value-123456' });
