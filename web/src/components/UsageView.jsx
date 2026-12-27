@@ -6,6 +6,7 @@ import {
 import TopologyGraph from './TopologyGraph';
 import CustomSelect from './CustomSelect';
 import SegmentedControl from './SegmentedControl';
+import UsageCompareLineChart from './usage/UsageCompareLineChart';
 import UsageWaffleChart from './usage/UsageWaffleChart';
 import { buildHourlyBuckets } from './usage/hourly-buckets';
 import CountUpValue from './CountUpValue';
@@ -67,7 +68,7 @@ function isMitmTraceSwapped(m) {
 export default function UsageView() {
   const [summary, setSummary] = useState(null);
   const [logs, setLogs] = useState([]);
-  const [chartRows, setChartRows] = useState(null);
+  const [chartSnapshot, setChartSnapshot] = useState(() => ({ rows: null, now: new Date() }));
   const [mitmLogs, setMitmLogs] = useState([]);
   const [activeRequests, setActiveRequests] = useState([]);
   const [detectedAgents, setDetectedAgents] = useState([]);
@@ -75,6 +76,7 @@ export default function UsageView() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [breakdownTab, setBreakdownTab] = useState('account'); // 'account' | 'model' | 'provider'
   const [chartMetric, setChartMetric] = useState('tokens'); // 'tokens' | 'requests'
+  const [chartView, setChartView] = useState('waffle');
   const [logSourceFilter, setLogSourceFilter] = useState('all'); // 'all' | 'mitm' | 'proxy' | 'transcript'
   const [logStatusFilter, setLogStatusFilter] = useState('all'); // 'all' | 'ok' | 'error'
   const [logSearch, setLogSearch] = useState('');
@@ -106,7 +108,7 @@ export default function UsageView() {
 
       setSummary(sumData);
       setLogs(Array.isArray(logsData) ? logsData : []);
-      if (Array.isArray(chartData)) setChartRows(chartData);
+      if (Array.isArray(chartData)) setChartSnapshot({ rows: chartData, now: new Date(now) });
       const activeList = Array.isArray(activeData) ? activeData : (activeData.activeRequests || []);
       const agentsList = Array.isArray(activeData.detectedAgents) ? activeData.detectedAgents : [];
       setActiveRequests(activeList);
@@ -174,7 +176,7 @@ export default function UsageView() {
       setConfirmClear(false);
       setLogs([]);
       setMitmLogs([]);
-      setChartRows([]);
+      setChartSnapshot({ rows: [], now: new Date() });
       await fetchData();
       showToast(data?.message || 'Đã dọn dẹp toàn bộ lịch sử request logs!');
     } catch (err) {
@@ -209,7 +211,14 @@ export default function UsageView() {
     });
   }, [logs, logSourceFilter, logStatusFilter, logSearch]);
 
-  const hourlyBuckets = useMemo(() => buildHourlyBuckets(chartRows), [chartRows]);
+  const { hourlyBuckets, previousBuckets } = useMemo(() => {
+    const { rows, now } = chartSnapshot;
+    return {
+      hourlyBuckets: buildHourlyBuckets(rows, { now }),
+      previousBuckets: buildHourlyBuckets(rows, { offsetHours: 24, now })
+    };
+  }, [chartSnapshot]);
+  const chartReady = chartSnapshot.rows !== null;
   const chartTotals = useMemo(() => {
     return hourlyBuckets.reduce(
       (acc, b) => ({
@@ -440,24 +449,46 @@ export default function UsageView() {
             </span>
           </div>
 
-          <SegmentedControl
-            label="Chỉ số lưu lượng"
-            options={[
-              { value: 'tokens', label: 'Tokens / giờ' },
-              { value: 'requests', label: 'Requests / giờ' }
-            ]}
-            value={chartMetric}
-            onChange={setChartMetric}
-          />
+          <div className="usage-chart-controls">
+            <SegmentedControl
+              label="Chỉ số lưu lượng"
+              options={[
+                { value: 'tokens', label: 'Tokens / giờ' },
+                { value: 'requests', label: 'Requests / giờ' }
+              ]}
+              value={chartMetric}
+              onChange={setChartMetric}
+            />
+            <SegmentedControl
+              label="Kiểu biểu đồ lưu lượng"
+              options={[
+                { value: 'waffle', label: 'Ô' },
+                { value: 'line', label: 'Đường' }
+              ]}
+              value={chartView}
+              onChange={setChartView}
+            />
+          </div>
         </div>
 
-        <UsageWaffleChart
-          buckets={hourlyBuckets}
-          metric={chartMetric}
-          ready={chartRows !== null}
-          formatNumber={formatNumber}
-        />
-        {!loading && chartRows === null && (
+        {chartView === 'line' ? (
+          <UsageCompareLineChart
+            current={hourlyBuckets}
+            previous={previousBuckets}
+            metric={chartMetric}
+            ready={chartReady}
+            formatNumber={formatNumber}
+            formatCompact={formatCompact}
+          />
+        ) : (
+          <UsageWaffleChart
+            buckets={hourlyBuckets}
+            metric={chartMetric}
+            ready={chartReady}
+            formatNumber={formatNumber}
+          />
+        )}
+        {!loading && !chartReady && (
           <div className="usage-empty">Không thể tải biểu đồ lưu lượng 24h</div>
         )}
       </div>
