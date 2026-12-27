@@ -159,8 +159,9 @@ export function setThemeMode(nextMode, event = null) {
               ]
             },
             {
-              duration: 300,
-              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              // Matches the day/night switch so the page reveal and the sun→moon slide finish together
+              duration: 550,
+              easing: 'cubic-bezier(0.645, 0.045, 0.355, 1)',
               pseudoElement: '::view-transition-new(root)'
             }
           );

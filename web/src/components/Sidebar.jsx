@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Sparkles, Workflow, Sun, Moon, BookOpen, Zap, MonitorCog, ZapOff } from 'lucide-react';
+import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Sparkles, Workflow, BookOpen, Zap, MonitorCog, ZapOff } from 'lucide-react';
+import DayNightToggle from './DayNightToggle';
 import { getStoredThemeMode, resolveEffectiveTheme, setThemeMode, subscribeThemeChanges } from '../utils/theme';
 import { getStoredMotionMode, isMotionReduced, nextMotionMode, setMotionMode, subscribeMotionChanges } from '../utils/motion-preference';
 import { useStretchyIndicator } from '../hooks/use-stretchy-indicator';
@@ -122,16 +123,10 @@ export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpe
         <div className="nav-section-head">
           <span className="nav-section-title" style={{ padding: 0 }}>CORE NAVIGATION</span>
           <div className="sidebar-head-actions">
-            <button
-              type="button"
-              className="sidebar-theme-btn"
-              onClick={(e) => setThemeMode(effectiveTheme === 'dark' ? 'light' : 'dark', e)}
-              title={effectiveTheme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
-              aria-label={effectiveTheme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
-            >
-              {effectiveTheme === 'dark' ? <Sun size={12} /> : <Moon size={12} />}
-              <span>{effectiveTheme === 'dark' ? 'Sáng' : 'Tối'}</span>
-            </button>
+            <DayNightToggle
+              isNight={effectiveTheme === 'dark'}
+              onToggle={(e) => setThemeMode(effectiveTheme === 'dark' ? 'light' : 'dark', e)}
+            />
             <button
               type="button"
               className="sidebar-theme-btn is-icon"

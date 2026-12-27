@@ -42,6 +42,21 @@
   --stagger-step: 18ms;
   --ease-out-3: cubic-bezier(0.215, 0.61, 0.355, 1);
   --ease-inout-3: cubic-bezier(0.645, 0.045, 0.355, 1);
+  --dur-twinkle: 2400ms;
+
+  /* Day/night switch scene: depicts the sky, so it stays the same in both themes */
+  --scene-day-sky: linear-gradient(180deg, #6fb9ee 0%, #bfe2f7 100%);
+  --scene-night-sky: linear-gradient(180deg, #0f1636 0%, #27315f 100%);
+  --scene-hill-day: #5b8db8;
+  --scene-hill-night: #1a2350;
+  --scene-sun: radial-gradient(circle at 35% 35%, #ffd76e 0%, #f7a21b 75%);
+  --scene-sun-glow: 0 0 6px 1px rgba(255,186,60,.65);
+  --scene-moon: radial-gradient(circle at 64% 32%, rgba(150,156,178,.55) 0 1.5px, transparent 2px),
+    radial-gradient(circle at 36% 62%, rgba(150,156,178,.5) 0 2px, transparent 2.5px),
+    radial-gradient(circle at 35% 35%, #fbfbf7 0%, #d7dae4 80%);
+  --scene-moon-glow: 0 0 6px 1px rgba(226,232,255,.5);
+  --scene-cloud: rgba(255,255,255,.95);
+  --scene-star: #ffffff;
 
   /* Semantic Status Surfaces & Borders */
   --status-success-bg: #e3f4ea;
@@ -248,16 +263,17 @@
 }
 
 /* Suppress element-level CSS transitions during ViewTransition snapshot capture */
+/* The day/night switch keeps its own transitions so it can animate while the page swaps themes */
 html.theme-instant-snap,
-html.theme-instant-snap *,
-html.theme-instant-snap *::before,
-html.theme-instant-snap *::after {
+html.theme-instant-snap *:not(.day-night-toggle, .day-night-toggle *),
+html.theme-instant-snap *:not(.day-night-toggle, .day-night-toggle *)::before,
+html.theme-instant-snap *:not(.day-night-toggle, .day-night-toggle *)::after {
   transition: none !important;
 }
 
 /* Transient Fallback Transition (for browsers without View Transitions) */
 html.theme-switching,
-html.theme-switching * {
+html.theme-switching *:not(.day-night-toggle, .day-night-toggle *) {
   transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease, fill 200ms ease, stroke 200ms ease !important;
 }
 
