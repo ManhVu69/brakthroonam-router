@@ -6,12 +6,6 @@ import {
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
 
-const COMBO_SHADOW_CLASSES = [
-  'usage-svg-shadow-mint',
-  'usage-svg-shadow-sky',
-  'usage-svg-shadow-peach'
-];
-
 const COMBO_BADGE_CLASSES = [
   'is-mint',
   'is-sky',
@@ -150,15 +144,14 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
 
   const getComboMeta = (name = '', idx = 0) => {
     const n = (name || '').toLowerCase();
-    if (n.includes('plan')) return { name: 'Planner Agent', role: 'planner', shadowCls: 'usage-svg-shadow-sky', badgeCls: 'is-sky', icon: Brain };
-    if (n.includes('code')) return { name: 'Lead Coder', role: 'coder', shadowCls: 'usage-svg-shadow-mint', badgeCls: 'is-mint', icon: Code2 };
-    if (n.includes('test')) return { name: 'Automated Tester', role: 'tester', shadowCls: 'usage-svg-shadow-peach', badgeCls: 'is-peach', icon: TestTube };
-    if (n.includes('review')) return { name: 'Parallel Reviewer', role: 'reviewer', shadowCls: 'usage-svg-shadow-peach', badgeCls: 'is-peach', icon: ShieldCheck };
-    if (n.includes('ask')) return { name: 'Principal Advisor', role: 'ask', shadowCls: 'usage-svg-shadow-mint', badgeCls: 'is-nav', icon: Sparkles };
+    if (n.includes('plan')) return { name: 'Planner Agent', role: 'planner', badgeCls: 'is-sky', icon: Brain };
+    if (n.includes('code')) return { name: 'Lead Coder', role: 'coder', badgeCls: 'is-mint', icon: Code2 };
+    if (n.includes('test')) return { name: 'Automated Tester', role: 'tester', badgeCls: 'is-peach', icon: TestTube };
+    if (n.includes('review')) return { name: 'Parallel Reviewer', role: 'reviewer', badgeCls: 'is-peach', icon: ShieldCheck };
+    if (n.includes('ask')) return { name: 'Principal Advisor', role: 'ask', badgeCls: 'is-nav', icon: Sparkles };
     return {
       name: name,
       role: name,
-      shadowCls: COMBO_SHADOW_CLASSES[idx % COMBO_SHADOW_CLASSES.length],
       badgeCls: COMBO_BADGE_CLASSES[idx % COMBO_BADGE_CLASSES.length],
       icon: Layers
     };
@@ -465,9 +458,8 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
     const textLabel = truncateMiddleOrEnd(`${label} ➔ ${activeInfo.actualModel}`, 30);
     return (
       <g transform={`translate(517, ${midY})`}>
-        <rect x="-108" y="-12" width="216" height="24" rx="12" className="usage-svg-shadow-mint" />
         <rect x="-110" y="-14" width="216" height="24" rx="12" className="usage-svg-card" />
-        <text x="-2" y="2" textAnchor="middle" fontSize="10" fontWeight="700" className="usage-svg-sub">
+        <text x="-2" y="2" textAnchor="middle" className="usage-svg-sub is-compact is-semibold">
           {textLabel}
         </text>
       </g>
@@ -492,13 +484,13 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
 
               {activeInfo ? (
                 <span>
-                  <span className={`usage-badge is-mono ${activeInfo.badgeCls}`} style={{ marginRight: '6px' }}>
+                  <span className={`usage-badge is-mono usage-topo-model-badge ${activeInfo.badgeCls}`}>
                     {activeInfo.comboName}
                   </span>
                   <span className="usage-mono">➔ {activeInfo.actualModel}</span>
                 </span>
               ) : (
-                <span style={{ color: 'var(--ink-secondary)', fontWeight: 500 }}>
+                <span className="usage-topo-idle-label">
                   Brakthroonam Router sẵn sàng điều phối Antigravity MITM, Cursor, Cline &amp; Claude Code
                 </span>
               )}
@@ -546,7 +538,7 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
             width="100%"
             height={svgHeight}
             viewBox={`0 0 800 ${svgHeight}`}
-            style={{ overflow: 'visible', maxWidth: '800px' }}
+            className="usage-svg-graph"
           >
             <defs>
               <pattern id="usage-canvas-grid-dots" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -589,9 +581,9 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
             {/* ONLINE IDE PILL (Positioned well above topOffset=78 so zero collision) */}
             {hasRunningAgent && (
               <g transform="translate(115, 24)">
-                <rect x="-88" y="-12" width="176" height="24" rx="12" fill="var(--bg-nav-active)" stroke="var(--border-ink)" strokeWidth="1.5" />
-                <circle cx="-72" cy="0" r="4" fill="var(--accent-mint)" stroke="var(--border-ink)" strokeWidth="1" />
-                <text x="6" y="4" textAnchor="middle" fontSize="10.5" fontWeight="700" className="usage-svg-title">
+                <rect x="-88" y="-12" width="176" height="24" rx="12" fill="var(--bg-nav-active)" stroke="var(--border-default)" strokeWidth="1" />
+                <circle cx="-72" cy="0" r="4" fill="var(--accent-mint)" stroke="var(--border-default)" strokeWidth="1" />
+                <text x="6" y="4" textAnchor="middle" className="usage-svg-title is-compact">
                   {truncateMiddleOrEnd(`${primaryAgent.name} (Online)`, 24)}
                 </text>
               </g>
@@ -617,14 +609,6 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
               return (
                 <g key={`node-combo-${combo.name}`} transform={`translate(115, ${nodeY})`}>
                   <rect
-                    x="-102"
-                    y="-23"
-                    width="210"
-                    height="52"
-                    rx="10"
-                    className={active ? meta.shadowCls : 'usage-svg-shadow-gray'}
-                  />
-                  <rect
                     x="-105"
                     y="-26"
                     width="210"
@@ -637,10 +621,10 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
                     cy="-6"
                     r="4"
                     fill={active ? 'var(--accent-mint)' : 'var(--border-subtle)'}
-                    stroke="var(--border-ink)"
+                    stroke="var(--border-default)"
                     strokeWidth="1"
                   />
-                  <text x="-76" y="-2" fontSize="13" className="usage-svg-title">
+                  <text x="-76" y="-2" className="usage-svg-title">
                     {truncateMiddleOrEnd(meta.name, titleMaxChars)}
                   </text>
                   <rect
@@ -650,20 +634,18 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
                     height="18"
                     rx="4"
                     fill={active ? 'var(--bg-nav-active)' : 'var(--bg-surface-muted)'}
-                    stroke="var(--border-ink)"
+                    stroke="var(--border-default)"
                     strokeWidth="1"
                   />
                   <text
                     x={pillX + pillW / 2}
                     y="-2.5"
                     textAnchor="middle"
-                    fontSize="9.5"
-                    fontWeight="700"
-                    className="usage-svg-sub"
+                    className="usage-svg-sub is-compact is-semibold"
                   >
                     {shortTag}
                   </text>
-                  <text x="-76" y="15" fontSize="10.5" className="usage-svg-sub">
+                  <text x="-76" y="15" className="usage-svg-sub">
                     {subtitleText}
                   </text>
                 </g>
@@ -672,26 +654,18 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
 
             {/* CENTER HUB: BRAKTHROONAM ROUTER */}
             <g transform={`translate(400, ${centerY})`}>
-              <circle
-                cx="3"
-                cy="3"
-                r="52"
-                fill={(isStreaming || isRecent) ? 'var(--accent-mint)' : 'var(--accent-gray)'}
-                stroke="var(--border-ink)"
-                strokeWidth="1.5"
-              />
-              <circle cx="0" cy="0" r="52" className="usage-svg-hub" />
+              <circle cx="0" cy="0" r="52" className={`usage-svg-hub ${isStreaming || isRecent ? 'is-active' : ''}`} />
               <circle cx="0" cy="0" r="45" className="usage-svg-hub-ring" />
-              <text x="0" y="-14" textAnchor="middle" fontSize="11" className="usage-svg-title">
+              <text x="0" y="-14" textAnchor="middle" className="usage-svg-title is-compact">
                 Brakthroonam
               </text>
-              <text x="0" y="0" textAnchor="middle" fontSize="11" className="usage-svg-title">
+              <text x="0" y="0" textAnchor="middle" className="usage-svg-title is-compact">
                 Router
               </text>
-              <text x="0" y="15" textAnchor="middle" fontSize="10" fontWeight="700" className="usage-svg-sub">
+              <text x="0" y="15" textAnchor="middle" className="usage-svg-sub is-compact is-semibold">
                 Port :20129
               </text>
-              <text x="0" y="27" textAnchor="middle" fontSize="8.5" className="usage-svg-sub">
+              <text x="0" y="27" textAnchor="middle" className="usage-svg-sub is-compact">
                 Gateway · MITM
               </text>
             </g>
@@ -699,14 +673,6 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
             {/* RIGHT COLUMN: UPSTREAM PROVIDERS */}
             {/* Provider 1: Google Gemini */}
             <g transform={`translate(685, ${geminiY})`}>
-              <rect
-                x="-100"
-                y="-25"
-                width="206"
-                height="56"
-                rx="10"
-                className={isGeminiActive ? 'usage-svg-shadow-mint' : 'usage-svg-shadow-gray'}
-              />
               <rect
                 x="-103"
                 y="-28"
@@ -720,11 +686,11 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
                 cy="-6"
                 r="4.5"
                 fill={isGeminiActive ? 'var(--accent-mint)' : 'var(--border-subtle)'}
-                stroke="var(--border-ink)"
+                stroke="var(--border-default)"
                 strokeWidth="1"
               />
-              <text x="-72" y="-2" fontSize="13.5" className="usage-svg-title">Google Gemini</text>
-              <text x="-72" y="16" fontSize="10.5" className="usage-svg-sub">
+              <text x="-72" y="-2" className="usage-svg-title">Google Gemini</text>
+              <text x="-72" y="16" className="usage-svg-sub">
                 {isGeminiActive && (isStreaming || isRecent) && activeInfo?.actualModel
                   ? `● ${truncateMiddleOrEnd(activeInfo.actualModel, 24)}`
                   : `● ${geminiSubtitle}`}
@@ -733,14 +699,6 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
 
             {/* Provider 2: Anthropic Claude */}
             <g transform={`translate(685, ${claudeY})`}>
-              <rect
-                x="-100"
-                y="-25"
-                width="206"
-                height="56"
-                rx="10"
-                className={isClaudeActive ? 'usage-svg-shadow-peach' : 'usage-svg-shadow-gray'}
-              />
               <rect
                 x="-103"
                 y="-28"
@@ -754,11 +712,11 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
                 cy="-6"
                 r="4.5"
                 fill={isClaudeActive ? 'var(--accent-peach)' : 'var(--border-subtle)'}
-                stroke="var(--border-ink)"
+                stroke="var(--border-default)"
                 strokeWidth="1"
               />
-              <text x="-72" y="-2" fontSize="13.5" className="usage-svg-title">Anthropic Claude</text>
-              <text x="-72" y="16" fontSize="10.5" className="usage-svg-sub">
+              <text x="-72" y="-2" className="usage-svg-title">Anthropic Claude</text>
+              <text x="-72" y="16" className="usage-svg-sub">
                 {isClaudeActive && (isStreaming || isRecent) && activeInfo?.actualModel
                   ? `● ${truncateMiddleOrEnd(activeInfo.actualModel, 24)}`
                   : `● ${claudeSubtitle}`}
@@ -767,14 +725,6 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
 
             {/* Provider 3: OpenAI Codex */}
             <g transform={`translate(685, ${codexY})`}>
-              <rect
-                x="-100"
-                y="-25"
-                width="206"
-                height="56"
-                rx="10"
-                className={isCodexActive ? 'usage-svg-shadow-sky' : 'usage-svg-shadow-gray'}
-              />
               <rect
                 x="-103"
                 y="-28"
@@ -788,11 +738,11 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
                 cy="-6"
                 r="4.5"
                 fill={isCodexActive ? 'var(--accent-sky)' : 'var(--border-subtle)'}
-                stroke="var(--border-ink)"
+                stroke="var(--border-default)"
                 strokeWidth="1"
               />
-              <text x="-72" y="-2" fontSize="13.5" className="usage-svg-title">OpenAI Codex</text>
-              <text x="-72" y="16" fontSize="10.5" className="usage-svg-sub">
+              <text x="-72" y="-2" className="usage-svg-title">OpenAI Codex</text>
+              <text x="-72" y="16" className="usage-svg-sub">
                 {isCodexActive && (isStreaming || isRecent) && activeInfo?.actualModel
                   ? `● ${truncateMiddleOrEnd(activeInfo.actualModel, 24)}`
                   : `● ${codexSubtitle}`}
@@ -868,10 +818,10 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
                     </div>
 
                     <div className="usage-stream-meta">
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <span className="usage-stream-detail">
                         {log.account_name}
                       </span>
-                      <span className="usage-tnum" style={{ flexShrink: 0 }}>
+                      <span className="usage-tnum usage-stream-time">
                         {timeStr ? `${timeStr} · ` : ''}{latencyLabel}
                       </span>
                     </div>
@@ -939,7 +889,7 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
                 className="usage-inspector-reasoning-head"
                 onClick={() => setShowReasoning(!showReasoning)}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span className="usage-inspector-reasoning-label">
                   <Brain size={14} />
                   Suy nghĩ nội tâm của Model (Reasoning &amp; Chain-of-Thought)
                 </span>
@@ -950,7 +900,7 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
                 <div className="usage-inspector-reasoning-body">
                   {liveStream.reasoning}
                   {liveStream.status === 'streaming' && !liveStream.content && (
-                    <span className="cursor-blink" style={{ marginLeft: '2px' }}>█</span>
+                    <span className="cursor-blink usage-inspector-cursor">█</span>
                   )}
                 </div>
               )}
@@ -959,19 +909,19 @@ export default function TopologyGraph({ activeRequests = [], recentLogs = [], de
 
           <div ref={terminalBoxRef} className="usage-inspector-output">
             {liveStream.status === 'error' ? (
-              <div style={{ color: 'var(--status-danger)' }}>
-                <strong style={{ display: 'block', marginBottom: '4px' }}>Lỗi thực thi:</strong>
+              <div className="usage-inspector-error">
+                <strong>Lỗi thực thi:</strong>
                 {liveStream.error}
               </div>
             ) : liveStream.content ? (
               <>
                 {liveStream.content}
                 {liveStream.status === 'streaming' && (
-                  <span className="cursor-blink" style={{ marginLeft: '3px', fontWeight: 900 }}>█</span>
+                  <span className="cursor-blink usage-inspector-cursor">█</span>
                 )}
               </>
             ) : (
-              <div style={{ color: 'var(--ink-secondary)', fontStyle: 'italic' }}>
+              <div className="usage-inspector-pending">
                 Đang kết nối tới Provider ({liveStream.account}) và chờ token đầu tiên...
               </div>
             )}
