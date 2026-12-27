@@ -14,6 +14,25 @@ module.exports = async function adminOriginCases(testCase, port) {
   const get = (p, headers) => h.request(port, 'GET', p, null, headers);
   const settingsFile = path.join(h.tmpHome, '.claude', 'settings.json');
 
+  await testCase('Usage chart: preserves the default and accepts only 24h or 48h', async () => {
+    const headers = { origin: `http://${self}`, 'sec-fetch-site': 'same-origin' };
+    const defaultChart = await get('/api/usage/chart', headers);
+    const explicit24 = await get('/api/usage/chart?hours=24', headers);
+    const explicit48 = await get('/api/usage/chart?hours=48', headers);
+
+    assert.strictEqual(defaultChart.status, 200);
+    assert.strictEqual(explicit24.status, 200);
+    assert.strictEqual(explicit48.status, 200);
+    assert.ok(Array.isArray(defaultChart.data));
+    assert.deepStrictEqual(defaultChart.data, explicit24.data);
+    assert.ok(Array.isArray(explicit48.data));
+    for (const query of ['hours=abc', 'hours=72', 'hours=', 'hours=24&hours=48']) {
+      const result = await get(`/api/usage/chart?${query}`, headers);
+      assert.strictEqual(result.status, 400);
+      assert.strictEqual(result.data.error, 'hours must be 24 or 48');
+    }
+  });
+
   await testCase('Admin API: other web pages cannot read keys (cross-site, same-site port, foreign Origin)', async () => {
     const attempts = [
       { origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' },

@@ -265,6 +265,34 @@ function runTests() {
     console.log('✅ PASS: Test 5 - Summary metrics, bySource, byProvider & 24h hourly chart aggregation');
   }
 
+  // The optional chart window retains the same UTC buckets and source fields.
+  {
+    const now = Date.now();
+    const bucketKey = (date) => date.toISOString().slice(0, 13) + ':00:00Z';
+    const recent = new Date(now - 3_600_000);
+    const previous = new Date(now - 30 * 3_600_000);
+    for (const timestamp of [recent, previous]) {
+      logUsage({
+        timestamp: timestamp.toISOString(),
+        provider: 'gemini',
+        account_id: 'chart-window',
+        account_name: 'Chart window',
+        model: 'gemini-4-neon',
+        prompt_tokens: 125,
+        source: 'proxy'
+      });
+    }
+
+    const ordinary = getHourlyChartData();
+    const extended = getHourlyChartData(48);
+    assert(ordinary.some((slot) => slot.time_slot === bucketKey(recent)));
+    assert(!ordinary.some((slot) => slot.time_slot === bucketKey(previous)));
+    assert(extended.some((slot) => slot.time_slot === bucketKey(recent)));
+    assert(extended.some((slot) => slot.time_slot === bucketKey(previous) && slot.proxy_requests >= 1));
+    assert.deepStrictEqual(getHourlyChartData(999), ordinary);
+    console.log('✅ PASS: 48h chart window includes the previous period and retains default behavior');
+  }
+
   // Test 6: detectAntigravityLiveSession & syncAntigravityUsage do not falsely attribute combo-review from read_file/edit_file text
   {
     const prevHomeDir = process.env.AI_ROUTER_HOME_DIR;
