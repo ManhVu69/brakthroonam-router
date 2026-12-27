@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import TopologyGraph from './TopologyGraph';
 import CustomSelect from './CustomSelect';
+import SegmentedControl from './SegmentedControl';
 
 function parseUtcDate(ts) {
   if (!ts) return null;
@@ -491,22 +492,15 @@ export default function UsageView() {
             </span>
           </div>
 
-          <div className="usage-filter-group">
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${chartMetric === 'tokens' ? 'is-active' : ''}`}
-              onClick={() => setChartMetric('tokens')}
-            >
-              Tokens / giờ
-            </button>
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${chartMetric === 'requests' ? 'is-active' : ''}`}
-              onClick={() => setChartMetric('requests')}
-            >
-              Requests / giờ
-            </button>
-          </div>
+          <SegmentedControl
+            label="Chỉ số lưu lượng"
+            options={[
+              { value: 'tokens', label: 'Tokens / giờ' },
+              { value: 'requests', label: 'Requests / giờ' }
+            ]}
+            value={chartMetric}
+            onChange={setChartMetric}
+          />
         </div>
 
         <div className="usage-chart-wrap">
@@ -606,25 +600,21 @@ export default function UsageView() {
 
         {mitmLogs.length > 0 && (
           <div className="usage-toolbar">
-            <div className="usage-filter-group">
-              {[
-                { id: 'all', label: 'Tất cả', count: mitmCounts.all },
-                { id: 'streaming', label: 'Đang chạy', count: mitmCounts.streaming },
-                { id: 'swapped', label: 'Đổi tài khoản', count: mitmCounts.swapped },
-                { id: 'downgraded', label: 'Hạ model', count: mitmCounts.downgraded },
-                { id: 'error', label: 'Lỗi', count: mitmCounts.error }
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`usage-btn-pill is-sm ${mitmFilter === item.id ? 'is-active' : ''}`}
-                  onClick={() => setMitmFilter(item.id)}
-                >
-                  <span>{item.label}</span>
-                  <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({item.count})</span>
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              label="Lọc execution trace"
+              value={mitmFilter}
+              onChange={setMitmFilter}
+              options={[
+                { value: 'all', label: 'Tất cả', count: mitmCounts.all },
+                { value: 'streaming', label: 'Đang chạy', count: mitmCounts.streaming },
+                { value: 'swapped', label: 'Đổi tài khoản', count: mitmCounts.swapped },
+                { value: 'downgraded', label: 'Hạ model', count: mitmCounts.downgraded },
+                { value: 'error', label: 'Lỗi', count: mitmCounts.error }
+              ].map(({ value, label, count }) => ({
+                value,
+                label: <>{label} <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({count})</span></>
+              }))}
+            />
           </div>
         )}
 
@@ -734,40 +724,17 @@ export default function UsageView() {
       {/* 6. BREAKDOWN SECTION (BY ACCOUNT / MODEL / PROVIDER) */}
       <div className="usage-panel">
         <div className="usage-panel-head">
-          <div className="usage-filter-group">
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${breakdownTab === 'account' ? 'is-active' : ''}`}
-              onClick={() => setBreakdownTab('account')}
-            >
-              <UserCheck size={13} />
-              <span>Theo Tài Khoản</span>
-            </button>
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${breakdownTab === 'model' ? 'is-active' : ''}`}
-              onClick={() => setBreakdownTab('model')}
-            >
-              <Layers size={13} />
-              <span>Theo Model</span>
-            </button>
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${breakdownTab === 'provider' ? 'is-active' : ''}`}
-              onClick={() => setBreakdownTab('provider')}
-            >
-              <Server size={13} />
-              <span>Theo Provider</span>
-            </button>
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${breakdownTab === 'flow' ? 'is-active' : ''}`}
-              onClick={() => setBreakdownTab('flow')}
-            >
-              <Workflow size={13} />
-              <span>Theo Flow</span>
-            </button>
-          </div>
+          <SegmentedControl
+            label="Nhóm dữ liệu tổng hợp"
+            options={[
+              { value: 'account', label: <><UserCheck size={13} />Theo Tài Khoản</> },
+              { value: 'model', label: <><Layers size={13} />Theo Model</> },
+              { value: 'provider', label: <><Server size={13} />Theo Provider</> },
+              { value: 'flow', label: <><Workflow size={13} />Theo Flow</> }
+            ]}
+            value={breakdownTab}
+            onChange={setBreakdownTab}
+          />
 
           <span className="usage-panel-meta">
             Dữ liệu tổng hợp từ Database SQLite
@@ -888,24 +855,20 @@ export default function UsageView() {
         </div>
 
         <div className="usage-toolbar">
-          <div className="usage-filter-group">
-            {[
-              { id: 'all', label: 'Tất cả', count: sourceCounts.all },
-              { id: 'mitm', label: 'MITM', count: sourceCounts.mitm },
-              { id: 'proxy', label: 'Gateway', count: sourceCounts.proxy },
-              { id: 'transcript', label: 'Transcript', count: sourceCounts.transcript }
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`usage-btn-pill is-sm ${logSourceFilter === item.id ? 'is-active' : ''}`}
-                onClick={() => setLogSourceFilter(item.id)}
-              >
-                <span>{item.label}</span>
-                <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({item.count})</span>
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            label="Lọc theo nguồn"
+            value={logSourceFilter}
+            onChange={setLogSourceFilter}
+            options={[
+              { value: 'all', label: 'Tất cả', count: sourceCounts.all },
+              { value: 'mitm', label: 'MITM', count: sourceCounts.mitm },
+              { value: 'proxy', label: 'Gateway', count: sourceCounts.proxy },
+              { value: 'transcript', label: 'Transcript', count: sourceCounts.transcript }
+            ].map(({ value, label, count }) => ({
+              value,
+              label: <>{label} <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({count})</span></>
+            }))}
+          />
 
           <div className="usage-search-wrap">
             <div className="usage-select-status">
