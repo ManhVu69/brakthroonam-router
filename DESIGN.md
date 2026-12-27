@@ -26,3 +26,10 @@
 - **DON'T:** Do NOT copy the Billing page layout or add any character/people illustrations on the sidebar.
 - **DON'T:** No blurred drop shadows, no gradients, no pure `#000000` ink, no hardcoded hex values outside `tokens.css`.
 - **DON'T:** Never use native `<select>` elements (avoids OS default blue highlights); always use the shared `<CustomSelect>` component (`web/src/components/CustomSelect.jsx`).
+
+## 5. Motion
+- Use the duration, easing and stagger tokens in `web/src/styles/tokens.css` for new motion. Favor transform, opacity and clipping for movement.
+- Give the leading edge of selection indicators `--dur-lead` and `--ease-out-3`. Give the trailing edge `--dur-trail` and `--ease-inout-3`.
+- Play chart entrance on first data load and metric changes. During polling, update the existing chart cells and interpolate meaningful KPI changes from the displayed value.
+- Respect `prefers-reduced-motion` in CSS and JavaScript. Keep selections and values immediately readable when motion is reduced.
+- Reserve continuous animation for existing live status feedback.

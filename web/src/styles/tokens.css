@@ -18,6 +18,16 @@
   --border-subtle: #d4ddd8;
   --border-width: 1.5px;
 
+  /* Motion shared by both themes */
+  --dur-fast: 160ms;
+  --dur-lead: 360ms;
+  --dur-cross: 450ms;
+  --dur-trail: 550ms;
+  --dur-enter: 420ms;
+  --stagger-step: 18ms;
+  --ease-out-3: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-inout-3: cubic-bezier(0.645, 0.045, 0.355, 1);
+
   /* Semantic Status Surfaces & Borders */
   --status-success-bg: #dcfce7;
   --status-success-ink: #14532d;
