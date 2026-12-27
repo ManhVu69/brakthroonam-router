@@ -1172,7 +1172,6 @@
   color: var(--ink-secondary);
   background: var(--bg-surface-muted);
   border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--border-default);
   border-radius: var(--radius-sm);
   padding: 6px 10px;
 }
@@ -1507,9 +1506,9 @@
   margin: 0;
   font-size: var(--text-xs);
   color: var(--ink-secondary);
-  background: var(--bg-surface-muted);
+  /* Tinted fill marks a conditional step without a thick accent border */
+  background: var(--highlight-sky);
   border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--accent-sky);
   border-radius: var(--radius-sm);
   padding: 6px 10px;
 }
