@@ -608,7 +608,7 @@ export default function SkillsView() {
 
       {/* KPI Strip */}
       <div className="skills-kpi-grid">
-        <div className="skills-kpi-card">
+        <div className="skills-kpi-card card--mint">
           <span className="skills-kpi-label">Tổng Global Skills</span>
           <span className="skills-kpi-value">{summary.total}</span>
           <span className="skills-kpi-sub">
@@ -626,7 +626,7 @@ export default function SkillsView() {
           </span>
         </div>
 
-        <div className="skills-kpi-card">
+        <div className="skills-kpi-card card--inverse">
           <span className="skills-kpi-label">Cần Nâng Cấp / Lệch App</span>
           <span className="skills-kpi-value">{summary.needsUpgradeCount}</span>
           <span className="skills-kpi-sub">

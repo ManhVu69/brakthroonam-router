@@ -187,9 +187,9 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
 
       {/* 2. Unified Metric Ribbon */}
       <section className="metric-ribbon" aria-label="System Metrics">
-        <div className="metric-segment">
+        <div className="metric-segment card--inverse">
           <div className="metric-label">
-            <Activity size={12} style={{ color: 'var(--ink-primary)' }} />
+            <Activity size={12} />
             <span>Gateway Runtime</span>
           </div>
           <div className="metric-value-row">
@@ -202,7 +202,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
           </div>
         </div>
 
-        <div className="metric-segment">
+        <div className="metric-segment card--mint">
           <div className="metric-label">
             <Server size={12} style={{ color: 'var(--ink-primary)' }} />
             <span>Pooled Accounts</span>

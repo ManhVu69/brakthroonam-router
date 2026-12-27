@@ -15,6 +15,7 @@
   --inverse-bg-hover: #26302c;
   --inverse-ink: #f3f6f4;
   --inverse-ink-muted: #a9b4af;
+  --inverse-warning: #f1d48f;
   --chart-1: #9fcfbd;
   --chart-2: #8b9590;
   --chart-3: #111816;
@@ -151,6 +152,7 @@
   --inverse-bg-hover: #ffffff;
   --inverse-ink: #111816;
   --inverse-ink-muted: #4f5b56;
+  --inverse-warning: #7a4b06;
   --chart-1: #4f9c82;
   --chart-2: #6b7772;
   --chart-3: #e9efec;

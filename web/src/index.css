@@ -471,6 +471,21 @@ button.nav-item.active .nav-item-icon,
   from { translate: 0 6px; }
 }
 
+.card--inverse {
+  --metric-card-bg: var(--inverse-bg);
+  --metric-card-border: transparent;
+  --metric-card-shadow: none;
+  --metric-card-value: var(--inverse-ink);
+  --metric-card-label: var(--inverse-ink-muted);
+  --metric-card-warning: var(--inverse-warning);
+}
+
+.card--mint {
+  --metric-card-bg: var(--accent-mint-soft);
+  --metric-card-border: transparent;
+  --metric-card-shadow: none;
+}
+
 /* Typography & Headers */
 .page-header {
   margin-bottom: 24px;

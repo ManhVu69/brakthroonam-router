@@ -386,18 +386,18 @@ export default function QuotaTrackerView() {
 
       {/* 2. Executive Telemetry Ribbon (4 Cards) */}
       <div className="quota-telemetry-strip">
-        <div className="quota-telemetry-card">
+        <div className="quota-telemetry-card card--mint">
           <span className="kpi-label">Tài khoản giám sát</span>
           <div className="kpi-val motion-tnum">
             {isInitialLoading || isInitialError ? (
               <>
                 <span>--</span>
-                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', fontWeight: 500 }}>/ --</span>
+                <span className="kpi-sub-inline">/ --</span>
               </>
             ) : (
               <>
                 <span><CountUpValue value={telemetry.activeAccs} /></span>
-                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', fontWeight: 500 }}>/ <CountUpValue value={telemetry.totalAccs} /></span>
+                <span className="kpi-sub-inline">/ <CountUpValue value={telemetry.totalAccs} /></span>
               </>
             )}
           </div>
@@ -410,7 +410,7 @@ export default function QuotaTrackerView() {
           </span>
         </div>
 
-        <div className="quota-telemetry-card">
+        <div className="quota-telemetry-card card--inverse">
           <span className="kpi-label">Sức khỏe Quota trung bình</span>
           <div className={`kpi-val motion-tnum ${!isInitialLoading && !isInitialError && telemetry.avgHealth <= 50 ? 'is-warn' : ''}`}>
             <span>{isInitialLoading || isInitialError ? '--%' : <><CountUpValue value={telemetry.avgHealth} />%</>}</span>

@@ -397,7 +397,7 @@ export default function UsageView() {
 
       {/* 2. 4 KPI METRIC CARDS */}
       <div className="usage-kpi-grid">
-        <div className="usage-kpi-card is-sky">
+        <div className="usage-kpi-card card--inverse">
           <div className="usage-kpi-top">
             <span className="usage-kpi-label">Tổng Requests</span>
             <span className="usage-kpi-icon is-sky">
@@ -412,7 +412,7 @@ export default function UsageView() {
           </div>
         </div>
 
-        <div className="usage-kpi-card is-peach">
+        <div className="usage-kpi-card">
           <div className="usage-kpi-top">
             <span className="usage-kpi-label">Prompt Tokens</span>
             <span className="usage-kpi-icon is-peach">
@@ -429,7 +429,7 @@ export default function UsageView() {
           </div>
         </div>
 
-        <div className="usage-kpi-card is-gray">
+        <div className="usage-kpi-card">
           <div className="usage-kpi-top">
             <span className="usage-kpi-label">Completion Tokens</span>
             <span className="usage-kpi-icon">
@@ -446,7 +446,7 @@ export default function UsageView() {
           </div>
         </div>
 
-        <div className="usage-kpi-card is-mint">
+        <div className="usage-kpi-card card--mint">
           <div className="usage-kpi-top">
             <span className="usage-kpi-label">Tổng Tokens Đã Đốt</span>
             <span className="usage-kpi-icon is-mint">

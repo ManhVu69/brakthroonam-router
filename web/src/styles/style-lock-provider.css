@@ -490,13 +490,13 @@ button.nav-item.active .nav-item-icon,
 }
 
 .metric-label {
-  color: var(--ink-secondary);
+  color: var(--metric-card-label, var(--ink-secondary));
   font-size: var(--text-xs);
   font-weight: 600;
 }
 
 .metric-value {
-  color: var(--ink-primary);
+  color: var(--metric-card-value, var(--ink-primary));
   font-family: var(--font-sans);
   font-size: var(--text-lg);
   font-weight: 600;
@@ -509,7 +509,7 @@ button.nav-item.active .nav-item-icon,
 }
 
 .metric-sub {
-  color: var(--ink-muted);
+  color: var(--metric-card-label, var(--ink-muted));
   font-size: var(--text-xs);
   font-weight: 500;
 }
