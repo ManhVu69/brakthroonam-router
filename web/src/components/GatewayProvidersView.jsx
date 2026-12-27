@@ -136,7 +136,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
           border: 'var(--border-width) solid var(--border-ink)',
           padding: '10px 16px',
           borderRadius: 'var(--radius-md)',
-          boxShadow: 'var(--shadow-mint)',
+          boxShadow: 'var(--shadow-overlay)',
           fontSize: 'var(--text-sm)',
           fontWeight: 600,
           display: 'flex',
@@ -193,7 +193,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
             <span>Gateway Runtime</span>
           </div>
           <div className="metric-value-row">
-            <span className="metric-value">:{status?.port || 20129}</span>
+            <span className="metric-value metric-port">:{status?.port || 20129}</span>
             <span className="status-dot-mini"></span>
             <span className="metric-tag-mini">Live</span>
           </div>
