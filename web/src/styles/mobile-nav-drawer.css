@@ -1,4 +1,4 @@
-/* Below 768px the framed sidebar becomes an off-canvas drawer (DESIGN.md: Responsive). */
+/* Below 768px the sidebar becomes an off-canvas drawer. */
 
 .mobile-topbar,
 .mobile-nav-backdrop {
@@ -18,7 +18,7 @@
     padding: 0 var(--space-4);
     flex-shrink: 0;
     background-color: var(--bg-surface);
-    border-bottom: var(--border-width) solid var(--border-ink);
+    border-bottom: 1px solid var(--border-subtle);
     color: var(--ink-primary);
   }
 
@@ -38,8 +38,8 @@
     height: 36px;
     background: var(--bg-surface);
     color: var(--ink-primary);
-    border: var(--border-width) solid var(--border-ink);
-    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
     cursor: pointer;
   }
 
@@ -55,9 +55,11 @@
     z-index: 1001;
     width: min(260px, 82vw);
     margin: var(--space-3);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-xl);
     transform: translateX(calc(-100% - var(--space-6)));
-    transition: transform 0.22s ease;
-    box-shadow: var(--shadow-ink-sm);
+    transition: transform var(--dur-fast) var(--ease-out-3);
+    box-shadow: var(--shadow-overlay);
   }
 
   .sidebar.sidebar--open {
@@ -69,14 +71,14 @@
     position: fixed;
     inset: 0;
     z-index: 1000;
-    background: var(--ink-primary);
+    background: var(--bg-backdrop);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.22s ease;
+    transition: opacity var(--dur-fast) var(--ease-out-3);
   }
 
   .mobile-nav-backdrop.mobile-nav-backdrop--open {
-    opacity: 0.35;
+    opacity: 1;
     pointer-events: auto;
   }
 

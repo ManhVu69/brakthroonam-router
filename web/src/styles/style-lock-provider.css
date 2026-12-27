@@ -1,4 +1,4 @@
-/* Style-Lock Phase 2: Applied from DESIGN.md & tokens.css */
+/* Shared dashboard shell and provider styles */
 
 body,
 p,
@@ -18,7 +18,7 @@ pre,
 }
 
 .app-container {
-  background-color: var(--bg-canvas);
+  background-color: var(--bg-shell);
   color: var(--ink-primary);
   font-family: var(--font-sans);
   --font-display: var(--font-sans);
@@ -26,20 +26,17 @@ pre,
 }
 
 .main-content {
-  background-color: var(--bg-canvas);
+  background-color: var(--bg-shell);
   color: var(--ink-primary);
   padding: var(--space-4) var(--space-6);
   overflow-y: auto;
   flex: 1;
 }
 
-/* Framed Sidebar (no illustrations) */
 .sidebar {
-  width: 224px;
-  margin: var(--space-3) 0 var(--space-3) var(--space-3);
-  background-color: var(--bg-surface);
-  border: var(--border-width) solid var(--border-ink);
-  border-radius: var(--radius-md);
+  width: 220px;
+  background-color: var(--bg-shell);
+  border-right: 1px solid var(--border-subtle);
   color: var(--ink-primary);
   overflow: hidden;
 }
@@ -51,8 +48,8 @@ pre,
 
 .logo-badge,
 :root[data-theme="light"] .logo-badge {
-  background: var(--bg-canvas);
-  border: var(--border-width) solid var(--border-ink);
+  background: var(--bg-nav-active);
+  border: none;
   border-radius: var(--radius-sm);
   color: var(--ink-primary);
   box-shadow: none;
@@ -83,6 +80,8 @@ pre,
   padding: var(--space-3) var(--space-2);
   gap: var(--space-1);
   position: relative;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 @property --indicator-start {
@@ -165,11 +164,11 @@ pre,
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
+  height: var(--space-6);
   padding: 0 7px;
   border-radius: var(--radius-pill);
-  border: var(--border-width) solid var(--border-ink);
-  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
   color: var(--ink-primary);
   font-family: var(--font-sans);
   font-size: 10.5px;
@@ -187,9 +186,7 @@ pre,
 }
 
 .sidebar-theme-btn:hover {
-  background: var(--bg-nav-active);
-  box-shadow: var(--shadow-ink-sm);
-  transform: translate(-1px, -1px);
+  background: var(--bg-surface-muted);
 }
 
 .sidebar-theme-btn:focus-visible {
@@ -247,9 +244,9 @@ button.nav-item.active .nav-item-icon,
 }
 
 .sidebar-status-dock {
-  background: var(--bg-surface-muted);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   overflow: hidden;
 }
 
@@ -272,6 +269,11 @@ button.nav-item.active .nav-item-icon,
 
 .sidebar-status-row:hover {
   background: var(--bg-nav-active);
+}
+
+.sidebar-status-row:focus-visible {
+  outline: none;
+  box-shadow: inset var(--focus-ring);
 }
 
 .sidebar-status-row + .sidebar-status-row {
@@ -331,13 +333,12 @@ button.nav-item.active .nav-item-icon,
 }
 
 .sidebar-status-pill {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10.5px;
   font-weight: 700;
   padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-default);
-  background: var(--bg-surface);
+  border-radius: var(--radius-pill);
+  background: var(--status-neutral-bg);
   color: var(--ink-secondary);
 }
 
