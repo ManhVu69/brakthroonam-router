@@ -6,6 +6,7 @@ import {
 import TopologyGraph from './TopologyGraph';
 import CustomSelect from './CustomSelect';
 import SegmentedControl from './SegmentedControl';
+import UsageWaffleChart from './usage/UsageWaffleChart';
 
 function parseUtcDate(ts) {
   if (!ts) return null;
@@ -70,10 +71,11 @@ function buildHourlyBuckets(chartRows) {
     const slotKey = `${yyyy}-${mm}-${dd}T${hh}:00:00Z`;
     const row = map.get(slotKey);
     const localHour = String(d.getHours()).padStart(2, '0');
+    const localMinute = String(d.getMinutes()).padStart(2, '0');
 
     buckets.push({
       slotKey,
-      localLabel: `${localHour}:00`,
+      localLabel: `${localHour}:${localMinute}`,
       requests: Number(row?.requests || 0),
       totalTokens: Number(row?.total_tokens || 0),
       promptTokens: Number(row?.prompt_tokens || 0),
@@ -110,7 +112,7 @@ function isMitmTraceSwapped(m) {
 export default function UsageView() {
   const [summary, setSummary] = useState(null);
   const [logs, setLogs] = useState([]);
-  const [chartRows, setChartRows] = useState([]);
+  const [chartRows, setChartRows] = useState(null);
   const [mitmLogs, setMitmLogs] = useState([]);
   const [activeRequests, setActiveRequests] = useState([]);
   const [detectedAgents, setDetectedAgents] = useState([]);
@@ -145,11 +147,11 @@ export default function UsageView() {
       const sumData = await sumRes.json();
       const logsData = await logsRes.json();
       const activeData = await activeRes.json();
-      const chartData = chartRes.ok ? await chartRes.json() : [];
+      const chartData = chartRes.ok ? await chartRes.json() : null;
 
       setSummary(sumData);
       setLogs(Array.isArray(logsData) ? logsData : []);
-      setChartRows(Array.isArray(chartData) ? chartData : []);
+      if (Array.isArray(chartData)) setChartRows(chartData);
       const activeList = Array.isArray(activeData) ? activeData : (activeData.activeRequests || []);
       const agentsList = Array.isArray(activeData.detectedAgents) ? activeData.detectedAgents : [];
       setActiveRequests(activeList);
@@ -253,15 +255,6 @@ export default function UsageView() {
   }, [logs, logSourceFilter, logStatusFilter, logSearch]);
 
   const hourlyBuckets = useMemo(() => buildHourlyBuckets(chartRows), [chartRows]);
-  const chartMax = useMemo(() => {
-    let max = 0;
-    for (const b of hourlyBuckets) {
-      const val = chartMetric === 'tokens' ? b.totalTokens : b.requests;
-      if (val > max) max = val;
-    }
-    return max;
-  }, [hourlyBuckets, chartMetric]);
-
   const chartTotals = useMemo(() => {
     return hourlyBuckets.reduce(
       (acc, b) => ({
@@ -503,41 +496,15 @@ export default function UsageView() {
           />
         </div>
 
-        <div className="usage-chart-wrap">
-          <div className="usage-chart-bars">
-            {hourlyBuckets.map((b) => {
-              const val = chartMetric === 'tokens' ? b.totalTokens : b.requests;
-              const pct = chartMax > 0 ? Math.max(val > 0 ? 6 : 0, Math.round((val / chartMax) * 100)) : 0;
-              return (
-                <div key={b.slotKey} className="usage-chart-col">
-                  <div className="usage-chart-tooltip">
-                    <div className="usage-mono" style={{ fontWeight: 700, marginBottom: '2px' }}>
-                      {b.localLabel}
-                    </div>
-                    <div className="usage-tnum">Tokens: {formatNumber(b.totalTokens)}</div>
-                    <div className="usage-tnum">Requests: {formatNumber(b.requests)}</div>
-                    {b.requests > 0 && (
-                      <div className="usage-tnum" style={{ color: 'var(--ink-secondary)', fontSize: '10px', marginTop: '2px' }}>
-                        MITM {b.mitmRequests} · API {b.proxyRequests} · IDE {b.transcriptRequests}
-                      </div>
-                    )}
-                  </div>
-                  <div
-                    className={`usage-chart-bar ${chartMetric === 'requests' ? 'is-requests' : ''} ${val === 0 ? 'is-empty' : ''}`}
-                    style={{ height: val === 0 ? '2px' : `${pct}%` }}
-                  />
-                </div>
-              );
-            })}
-          </div>
-          <div className="usage-chart-axis">
-            {hourlyBuckets.map((b, idx) => (
-              <span key={`tick-${b.slotKey}`} className="usage-chart-tick usage-tnum">
-                {idx % 4 === 0 || idx === 23 ? b.localLabel : ''}
-              </span>
-            ))}
-          </div>
-        </div>
+        <UsageWaffleChart
+          buckets={hourlyBuckets}
+          metric={chartMetric}
+          ready={chartRows !== null}
+          formatNumber={formatNumber}
+        />
+        {!loading && chartRows === null && (
+          <div className="usage-empty">Không thể tải biểu đồ lưu lượng 24h</div>
+        )}
       </div>
 
       {/* 5. LIVE EXECUTION TRACE (MITM & GATEWAY REAL-TIME) */}
