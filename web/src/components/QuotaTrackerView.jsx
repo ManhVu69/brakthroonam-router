@@ -5,6 +5,7 @@ import {
   Activity, Gauge, ShieldCheck, ArrowRight, SlidersHorizontal, AlertCircle
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import CountUpValue from './CountUpValue';
 import { AntigravityIcon, OpenAIIcon, ClaudeIcon } from './brand-icons';
 
 // Module-level snapshot cache to avoid empty-state flash when switching tabs back to #quotas
@@ -405,7 +406,7 @@ export default function QuotaTrackerView() {
       <div className="quota-telemetry-strip">
         <div className="quota-telemetry-card">
           <span className="kpi-label">Tài khoản giám sát</span>
-          <div className="kpi-val">
+          <div className="kpi-val motion-tnum">
             {isInitialLoading || isInitialError ? (
               <>
                 <span>--</span>
@@ -413,8 +414,8 @@ export default function QuotaTrackerView() {
               </>
             ) : (
               <>
-                <span>{telemetry.activeAccs}</span>
-                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', fontWeight: 500 }}>/ {telemetry.totalAccs}</span>
+                <span><CountUpValue value={telemetry.activeAccs} /></span>
+                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', fontWeight: 500 }}>/ <CountUpValue value={telemetry.totalAccs} /></span>
               </>
             )}
           </div>
@@ -429,8 +430,8 @@ export default function QuotaTrackerView() {
 
         <div className="quota-telemetry-card">
           <span className="kpi-label">Sức khỏe Quota trung bình</span>
-          <div className={`kpi-val ${!isInitialLoading && !isInitialError && telemetry.avgHealth <= 50 ? 'is-warn' : ''}`}>
-            <span>{isInitialLoading || isInitialError ? '--%' : `${telemetry.avgHealth}%`}</span>
+          <div className={`kpi-val motion-tnum ${!isInitialLoading && !isInitialError && telemetry.avgHealth <= 50 ? 'is-warn' : ''}`}>
+            <span>{isInitialLoading || isInitialError ? '--%' : <><CountUpValue value={telemetry.avgHealth} />%</>}</span>
           </div>
           <span className="kpi-sub">
             {isInitialLoading

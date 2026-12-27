@@ -6,6 +6,7 @@ import {
   Server, Cpu, ShieldCheck, ArrowUpRight, Check
 } from 'lucide-react';
 import ProviderDrawer from './ProviderDrawer';
+import CountUpValue from './CountUpValue';
 
 // Curate real flagship models per provider
 function getTopModelsForProvider(p) {
@@ -117,10 +118,10 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
     );
   }
 
-  const totalConnected = providers.reduce((acc, p) => acc + (p.connectedCount || 0), 0);
-  const totalModels = providers.reduce((acc, p) => acc + (p.models?.length || 0), 0);
   const geminiAccounts = accountsMap['gemini'] || [];
   const codexAccounts = accountsMap['codex'] || [];
+  const totalConnected = providers.reduce((acc, p) => acc + (p.connectedCount || 0), 0);
+  const totalModels = providers.reduce((acc, p) => acc + (p.models?.length || 0), 0);
 
   return (
     <div className="gateway-shell">
@@ -207,7 +208,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
             <span>Pooled Accounts</span>
           </div>
           <div className="metric-value-row">
-            <span className="metric-value">{totalConnected} Accounts</span>
+            <span className="metric-value motion-tnum"><CountUpValue value={totalConnected} /> Accounts</span>
             <span className="metric-tag-mini">{totalConnected > 0 ? 'Ready' : 'Empty'}</span>
           </div>
           <div className="metric-sub">{geminiAccounts.length} Gemini · {codexAccounts.length} Codex</div>
@@ -219,7 +220,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
             <span>Catalog Models</span>
           </div>
           <div className="metric-value-row">
-            <span className="metric-value">{totalModels} Models</span>
+            <span className="metric-value motion-tnum"><CountUpValue value={totalModels} /> Models</span>
             <span className="metric-tag-mini">Multi-Tier</span>
           </div>
           <div className="metric-sub">Dynamic Model Chain</div>

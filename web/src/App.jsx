@@ -106,50 +106,52 @@ export default function App() {
 
         <main className="main-content">
           <ErrorBoundary key={currentTab} onNavigateHome={() => handleSelectTab('provider')}>
-            {(currentTab === 'provider' || currentTab === 'gateway') && (
-              <GatewayProvidersView
-                status={status}
-                onStatusChange={fetchStatus}
-              />
-            )}
+            <div className="view-enter">
+              {(currentTab === 'provider' || currentTab === 'gateway') && (
+                <GatewayProvidersView
+                  status={status}
+                  onStatusChange={fetchStatus}
+                />
+              )}
 
-            {currentTab === 'quotas' && (
-              <QuotaTrackerView />
-            )}
+              {currentTab === 'quotas' && (
+                <QuotaTrackerView />
+              )}
 
-            {currentTab === 'skills' && (
-              <SkillsView />
-            )}
+              {currentTab === 'skills' && (
+                <SkillsView />
+              )}
 
-            {currentTab === 'combos' && (
-              <CombosView />
-            )}
+              {currentTab === 'combos' && (
+                <CombosView />
+              )}
 
-            {currentTab === 'workflow' && (
-              <WorkflowView />
-            )}
+              {currentTab === 'workflow' && (
+                <WorkflowView />
+              )}
 
-            {currentTab === 'usage' && (
-              <UsageView />
-            )}
+              {currentTab === 'usage' && (
+                <UsageView />
+              )}
 
-            {currentTab === 'settings' && (
-              <SettingsView
-                status={status}
-                onStatusChange={fetchStatus}
-              />
-            )}
+              {currentTab === 'settings' && (
+                <SettingsView
+                  status={status}
+                  onStatusChange={fetchStatus}
+                />
+              )}
 
-            {currentTab === 'guide' && (
-              <GuideView
-                status={status}
-                onNavigateTab={handleSelectTab}
-              />
-            )}
+              {currentTab === 'guide' && (
+                <GuideView
+                  status={status}
+                  onNavigateTab={handleSelectTab}
+                />
+              )}
 
-            {currentTab === 'donate' && (
-              <DonateView />
-            )}
+              {currentTab === 'donate' && (
+                <DonateView />
+              )}
+            </div>
           </ErrorBoundary>
         </main>
       </div>

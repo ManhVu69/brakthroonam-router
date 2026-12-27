@@ -7,6 +7,7 @@ import TopologyGraph from './TopologyGraph';
 import CustomSelect from './CustomSelect';
 import SegmentedControl from './SegmentedControl';
 import UsageWaffleChart from './usage/UsageWaffleChart';
+import CountUpValue from './CountUpValue';
 
 function parseUtcDate(ts) {
   if (!ts) return null;
@@ -404,7 +405,7 @@ export default function UsageView() {
             </span>
           </div>
           <div className="usage-kpi-value usage-tnum">
-            {formatNumber(summary?.totals?.total_requests)}
+            <CountUpValue value={summary?.totals?.total_requests} format={formatNumber} />
           </div>
           <div className="usage-kpi-sub usage-tnum">
             MITM {formatNumber(bySourceMap.mitm)} · Gateway {formatNumber(bySourceMap.proxy)} · IDE {formatNumber(bySourceMap.transcript)}
@@ -419,7 +420,7 @@ export default function UsageView() {
             </span>
           </div>
           <div className="usage-kpi-value usage-tnum">
-            {formatNumber(summary?.totals?.total_prompt_tokens)}
+            <CountUpValue value={summary?.totals?.total_prompt_tokens} format={formatNumber} />
           </div>
           <div className="usage-kpi-sub usage-tnum">
             {totalTokensOverall > 0
@@ -436,7 +437,7 @@ export default function UsageView() {
             </span>
           </div>
           <div className="usage-kpi-value usage-tnum">
-            {formatNumber(summary?.totals?.total_completion_tokens)}
+            <CountUpValue value={summary?.totals?.total_completion_tokens} format={formatNumber} />
           </div>
           <div className="usage-kpi-sub usage-tnum">
             {totalTokensOverall > 0
@@ -453,7 +454,7 @@ export default function UsageView() {
             </span>
           </div>
           <div className="usage-kpi-value usage-tnum">
-            {formatNumber(summary?.totals?.total_tokens)}
+            <CountUpValue value={summary?.totals?.total_tokens} format={formatNumber} />
           </div>
           <div className="usage-kpi-sub usage-tnum">
             {Number(summary?.totals?.avg_latency_ms || 0) > 0
