@@ -1,12 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Sparkles, Workflow, Sun, Moon, BookOpen } from 'lucide-react';
 import { getStoredThemeMode, resolveEffectiveTheme, setThemeMode, subscribeThemeChanges } from '../utils/theme';
+import { useStretchyIndicator } from '../hooks/use-stretchy-indicator';
 
 export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpen = false }) {
   const [copied, setCopied] = useState(false);
   const [mitmStatus, setMitmStatus] = useState(null);
   const [mitmActivity, setMitmActivity] = useState(null);
   const [effectiveTheme, setEffectiveTheme] = useState(() => resolveEffectiveTheme(getStoredThemeMode()));
+  const navRef = useRef(null);
+  useStretchyIndicator(navRef, currentTab, 'y', isMobileOpen);
 
   useEffect(() => {
     let es = null;
@@ -97,7 +100,8 @@ export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpe
       </div>
 
       {/* Navigation Links */}
-      <nav className="nav-list">
+      <nav className="nav-list" ref={navRef}>
+        <span className="nav-pill stretchy-indicator" data-stretchy-indicator aria-hidden="true" />
         <div className="nav-section-head">
           <span className="nav-section-title" style={{ padding: 0 }}>CORE NAVIGATION</span>
           <button
@@ -118,6 +122,8 @@ export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpe
             <button
               type="button"
               key={item.id}
+              data-indicator-key={item.id}
+              aria-current={isActive ? 'page' : undefined}
               className={`nav-item ${isActive ? 'active' : ''}`}
               onClick={() => setCurrentTab(item.id)}
             >

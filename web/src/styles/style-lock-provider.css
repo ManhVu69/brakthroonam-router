@@ -82,6 +82,56 @@ pre,
 .nav-list {
   padding: var(--space-3) var(--space-2);
   gap: var(--space-1);
+  position: relative;
+}
+
+@property --indicator-start {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --indicator-end {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.stretchy-indicator {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: --indicator-start var(--dur-trail) var(--ease-inout-3),
+    --indicator-end var(--dur-lead) var(--ease-out-3);
+}
+
+.stretchy-indicator[data-direction="backward"] {
+  transition: --indicator-start var(--dur-lead) var(--ease-out-3),
+    --indicator-end var(--dur-trail) var(--ease-inout-3);
+}
+
+.stretchy-indicator[data-direction="snap"] {
+  transition: none;
+}
+
+[data-indicator-ready] > .stretchy-indicator {
+  visibility: visible;
+}
+
+.nav-pill {
+  background: var(--bg-nav-active);
+  clip-path: inset(var(--indicator-start) var(--indicator-cross-end)
+    var(--indicator-end) var(--indicator-cross-start) round var(--radius-sm));
+}
+
+.nav-list > .nav-item {
+  position: relative;
+}
+
+.nav-list > .nav-item:focus-visible {
+  outline: 2px solid var(--border-ink);
+  outline-offset: 2px;
 }
 
 .nav-section-head {
@@ -163,6 +213,16 @@ button.nav-item.active,
   font-weight: 600;
   border: 1px solid transparent;
   box-shadow: none;
+}
+
+.nav-list[data-indicator-ready] > button.nav-item.active {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stretchy-indicator {
+    transition-property: none;
+  }
 }
 
 button.nav-item.active .nav-item-icon,
