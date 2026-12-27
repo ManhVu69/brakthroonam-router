@@ -1071,8 +1071,8 @@
   .usage-chart-tooltip { top: 12px; bottom: auto; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .usage-waffle-stack--enter > .usage-waffle-cell { animation: none; }
+:root[data-motion="reduce"] .usage-waffle-stack--enter > .usage-waffle-cell {
+  animation: none;
 }
 
 /* 7. Filters, Search & Tables */

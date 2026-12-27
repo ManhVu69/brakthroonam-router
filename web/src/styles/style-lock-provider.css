@@ -156,6 +156,12 @@ pre,
   white-space: nowrap;
 }
 
+.sidebar-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .sidebar-theme-btn {
   display: inline-flex;
   align-items: center;
@@ -172,6 +178,13 @@ pre,
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.sidebar-theme-btn.is-icon {
+  justify-content: center;
+  width: var(--space-6);
+  height: var(--space-6);
+  padding: 0;
 }
 
 .sidebar-theme-btn:hover {
@@ -219,10 +232,8 @@ button.nav-item.active,
   background: transparent;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .stretchy-indicator {
-    transition-property: none;
-  }
+:root[data-motion="reduce"] .stretchy-indicator {
+  transition-property: none;
 }
 
 button.nav-item.active .nav-item-icon,

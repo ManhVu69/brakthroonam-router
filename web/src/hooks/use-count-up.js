@@ -1,19 +1,8 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-
-const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
-
-function subscribe(listener) {
-  const query = window.matchMedia(REDUCED_MOTION);
-  query.addEventListener('change', listener);
-  return () => query.removeEventListener('change', listener);
-}
-
-function prefersReducedMotion() {
-  return window.matchMedia(REDUCED_MOTION).matches;
-}
+import { isMotionReduced, subscribeMotionChanges } from '../utils/motion-preference';
 
 export function useCountUp(target, { duration } = {}) {
-  const reducedMotion = useSyncExternalStore(subscribe, prefersReducedMotion, () => true);
+  const reducedMotion = useSyncExternalStore(subscribeMotionChanges, isMotionReduced, () => true);
   const [displayed, setDisplayed] = useState(0);
   const lastDisplayed = useRef(0);
   const value = target == null || !Number.isFinite(Number(target)) ? 0 : Number(target);

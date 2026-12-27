@@ -1,3 +1,5 @@
+import { isMotionReduced } from './motion-preference';
+
 export const THEME_STORAGE_KEY = 'ai_router_theme_mode';
 export const VALID_MODES = ['light', 'dark', 'system'];
 export const THEME_EVENT = 'ai-router-theme-change';
@@ -119,12 +121,7 @@ export function setThemeMode(nextMode, event = null) {
     return { mode, effective: nextEffective };
   }
 
-  let reducedMotion = false;
-  try {
-    reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  } catch {
-    reducedMotion = false;
-  }
+  const reducedMotion = isMotionReduced();
 
   if (!reducedMotion && typeof document.startViewTransition === 'function') {
     const { x, y } = getTransitionOrigin(event);

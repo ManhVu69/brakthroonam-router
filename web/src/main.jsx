@@ -14,12 +14,14 @@ import './styles/mobile-nav-drawer.css'
 import './styles/mobile-layout-overrides.css'
 import App from './App.jsx'
 import { initTheme } from './utils/theme'
+import { initMotion } from './utils/motion-preference'
 
 try {
   initTheme();
 } catch {
   // ignore boot theme error
 }
+initMotion();
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

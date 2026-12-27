@@ -431,23 +431,21 @@ button.nav-item.active .nav-item-icon,
   font-variant-numeric: tabular-nums;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .view-enter {
-    animation: view-enter var(--dur-enter) var(--ease-out-3);
-  }
-
-  :where(.view-enter > *) > :is(.metric-ribbon, .bento-section-header, .bento-trio-grid,
-      .usage-page-header, .usage-kpi-grid, .quota-header-row, .quota-telemetry-strip):nth-child(-n+6) {
-    animation: view-rise var(--dur-enter) var(--ease-out-3) backwards;
-    animation-delay: calc(var(--view-order, 0) * var(--stagger-step) * 2);
-  }
-
-  .view-enter > * > :nth-child(2) { --view-order: 1; }
-  .view-enter > * > :nth-child(3) { --view-order: 2; }
-  .view-enter > * > :nth-child(4) { --view-order: 3; }
-  .view-enter > * > :nth-child(5) { --view-order: 4; }
-  .view-enter > * > :nth-child(6) { --view-order: 5; }
+:root:not([data-motion="reduce"]) .view-enter {
+  animation: view-enter var(--dur-enter) var(--ease-out-3);
 }
+
+:root:not([data-motion="reduce"]) :where(.view-enter > *) > :is(.metric-ribbon, .bento-section-header, .bento-trio-grid,
+    .usage-page-header, .usage-kpi-grid, .quota-header-row, .quota-telemetry-strip):nth-child(-n+6) {
+  animation: view-rise var(--dur-enter) var(--ease-out-3) backwards;
+  animation-delay: calc(var(--view-order, 0) * var(--stagger-step) * 2);
+}
+
+:root:not([data-motion="reduce"]) .view-enter > * > :nth-child(2) { --view-order: 1; }
+:root:not([data-motion="reduce"]) .view-enter > * > :nth-child(3) { --view-order: 2; }
+:root:not([data-motion="reduce"]) .view-enter > * > :nth-child(4) { --view-order: 3; }
+:root:not([data-motion="reduce"]) .view-enter > * > :nth-child(5) { --view-order: 4; }
+:root:not([data-motion="reduce"]) .view-enter > * > :nth-child(6) { --view-order: 5; }
 
 @keyframes view-enter {
   from { opacity: 0; }

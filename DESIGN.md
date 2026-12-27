@@ -31,5 +31,5 @@
 - Use the duration, easing and stagger tokens in `web/src/styles/tokens.css` for new motion. Favor transform, opacity and clipping for movement.
 - Give the leading edge of selection indicators `--dur-lead` and `--ease-out-3`. Give the trailing edge `--dur-trail` and `--ease-inout-3`.
 - Play chart entrance on first data load and metric changes. During polling, update the existing chart cells and interpolate meaningful KPI changes from the displayed value.
-- Respect `prefers-reduced-motion` in CSS and JavaScript. Keep selections and values immediately readable when motion is reduced.
+- Motion follows the in-app preference on `<html data-motion>` (default on, with “Theo hệ thống” honoring `prefers-reduced-motion`). Styles and scripts read `data-motion`. Keep selections and values immediately readable when motion is reduced.
 - Reserve continuous animation for existing live status feedback.
