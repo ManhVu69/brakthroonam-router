@@ -661,7 +661,7 @@ export default function ProviderDrawer({ provider, onClose, onUpdated }) {
             background: 'var(--bg-surface)',
             border: 'var(--border-width) solid var(--border-ink)',
             color: 'var(--ink-primary)',
-            boxShadow: 'var(--shadow-mint)'
+            boxShadow: 'var(--shadow-overlay)'
           }}
         >
           {toastType === 'error'

@@ -1,0 +1,166 @@
+/* Day/night theme switch: a tiny sky scene inside a pill track. */
+.day-night-toggle {
+  position: relative;
+  flex: none;
+  width: 48px;
+  height: 24px;
+  padding: 0;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  background: var(--scene-day-sky);
+  cursor: pointer;
+}
+
+/* Night sky fades in over the day gradient */
+.day-night-toggle::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--scene-night-sky);
+  opacity: 0;
+  transition: opacity var(--dur-trail) var(--ease-inout-3);
+}
+
+.day-night-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.day-night-toggle:hover .dnt-orb {
+  scale: 1.08;
+}
+
+/* Sun on the left by day, moon on the right by night */
+.dnt-orb {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--scene-sun);
+  box-shadow: var(--scene-sun-glow);
+  transition:
+    transform var(--dur-trail) var(--ease-inout-3),
+    box-shadow var(--dur-trail) var(--ease-inout-3),
+    scale var(--dur-fast) var(--ease-out-3);
+}
+
+.dnt-orb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--scene-moon);
+  opacity: 0;
+  transition: opacity var(--dur-cross) var(--ease-inout-3);
+}
+
+.dnt-hill {
+  position: absolute;
+  left: -6px;
+  right: -6px;
+  bottom: -9px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--scene-hill-day);
+  transition: background-color var(--dur-trail) var(--ease-inout-3);
+}
+
+/* Clouds drift in from the right; they sink and fade at night */
+.dnt-cloud {
+  position: absolute;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--scene-cloud);
+  transition:
+    transform var(--dur-cross) var(--ease-out-3),
+    opacity var(--dur-cross) var(--ease-out-3);
+}
+
+.dnt-cloud::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  bottom: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: inherit;
+}
+
+.dnt-cloud--back {
+  top: 6px;
+  right: 4px;
+  width: 11px;
+  opacity: .8;
+}
+
+.dnt-cloud--front {
+  top: 12px;
+  right: 11px;
+  width: 13px;
+  transition-delay: calc(var(--stagger-step) * 3);
+}
+
+.dnt-stars {
+  position: absolute;
+  inset: 0;
+}
+
+.dnt-star {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  background: var(--scene-star);
+  opacity: 0;
+  transform: scale(.2);
+  transition:
+    opacity var(--dur-cross) var(--ease-out-3),
+    transform var(--dur-cross) var(--ease-out-3);
+}
+
+/* Night state */
+.day-night-toggle[data-scene="night"]::before {
+  opacity: 1;
+}
+
+.day-night-toggle[data-scene="night"] .dnt-orb {
+  transform: translateX(24px) rotate(200deg);
+  box-shadow: var(--scene-moon-glow);
+}
+
+.day-night-toggle[data-scene="night"] .dnt-orb::after {
+  opacity: 1;
+}
+
+.day-night-toggle[data-scene="night"] .dnt-hill {
+  background-color: var(--scene-hill-night);
+}
+
+.day-night-toggle[data-scene="night"] .dnt-cloud {
+  opacity: 0;
+  transform: translate(6px, 12px);
+}
+
+.day-night-toggle[data-scene="night"] .dnt-star {
+  opacity: 1;
+  transform: scale(1);
+  transition-delay: calc(var(--dur-fast) + var(--stagger-step) * 3 * var(--i));
+  animation: dnt-twinkle var(--dur-twinkle) ease-in-out calc(var(--dur-trail) + var(--stagger-step) * 8 * var(--i)) infinite;
+}
+
+@keyframes dnt-twinkle {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .25; }
+}
+
+:root[data-motion="reduce"] .day-night-toggle[data-scene="night"] .dnt-star {
+  animation: none;
+}

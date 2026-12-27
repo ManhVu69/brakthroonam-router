@@ -1,42 +1,30 @@
-import "./tokens.css";
+import { useState } from 'react';
+import SegmentedControl from '../components/SegmentedControl';
+import '../index.css';
+import './tokens.css';
+import './style-lock-provider.css';
 
-export function Button({ children, variant = "pill", ...props }) {
+export function Button({ children, variant = 'secondary', ...props }) {
   return (
-    <button
-      {...props}
-      style={{
-        background: variant === "active" ? "var(--bg-nav-active)" : "var(--bg-surface)",
-        color: "var(--ink-primary)",
-        border: "var(--border-width) solid var(--border-ink)",
-        borderRadius: "var(--radius-pill)",
-        padding: "var(--space-2) var(--space-4)",
-        fontFamily: "var(--font-sans)",
-        fontSize: "var(--text-xs)",
-        fontWeight: 600,
-        letterSpacing: "var(--tracking-caps)",
-        textTransform: "uppercase",
-        cursor: props.disabled ? "not-allowed" : "pointer",
-        opacity: props.disabled ? 0.45 : 1,
-        ...props.style,
-      }}
-    >
+    <button type="button" className={`btn-engine ${variant}`} {...props}>
       {children}
     </button>
   );
 }
 
-export function Card({ children, accent = "mint", muted = false, style }) {
-  const shadow = accent === "peach" ? "var(--shadow-peach)" : "var(--shadow-mint)";
+export function Card({ children, accent, muted = false, style }) {
+  const appearance = accent === 'inverse' || accent === 'mint' ? `card--${accent}` : undefined;
   return (
     <div
+      className={appearance}
       style={{
-        background: muted ? "var(--bg-surface-muted)" : "var(--bg-surface)",
-        color: "var(--ink-primary)",
-        border: muted ? "none" : "var(--border-width) solid var(--border-ink)",
-        borderRadius: "var(--radius-md)",
-        boxShadow: muted ? "none" : shadow,
-        padding: "var(--space-4)",
-        fontFamily: "var(--font-sans)",
+        background: muted ? 'var(--bg-surface-muted)' : 'var(--metric-card-bg, var(--bg-surface))',
+        color: 'var(--metric-card-value, var(--ink-primary))',
+        border: '1px solid var(--metric-card-border, var(--border-subtle))',
+        borderRadius: 'var(--radius-lg)',
+        boxShadow: muted ? 'none' : 'var(--metric-card-shadow, var(--shadow-card))',
+        padding: 'var(--space-4)',
+        fontFamily: 'var(--font-sans)',
         ...style,
       }}
     >
@@ -49,18 +37,27 @@ export function Input({ error = false, style, ...props }) {
   return (
     <input
       {...props}
+      className="custom-select-trigger"
+      aria-invalid={error || undefined}
       style={{
-        height: "36px",
-        padding: "0 var(--space-3)",
-        background: "var(--bg-surface)",
-        color: "var(--ink-primary)",
-        border: `var(--border-width) solid ${error ? "var(--status-danger)" : "var(--border-ink)"}`,
-        borderRadius: "var(--radius-sm)",
-        fontFamily: "var(--font-sans)",
-        fontSize: "var(--text-sm)",
-        outline: "none",
+        borderColor: error ? 'var(--status-danger)' : undefined,
         ...style,
       }}
+    />
+  );
+}
+
+export function SegmentedSample() {
+  const [metric, setMetric] = useState('requests');
+  return (
+    <SegmentedControl
+      label="Traffic metric"
+      value={metric}
+      onChange={setMetric}
+      options={[
+        { value: 'requests', label: 'Requests' },
+        { value: 'tokens', label: 'Tokens' }
+      ]}
     />
   );
 }

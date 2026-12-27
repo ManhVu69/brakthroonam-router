@@ -7,6 +7,7 @@ import {
   History, FolderGit2, Shield, Activity, ArrowUpRight
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import SegmentedControl from './SegmentedControl';
 import { AddOrEditStepModal } from './workflow/WorkflowStepModals';
 import {
   FlowSimulatorModal,
@@ -1733,24 +1734,15 @@ export default function WorkflowView() {
 
                 <div className="wf-field-group">
                   <span className="wf-field-label">Chế độ thực thi</span>
-                  <div className="wf-segmented" role="group" aria-label="Chế độ thực thi">
-                    <button
-                      type="button"
-                      className={`wf-seg-btn ${draft.mode !== 'readonly' ? 'is-active' : ''}`}
-                      onClick={() => updateDraftField('mode', 'standard')}
-                    >
-                      <Play size={12} />
-                      <span>Thực thi</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`wf-seg-btn is-readonly ${draft.mode === 'readonly' ? 'is-active' : ''}`}
-                      onClick={() => updateDraftField('mode', 'readonly')}
-                    >
-                      <Lock size={12} />
-                      <span>Read-Only</span>
-                    </button>
-                  </div>
+                  <SegmentedControl
+                    label="Chế độ thực thi"
+                    value={draft.mode === 'readonly' ? 'readonly' : 'standard'}
+                    onChange={(mode) => updateDraftField('mode', mode)}
+                    options={[
+                      { value: 'standard', label: <><Play size={12} />Thực thi</> },
+                      { value: 'readonly', label: <><Lock size={12} />Read-Only</> },
+                    ]}
+                  />
                 </div>
               </div>
 

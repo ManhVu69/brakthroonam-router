@@ -6,6 +6,7 @@ import {
   Server, Cpu, ShieldCheck, ArrowUpRight, Check
 } from 'lucide-react';
 import ProviderDrawer from './ProviderDrawer';
+import CountUpValue from './CountUpValue';
 
 // Curate real flagship models per provider
 function getTopModelsForProvider(p) {
@@ -117,10 +118,10 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
     );
   }
 
-  const totalConnected = providers.reduce((acc, p) => acc + (p.connectedCount || 0), 0);
-  const totalModels = providers.reduce((acc, p) => acc + (p.models?.length || 0), 0);
   const geminiAccounts = accountsMap['gemini'] || [];
   const codexAccounts = accountsMap['codex'] || [];
+  const totalConnected = providers.reduce((acc, p) => acc + (p.connectedCount || 0), 0);
+  const totalModels = providers.reduce((acc, p) => acc + (p.models?.length || 0), 0);
 
   return (
     <div className="gateway-shell">
@@ -135,7 +136,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
           border: 'var(--border-width) solid var(--border-ink)',
           padding: '10px 16px',
           borderRadius: 'var(--radius-md)',
-          boxShadow: 'var(--shadow-mint)',
+          boxShadow: 'var(--shadow-overlay)',
           fontSize: 'var(--text-sm)',
           fontWeight: 600,
           display: 'flex',
@@ -186,13 +187,13 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
 
       {/* 2. Unified Metric Ribbon */}
       <section className="metric-ribbon" aria-label="System Metrics">
-        <div className="metric-segment">
+        <div className="metric-segment card--inverse">
           <div className="metric-label">
-            <Activity size={12} style={{ color: 'var(--ink-primary)' }} />
+            <Activity size={12} />
             <span>Gateway Runtime</span>
           </div>
           <div className="metric-value-row">
-            <span className="metric-value">:{status?.port || 20129}</span>
+            <span className="metric-value metric-port">:{status?.port || 20129}</span>
             <span className="status-dot-mini"></span>
             <span className="metric-tag-mini">Live</span>
           </div>
@@ -201,13 +202,13 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
           </div>
         </div>
 
-        <div className="metric-segment">
+        <div className="metric-segment card--mint">
           <div className="metric-label">
             <Server size={12} style={{ color: 'var(--ink-primary)' }} />
             <span>Pooled Accounts</span>
           </div>
           <div className="metric-value-row">
-            <span className="metric-value">{totalConnected} Accounts</span>
+            <span className="metric-value motion-tnum"><CountUpValue value={totalConnected} /> Accounts</span>
             <span className="metric-tag-mini">{totalConnected > 0 ? 'Ready' : 'Empty'}</span>
           </div>
           <div className="metric-sub">{geminiAccounts.length} Gemini · {codexAccounts.length} Codex</div>
@@ -219,7 +220,7 @@ export default function GatewayProvidersView({ status, onStatusChange }) {
             <span>Catalog Models</span>
           </div>
           <div className="metric-value-row">
-            <span className="metric-value">{totalModels} Models</span>
+            <span className="metric-value motion-tnum"><CountUpValue value={totalModels} /> Models</span>
             <span className="metric-tag-mini">Multi-Tier</span>
           </div>
           <div className="metric-sub">Dynamic Model Chain</div>

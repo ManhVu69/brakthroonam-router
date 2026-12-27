@@ -5,6 +5,7 @@ import {
   Activity, Gauge, ShieldCheck, ArrowRight, SlidersHorizontal, AlertCircle
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import CountUpValue from './CountUpValue';
 import { AntigravityIcon, OpenAIIcon, ClaudeIcon } from './brand-icons';
 
 // Module-level snapshot cache to avoid empty-state flash when switching tabs back to #quotas
@@ -343,25 +344,7 @@ export default function QuotaTrackerView() {
     <div className="quota-tracker-shell">
       {/* Toast Notification */}
       {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          bottom: '24px',
-          right: '24px',
-          backgroundColor: 'var(--bg-surface)',
-          color: 'var(--ink-primary)',
-          border: 'var(--border-width) solid var(--border-ink)',
-          padding: '10px 18px',
-          borderRadius: 'var(--radius-md)',
-          fontSize: 'var(--text-sm)',
-          fontWeight: 600,
-          boxShadow: 'var(--shadow-mint)',
-          zIndex: 9999,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          fontFamily: 'var(--font-sans)',
-          animation: 'fadeIn 0.15s ease'
-        }}>
+        <div className="quota-toast">
           <CheckCircle2 size={16} color="var(--ink-primary)" />
           <span>{toastMessage}</span>
         </div>
@@ -403,18 +386,18 @@ export default function QuotaTrackerView() {
 
       {/* 2. Executive Telemetry Ribbon (4 Cards) */}
       <div className="quota-telemetry-strip">
-        <div className="quota-telemetry-card">
+        <div className="quota-telemetry-card card--mint">
           <span className="kpi-label">Tài khoản giám sát</span>
-          <div className="kpi-val">
+          <div className="kpi-val motion-tnum">
             {isInitialLoading || isInitialError ? (
               <>
                 <span>--</span>
-                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', fontWeight: 500 }}>/ --</span>
+                <span className="kpi-sub-inline">/ --</span>
               </>
             ) : (
               <>
-                <span>{telemetry.activeAccs}</span>
-                <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)', fontWeight: 500 }}>/ {telemetry.totalAccs}</span>
+                <span><CountUpValue value={telemetry.activeAccs} /></span>
+                <span className="kpi-sub-inline">/ <CountUpValue value={telemetry.totalAccs} /></span>
               </>
             )}
           </div>
@@ -427,10 +410,10 @@ export default function QuotaTrackerView() {
           </span>
         </div>
 
-        <div className="quota-telemetry-card">
+        <div className="quota-telemetry-card card--inverse">
           <span className="kpi-label">Sức khỏe Quota trung bình</span>
-          <div className={`kpi-val ${!isInitialLoading && !isInitialError && telemetry.avgHealth <= 50 ? 'is-warn' : ''}`}>
-            <span>{isInitialLoading || isInitialError ? '--%' : `${telemetry.avgHealth}%`}</span>
+          <div className={`kpi-val motion-tnum ${!isInitialLoading && !isInitialError && telemetry.avgHealth <= 50 ? 'is-warn' : ''}`}>
+            <span>{isInitialLoading || isInitialError ? '--%' : <><CountUpValue value={telemetry.avgHealth} />%</>}</span>
           </div>
           <span className="kpi-sub">
             {isInitialLoading

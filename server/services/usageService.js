@@ -1183,7 +1183,8 @@ function getRecentLogs(limit = 50, filters = {}) {
   `).all(...params, clampedLimit);
 }
 
-function getHourlyChartData() {
+function getHourlyChartData(hours = 24) {
+  const windowHours = hours === 48 ? 48 : 24;
   syncNineRouterUsage();
   const db = getDb();
   return db.prepare(`
@@ -1197,10 +1198,10 @@ function getHourlyChartData() {
       SUM(CASE WHEN COALESCE(source, 'proxy') = 'proxy' THEN 1 ELSE 0 END) as proxy_requests,
       SUM(CASE WHEN source = 'transcript' THEN 1 ELSE 0 END) as transcript_requests
     FROM usage_logs
-    WHERE datetime(timestamp) >= datetime('now', '-24 hours')
+    WHERE datetime(timestamp) >= datetime('now', ?)
     GROUP BY time_slot
     ORDER BY time_slot ASC
-  `).all();
+  `).all(`-${windowHours} hours`);
 }
 
 module.exports = {

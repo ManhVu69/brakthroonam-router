@@ -17,13 +17,19 @@
           document.documentElement.setAttribute('data-theme', theme);
           document.documentElement.style.colorScheme = theme;
         } catch (_) {}
+        var reduce = false;
+        try {
+          var motion = localStorage.getItem('ai_router_motion_mode') || 'on';
+          reduce = motion === 'off' || (motion === 'system' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        } catch (_) {}
+        document.documentElement.setAttribute('data-motion', reduce ? 'reduce' : 'full');
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <script type="module" crossorigin src="/assets/index-fDLMP3DQ.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-CyXX0NzA.css">
+    <script type="module" crossorigin src="/assets/index-DyOt5j1Z.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-yeQTS106.css">
   </head>
   <body>
     <div id="root"></div>

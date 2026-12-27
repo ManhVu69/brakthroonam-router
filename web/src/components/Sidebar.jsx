@@ -1,12 +1,25 @@
-import React, { useState, useEffect } from 'react';
-import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Sparkles, Workflow, Sun, Moon, BookOpen } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Network, Cpu, BarChart3, Settings, Check, Copy, Gauge, Heart, Sparkles, Workflow, BookOpen, Zap, MonitorCog, ZapOff } from 'lucide-react';
+import DayNightToggle from './DayNightToggle';
 import { getStoredThemeMode, resolveEffectiveTheme, setThemeMode, subscribeThemeChanges } from '../utils/theme';
+import { getStoredMotionMode, isMotionReduced, nextMotionMode, setMotionMode, subscribeMotionChanges } from '../utils/motion-preference';
+import { useStretchyIndicator } from '../hooks/use-stretchy-indicator';
+
+const motionIcons = { on: Zap, system: MonitorCog, off: ZapOff };
 
 export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpen = false }) {
   const [copied, setCopied] = useState(false);
   const [mitmStatus, setMitmStatus] = useState(null);
   const [mitmActivity, setMitmActivity] = useState(null);
   const [effectiveTheme, setEffectiveTheme] = useState(() => resolveEffectiveTheme(getStoredThemeMode()));
+  const [motion, setMotion] = useState(() => ({
+    mode: getStoredMotionMode(),
+    effective: isMotionReduced() ? 'reduce' : 'full',
+  }));
+  const navRef = useRef(null);
+  useStretchyIndicator(navRef, currentTab, 'y', isMobileOpen);
+
+  useEffect(() => subscribeMotionChanges(setMotion), []);
 
   useEffect(() => {
     let es = null;
@@ -77,6 +90,14 @@ export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpe
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const MotionIcon = motionIcons[motion.mode];
+  const motionLabels = {
+    on: 'Hiệu ứng: Luôn bật — nhấp để theo hệ thống',
+    system: `Hiệu ứng: Theo hệ thống (Windows đang ${motion.effective === 'reduce' ? 'tắt' : 'bật'}) — nhấp để tắt`,
+    off: 'Hiệu ứng: Tắt — nhấp để luôn bật',
+  };
+  const motionLabel = motionLabels[motion.mode];
+
   return (
     <aside id="app-sidebar" className={`sidebar${isMobileOpen ? ' sidebar--open' : ''}`}>
       {/* Brand & App Info */}
@@ -97,19 +118,25 @@ export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpe
       </div>
 
       {/* Navigation Links */}
-      <nav className="nav-list">
+      <nav className="nav-list" ref={navRef}>
+        <span className="nav-pill stretchy-indicator" data-stretchy-indicator aria-hidden="true" />
         <div className="nav-section-head">
           <span className="nav-section-title" style={{ padding: 0 }}>CORE NAVIGATION</span>
-          <button
-            type="button"
-            className="sidebar-theme-btn"
-            onClick={(e) => setThemeMode(effectiveTheme === 'dark' ? 'light' : 'dark', e)}
-            title={effectiveTheme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
-            aria-label={effectiveTheme === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
-          >
-            {effectiveTheme === 'dark' ? <Sun size={12} /> : <Moon size={12} />}
-            <span>{effectiveTheme === 'dark' ? 'Sáng' : 'Tối'}</span>
-          </button>
+          <div className="sidebar-head-actions">
+            <DayNightToggle
+              isNight={effectiveTheme === 'dark'}
+              onToggle={(e) => setThemeMode(effectiveTheme === 'dark' ? 'light' : 'dark', e)}
+            />
+            <button
+              type="button"
+              className="sidebar-theme-btn is-icon"
+              onClick={() => setMotionMode(nextMotionMode(motion.mode))}
+              title={motionLabel}
+              aria-label={motionLabel}
+            >
+              <MotionIcon size={12} aria-hidden="true" />
+            </button>
+          </div>
         </div>
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -118,6 +145,8 @@ export default function Sidebar({ currentTab, setCurrentTab, status, isMobileOpe
             <button
               type="button"
               key={item.id}
+              data-indicator-key={item.id}
+              aria-current={isActive ? 'page' : undefined}
               className={`nav-item ${isActive ? 'active' : ''}`}
               onClick={() => setCurrentTab(item.id)}
             >

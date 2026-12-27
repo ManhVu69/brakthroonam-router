@@ -958,8 +958,11 @@ router.post('/usage/clear-logs', (req, res) => {
 });
 
 router.get('/usage/chart', (req, res) => {
-  const chartData = getHourlyChartData();
-  res.json(chartData);
+  const hours = req.query.hours;
+  if (hours !== undefined && hours !== '24' && hours !== '48') {
+    return res.status(400).json({ error: 'hours must be 24 or 48' });
+  }
+  res.json(getHourlyChartData(hours === '48' ? 48 : 24));
 });
 
 function formatTimeRemaining(ms) {

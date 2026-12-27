@@ -3,6 +3,12 @@ import {
   AlertTriangle, Check, CheckCircle2, Copy, FolderGit2, Globe,
   History, Play, RotateCcw, Save, ShieldCheck, Trash2, Upload, X
 } from 'lucide-react';
+import SegmentedControl from '../SegmentedControl';
+
+const OVERLAP_MODE_OPTIONS = [
+  { value: 'merge', label: 'Gộp thêm (Merge)' },
+  { value: 'overwrite', label: 'Ghi đè trùng slug' },
+];
 
 function renderPreflightSummary(preflight) {
   if (!preflight) return null;
@@ -333,22 +339,12 @@ export function FlowImportModal({
               </button>
             </div>
 
-            <div className="wf-segmented" role="group" aria-label="Chế độ gộp khi Import">
-              <button
-                type="button"
-                className={`wf-seg-btn ${importMode === 'merge' ? 'is-active' : ''}`}
-                onClick={() => setImportMode('merge')}
-              >
-                Gộp thêm (Merge)
-              </button>
-              <button
-                type="button"
-                className={`wf-seg-btn is-readonly ${importMode === 'overwrite' ? 'is-active' : ''}`}
-                onClick={() => setImportMode('overwrite')}
-              >
-                Ghi đè trùng slug
-              </button>
-            </div>
+            <SegmentedControl
+              label="Chế độ gộp khi Import"
+              value={importMode}
+              onChange={setImportMode}
+              options={OVERLAP_MODE_OPTIONS}
+            />
           </div>
 
           {importTab === 'file' ? (
@@ -565,22 +561,12 @@ export function ProjectFlowsModal({
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>Khi nạp từ dự án:</span>
-            <div className="wf-segmented" role="group" aria-label="Chế độ nạp project flows">
-              <button
-                type="button"
-                className={`wf-seg-btn ${loadMode === 'merge' ? 'is-active' : ''}`}
-                onClick={() => setLoadMode('merge')}
-              >
-                Gộp thêm (Merge)
-              </button>
-              <button
-                type="button"
-                className={`wf-seg-btn is-readonly ${loadMode === 'overwrite' ? 'is-active' : ''}`}
-                onClick={() => setLoadMode('overwrite')}
-              >
-                Ghi đè trùng slug
-              </button>
-            </div>
+            <SegmentedControl
+              label="Chế độ nạp project flows"
+              value={loadMode}
+              onChange={setLoadMode}
+              options={OVERLAP_MODE_OPTIONS}
+            />
           </div>
 
           {projectFeedback && (

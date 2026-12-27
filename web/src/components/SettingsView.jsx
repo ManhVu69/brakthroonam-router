@@ -7,6 +7,7 @@ import {
   CheckCircle2, Sparkles, Sun, Moon, Monitor
 } from 'lucide-react';
 import CustomSelect from './CustomSelect';
+import SegmentedControl from './SegmentedControl';
 import ClaudeCodeCard from './ClaudeCodeCard';
 import ClaudeAppMcpCard from './ClaudeAppMcpCard';
 import { getStoredThemeMode, setThemeMode, subscribeThemeChanges } from '../utils/theme';
@@ -652,47 +653,32 @@ export default function SettingsView({ status, onStatusChange }) {
         </div>
       </header>
 
-      {/* Category Filter Pills (4 focused tabs) */}
-      <nav className="settings-tabs-bar" aria-label="Phân nhóm cài đặt">
-        <button
-          type="button"
-          className={`settings-tab-pill ${activeSection === 'ide' ? 'is-active' : ''}`}
-          onClick={() => setActiveSection('ide')}
-        >
-          <span
-            className={`settings-status-dot ${
-              isMitmBroken ? 'is-danger' : isMitmFullyActive ? 'is-live' : 'is-idle'
-            }`}
-          />
-          <span>Kết nối IDE</span>
-        </button>
-
-        <button
-          type="button"
-          className={`settings-tab-pill ${activeSection === 'network' ? 'is-active' : ''}`}
-          onClick={() => setActiveSection('network')}
-        >
-          <span>Gateway &amp; API Keys</span>
-          <span className="settings-tab-count">{apiKeys.length}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`settings-tab-pill ${activeSection === 'routing' ? 'is-active' : ''}`}
-          onClick={() => setActiveSection('routing')}
-        >
-          <span>Điều phối</span>
-          <span className="settings-tab-count">{PROVIDERS.length}</span>
-        </button>
-
-        <button
-          type="button"
-          className={`settings-tab-pill ${activeSection === 'system' ? 'is-active' : ''}`}
-          onClick={() => setActiveSection('system')}
-        >
-          <span>Hệ thống</span>
-        </button>
-      </nav>
+      <SegmentedControl
+        label="Mục cài đặt"
+        value={activeSection}
+        onChange={setActiveSection}
+        options={[
+          {
+            value: 'ide',
+            label: <>
+              <span
+                className={`settings-status-dot ${isMitmBroken ? 'is-danger' : isMitmFullyActive ? 'is-live' : 'is-idle'}`}
+                aria-hidden="true"
+              />
+              Kết nối IDE
+            </>,
+          },
+          {
+            value: 'network',
+            label: <>Gateway &amp; API Keys <span className="settings-tab-count">{apiKeys.length}</span></>,
+          },
+          {
+            value: 'routing',
+            label: <>Điều phối <span className="settings-tab-count">{PROVIDERS.length}</span></>,
+          },
+          { value: 'system', label: 'Hệ thống' },
+        ]}
+      />
 
       <div className="settings-section-stack">
         {/* SECTION 1: IDE CONNECTIONS & AUTO-SWITCH */}
@@ -855,26 +841,15 @@ export default function SettingsView({ status, onStatusChange }) {
                     </div>
                   </div>
                   <div className="settings-ide-row-control">
-                    <div className="settings-ide-segmented" role="group" aria-label="Chính sách khi hết acc Ultra/Pro">
-                      <button
-                        type="button"
-                        className={`settings-ide-seg-btn ${
-                          (config.mitmFailoverPolicy || 'smart_downgrade') === 'smart_downgrade' ? 'is-active' : ''
-                        }`}
-                        onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'smart_downgrade' })}
-                      >
-                        <Sliders size={13} />
-                        <span>Smart Downgrade</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`settings-ide-seg-btn ${config.mitmFailoverPolicy === 'strict' ? 'is-active' : ''}`}
-                        onClick={() => handleSaveMitmPolicy({ mitmFailoverPolicy: 'strict' })}
-                      >
-                        <Shield size={13} />
-                        <span>Strict Mode</span>
-                      </button>
-                    </div>
+                    <SegmentedControl
+                      label="Chính sách khi hết acc Ultra/Pro"
+                      value={config.mitmFailoverPolicy || 'smart_downgrade'}
+                      onChange={(mitmFailoverPolicy) => handleSaveMitmPolicy({ mitmFailoverPolicy })}
+                      options={[
+                        { value: 'smart_downgrade', label: <><Sliders size={13} />Smart Downgrade</> },
+                        { value: 'strict', label: <><Shield size={13} />Strict Mode</> },
+                      ]}
+                    />
                   </div>
                 </div>
 

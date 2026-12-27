@@ -17,6 +17,12 @@
           document.documentElement.setAttribute('data-theme', theme);
           document.documentElement.style.colorScheme = theme;
         } catch (_) {}
+        var reduce = false;
+        try {
+          var motion = localStorage.getItem('ai_router_motion_mode') || 'on';
+          reduce = motion === 'off' || (motion === 'system' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        } catch (_) {}
+        document.documentElement.setAttribute('data-motion', reduce ? 'reduce' : 'full');
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">

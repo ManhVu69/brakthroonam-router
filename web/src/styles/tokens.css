@@ -1,44 +1,84 @@
 :root,
 :root[data-theme="light"] {
-  /* Surfaces & Canvas (Warm Cream Editorial) */
-  --bg-canvas: #fefbf0;
+  /* Surfaces & Canvas (Calm Mist) */
+  --bg-canvas: #eef1ef;
   --bg-surface: #ffffff;
-  --bg-surface-muted: #eaf2ed;
-  --bg-nav-active: #d7f9bc;
-  --bg-backdrop: rgba(18, 60, 50, 0.38);
+  --bg-surface-muted: #f1f4f2;
+  --bg-nav-active: #dcebe4;
+  --bg-backdrop: rgba(17,24,22,.32);
   --bg-qr-pad: #ffffff;
-  --bg-danger-soft: #fee2e2;
+  --bg-danger-soft: #fdecea;
+
+  --bg-shell: #f6f8f7;
+  --accent-mint-soft: #cfe6dc;
+  --inverse-bg: #111816;
+  --inverse-bg-hover: #26302c;
+  --inverse-ink: #f3f6f4;
+  --inverse-ink-muted: #a9b4af;
+  --inverse-warning: #f1d48f;
+  --chart-1: #9fcfbd;
+  --chart-2: #8b9590;
+  --chart-3: #111816;
+  --chart-4: #e4e9e6;
+  --shadow-card: 0 1px 2px rgba(17,24,22,.04), 0 6px 20px -8px rgba(17,24,22,.08);
+  --shadow-overlay: 0 12px 40px -12px rgba(17,24,22,.25);
 
   /* Ink & Borders */
-  --ink-primary: #123c32;
-  --ink-secondary: #3f6056;
-  --ink-muted: #4f6d63;
-  --border-ink: #123c32;
-  --border-default: #b8c9c2;
-  --border-subtle: #d4ddd8;
-  --border-width: 1.5px;
+  --ink-primary: #111816;
+  --ink-secondary: #4f5b56;
+  --ink-muted: #5f6b66;
+  --border-ink: #cfd8d3;
+  --border-default: #d5ddd9;
+  --border-subtle: #e4e9e6;
+  --border-width: 1px;
+  --focus-ring: 0 0 0 3px rgba(79,156,130,.45);
+
+  /* Motion shared by both themes */
+  --dur-fast: 160ms;
+  --dur-lead: 360ms;
+  --dur-cross: 450ms;
+  --dur-trail: 550ms;
+  --dur-enter: 420ms;
+  --stagger-step: 18ms;
+  --ease-out-3: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-inout-3: cubic-bezier(0.645, 0.045, 0.355, 1);
+  --dur-twinkle: 2400ms;
+
+  /* Day/night switch scene: depicts the sky, so it stays the same in both themes */
+  --scene-day-sky: linear-gradient(180deg, #6fb9ee 0%, #bfe2f7 100%);
+  --scene-night-sky: linear-gradient(180deg, #0f1636 0%, #27315f 100%);
+  --scene-hill-day: #5b8db8;
+  --scene-hill-night: #1a2350;
+  --scene-sun: radial-gradient(circle at 35% 35%, #ffd76e 0%, #f7a21b 75%);
+  --scene-sun-glow: 0 0 6px 1px rgba(255,186,60,.65);
+  --scene-moon: radial-gradient(circle at 64% 32%, rgba(150,156,178,.55) 0 1.5px, transparent 2px),
+    radial-gradient(circle at 36% 62%, rgba(150,156,178,.5) 0 2px, transparent 2.5px),
+    radial-gradient(circle at 35% 35%, #fbfbf7 0%, #d7dae4 80%);
+  --scene-moon-glow: 0 0 6px 1px rgba(226,232,255,.5);
+  --scene-cloud: rgba(255,255,255,.95);
+  --scene-star: #ffffff;
 
   /* Semantic Status Surfaces & Borders */
-  --status-success-bg: #dcfce7;
-  --status-success-ink: #14532d;
-  --status-success-border: #86efac;
-  --status-warning-bg: #fef3c7;
-  --status-warning-ink: #78350f;
-  --status-warning-border: #fcd34d;
-  --status-neutral-bg: #eaf2ed;
-  --status-neutral-ink: #3f6056;
-  --status-neutral-border: #d4ddd8;
+  --status-success-bg: #e3f4ea;
+  --status-success-ink: #0f5132;
+  --status-success-border: #b7e1c8;
+  --status-warning-bg: #fdf3dc;
+  --status-warning-ink: #7a4b06;
+  --status-warning-border: #f1d48f;
+  --status-neutral-bg: #f1f4f2;
+  --status-neutral-ink: #4f5b56;
+  --status-neutral-border: #e4e9e6;
 
-  /* Hard Offset Shadow & Highlighter Accents */
-  --accent-mint: #22e584;
-  --accent-peach: #f4ae82;
-  --accent-sky: #8ec5fc;
-  --accent-gray: #d4ddd8;
-  --highlight-mint: #c4f7c9;
-  --highlight-peach: #fde0cf;
-  --highlight-sky: #dbeeff;
-  --ink-on-accent: #123c32;
-  --status-danger: #c93b2b;
+  /* Accents & Highlights */
+  --accent-mint: #9fcfbd;
+  --accent-peach: #f2c4a6;
+  --accent-sky: #b5d3ec;
+  --accent-gray: #e4e9e6;
+  --highlight-mint: #dcefe6;
+  --highlight-peach: #fbe6d8;
+  --highlight-sky: #e3eef8;
+  --ink-on-accent: #111816;
+  --status-danger: #b42318;
 
   /* Tier Badge Tokens */
   --tier-ultra-bg: #ede9fe;
@@ -62,6 +102,7 @@
   --text-sm: 0.875rem;
   --text-base: 0.9375rem;
   --text-lg: 1.125rem;
+  --text-2xl: 1.75rem;
   --text-xl: 1.5rem;
   --leading-tight: 1.25;
   --leading-normal: 1.5;
@@ -70,22 +111,22 @@
   --tracking-caps: 0.07em;
 
   /* Radii */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 12px;
-  --radius-xl: 12px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
   --radius-pill: 9999px;
 
   /* Soft Developer-Tool Elevation */
-  --shadow-card-flat: 0 1px 2px rgba(18, 60, 50, 0.05);
-  --border-danger-soft: #fca5a5;
+  --shadow-card-flat: var(--shadow-card);
+  --border-danger-soft: #f5c2bc;
 
-  /* Hard Offset Shadows (0px blur) */
-  --shadow-mint: 4px 4px 0 0 var(--accent-mint), 4px 4px 0 1.5px var(--border-ink);
-  --shadow-peach: 4px 4px 0 0 var(--accent-peach), 4px 4px 0 1.5px var(--border-ink);
-  --shadow-sky: 4px 4px 0 0 var(--accent-sky), 4px 4px 0 1.5px var(--border-ink);
-  --shadow-gray: 4px 4px 0 0 var(--accent-gray), 4px 4px 0 1.5px var(--border-ink);
-  --shadow-ink-sm: 2px 2px 0 0 var(--border-ink);
+  /* Compatibility shadow tokens */
+  --shadow-mint: var(--shadow-card);
+  --shadow-peach: var(--shadow-card);
+  --shadow-sky: var(--shadow-card);
+  --shadow-gray: var(--shadow-card);
+  --shadow-ink-sm: var(--shadow-card);
 
   /* Compact Dashboard Spacing (base 4px) */
   --space-1: 4px;
@@ -96,59 +137,74 @@
 
   /* Legacy CSS Variable Bridges for shared base styles */
   --bg-main: var(--bg-canvas);
-  --bg-sidebar: var(--bg-surface);
+  --bg-sidebar: var(--bg-shell);
   --bg-card: var(--bg-surface);
   --bg-card-hover: var(--bg-surface-muted);
   --bg-card-elevated: var(--bg-surface);
-  --bg-input: var(--bg-canvas);
+  --bg-input: var(--bg-surface);
   --bg-input-hover: var(--bg-surface-muted);
   --border: var(--border-subtle);
-  --border-hover: var(--border-ink);
-  --border-focus: var(--border-ink);
+  --border-hover: var(--border-default);
+  --border-focus: var(--border-default);
   --text-main: var(--ink-primary);
   --text-muted: var(--ink-secondary);
   --text-dim: var(--ink-muted);
 }
 
 :root[data-theme="dark"] {
-  /* Surfaces & Canvas (Deep Moss Editorial) */
-  --bg-canvas: #0e1715;
-  --bg-surface: #162420;
-  --bg-surface-muted: #1e302b;
-  --bg-nav-active: #234739;
-  --bg-backdrop: rgba(4, 10, 8, 0.72);
+  /* Surfaces & Canvas (Calm Night) */
+  --bg-canvas: #0c100f;
+  --bg-surface: #161c1a;
+  --bg-surface-muted: #1c2321;
+  --bg-nav-active: #203029;
+  --bg-backdrop: rgba(0,0,0,.6);
   --bg-qr-pad: #ffffff;
-  --bg-danger-soft: #432220;
+  --bg-danger-soft: #3a1d1a;
+
+  --bg-shell: #111615;
+  --accent-mint-soft: #23443a;
+  --inverse-bg: #e9efec;
+  --inverse-bg-hover: #ffffff;
+  --inverse-ink: #111816;
+  --inverse-ink-muted: #4f5b56;
+  --inverse-warning: #7a4b06;
+  --chart-1: #4f9c82;
+  --chart-2: #6b7772;
+  --chart-3: #e9efec;
+  --chart-4: #232b28;
+  --shadow-card: 0 1px 2px rgba(0,0,0,.4);
+  --shadow-overlay: 0 16px 48px -12px rgba(0,0,0,.7);
 
   /* Ink & Borders */
-  --ink-primary: #eef5ef;
-  --ink-secondary: #a6bfb5;
-  --ink-muted: #8aa89e;
-  --border-ink: #466b5e;
-  --border-default: #355249;
-  --border-subtle: #253b35;
+  --ink-primary: #e9efec;
+  --ink-secondary: #a3b0ab;
+  --ink-muted: #8b9792;
+  --border-ink: #33403b;
+  --focus-ring: 0 0 0 3px rgba(159,207,189,.45);
+  --border-default: #2e3834;
+  --border-subtle: #232b28;
 
   /* Semantic Status Surfaces & Borders */
-  --status-success-bg: #153629;
+  --status-success-bg: #14301f;
   --status-success-ink: #86efac;
-  --status-success-border: #27634b;
-  --status-warning-bg: #3b2a14;
+  --status-success-border: #24553a;
+  --status-warning-bg: #352813;
   --status-warning-ink: #fde2a3;
-  --status-warning-border: #7a541f;
-  --status-neutral-bg: #1e302b;
-  --status-neutral-ink: #a6bfb5;
-  --status-neutral-border: #253b35;
+  --status-warning-border: #6b4c1c;
+  --status-neutral-bg: #1c2321;
+  --status-neutral-ink: #a3b0ab;
+  --status-neutral-border: #232b28;
 
-  /* Hard Offset Shadow & Highlighter Accents */
-  --accent-mint: #1ec978;
-  --accent-peach: #e39a6e;
-  --accent-sky: #6aa9eb;
-  --accent-gray: #334d45;
-  --highlight-mint: #1c4234;
-  --highlight-peach: #472e23;
-  --highlight-sky: #1c3857;
-  --ink-on-accent: #0e1715;
-  --status-danger: #f06a5b;
+  /* Accents & Highlights */
+  --accent-mint: #4f9c82;
+  --accent-peach: #b97a55;
+  --accent-sky: #4f7fa8;
+  --accent-gray: #232b28;
+  --highlight-mint: #1f3a30;
+  --highlight-peach: #3d2a20;
+  --highlight-sky: #1c2f40;
+  --ink-on-accent: #0c100f;
+  --status-danger: #f97066;
 
   /* Tier Badge Tokens (Dark High Contrast) */
   --tier-ultra-bg: #2e204f;
@@ -165,27 +221,27 @@
   --tier-go-border: #2da698;
 
   /* Soft Developer-Tool Elevation (Dark) */
-  --shadow-card-flat: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --border-danger-soft: #7f3b35;
+  --shadow-card-flat: var(--shadow-card);
+  --border-danger-soft: #6b302a;
 
-  /* Re-declare Hard Offset Shadows against Dark tokens */
-  --shadow-mint: 4px 4px 0 0 var(--accent-mint), 4px 4px 0 1.5px var(--border-ink);
-  --shadow-peach: 4px 4px 0 0 var(--accent-peach), 4px 4px 0 1.5px var(--border-ink);
-  --shadow-sky: 4px 4px 0 0 var(--accent-sky), 4px 4px 0 1.5px var(--border-ink);
-  --shadow-gray: 4px 4px 0 0 var(--accent-gray), 4px 4px 0 1.5px var(--border-ink);
-  --shadow-ink-sm: 2px 2px 0 0 var(--border-ink);
+  /* Re-declare Compatibility shadow tokens */
+  --shadow-mint: var(--shadow-card);
+  --shadow-peach: var(--shadow-card);
+  --shadow-sky: var(--shadow-card);
+  --shadow-gray: var(--shadow-card);
+  --shadow-ink-sm: var(--shadow-card);
 
   /* Legacy CSS Variable Bridges */
   --bg-main: var(--bg-canvas);
-  --bg-sidebar: var(--bg-surface);
+  --bg-sidebar: var(--bg-shell);
   --bg-card: var(--bg-surface);
   --bg-card-hover: var(--bg-surface-muted);
   --bg-card-elevated: var(--bg-surface);
-  --bg-input: var(--bg-canvas);
+  --bg-input: var(--bg-surface);
   --bg-input-hover: var(--bg-surface-muted);
   --border: var(--border-subtle);
-  --border-hover: var(--border-ink);
-  --border-focus: var(--border-ink);
+  --border-hover: var(--border-default);
+  --border-focus: var(--border-default);
   --text-main: var(--ink-primary);
   --text-muted: var(--ink-secondary);
   --text-dim: var(--ink-muted);
@@ -207,27 +263,26 @@
 }
 
 /* Suppress element-level CSS transitions during ViewTransition snapshot capture */
+/* The day/night switch keeps its own transitions so it can animate while the page swaps themes */
 html.theme-instant-snap,
-html.theme-instant-snap *,
-html.theme-instant-snap *::before,
-html.theme-instant-snap *::after {
+html.theme-instant-snap *:not(.day-night-toggle, .day-night-toggle *),
+html.theme-instant-snap *:not(.day-night-toggle, .day-night-toggle *)::before,
+html.theme-instant-snap *:not(.day-night-toggle, .day-night-toggle *)::after {
   transition: none !important;
 }
 
 /* Transient Fallback Transition (for browsers without View Transitions) */
 html.theme-switching,
-html.theme-switching * {
+html.theme-switching *:not(.day-night-toggle, .day-night-toggle *) {
   transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease, fill 200ms ease, stroke 200ms ease !important;
 }
 
-/* Respect the OS "reduce motion" setting across every view (spinners, pulses, slide-ins) */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
+/* Respect the in-app motion preference */
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }

@@ -1,3 +1,5 @@
+import { isMotionReduced } from './motion-preference';
+
 export const THEME_STORAGE_KEY = 'ai_router_theme_mode';
 export const VALID_MODES = ['light', 'dark', 'system'];
 export const THEME_EVENT = 'ai-router-theme-change';
@@ -119,12 +121,7 @@ export function setThemeMode(nextMode, event = null) {
     return { mode, effective: nextEffective };
   }
 
-  let reducedMotion = false;
-  try {
-    reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  } catch {
-    reducedMotion = false;
-  }
+  const reducedMotion = isMotionReduced();
 
   if (!reducedMotion && typeof document.startViewTransition === 'function') {
     const { x, y } = getTransitionOrigin(event);
@@ -162,8 +159,9 @@ export function setThemeMode(nextMode, event = null) {
               ]
             },
             {
-              duration: 300,
-              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              // Matches the day/night switch so the page reveal and the sun→moon slide finish together
+              duration: 550,
+              easing: 'cubic-bezier(0.645, 0.045, 0.355, 1)',
               pseudoElement: '::view-transition-new(root)'
             }
           );

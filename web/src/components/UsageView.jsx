@@ -5,6 +5,11 @@ import {
 } from 'lucide-react';
 import TopologyGraph from './TopologyGraph';
 import CustomSelect from './CustomSelect';
+import SegmentedControl from './SegmentedControl';
+import UsageCompareLineChart from './usage/UsageCompareLineChart';
+import UsageWaffleChart from './usage/UsageWaffleChart';
+import { buildHourlyBuckets } from './usage/hourly-buckets';
+import CountUpValue from './CountUpValue';
 
 function parseUtcDate(ts) {
   if (!ts) return null;
@@ -39,52 +44,6 @@ function formatTime(isoStr) {
   return `${d.toLocaleTimeString()} ${d.toLocaleDateString()}`;
 }
 
-function buildHourlyBuckets(chartRows) {
-  const map = new Map();
-  for (const r of Array.isArray(chartRows) ? chartRows : []) {
-    if (r?.time_slot) {
-      map.set(r.time_slot, r);
-    }
-  }
-
-  const buckets = [];
-  const now = new Date();
-  const endHourMs = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate(),
-    now.getUTCHours(),
-    0,
-    0,
-    0
-  );
-
-  for (let i = 23; i >= 0; i--) {
-    const slotMs = endHourMs - i * 3600 * 1000;
-    const d = new Date(slotMs);
-    const yyyy = d.getUTCFullYear();
-    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const dd = String(d.getUTCDate()).padStart(2, '0');
-    const hh = String(d.getUTCHours()).padStart(2, '0');
-    const slotKey = `${yyyy}-${mm}-${dd}T${hh}:00:00Z`;
-    const row = map.get(slotKey);
-    const localHour = String(d.getHours()).padStart(2, '0');
-
-    buckets.push({
-      slotKey,
-      localLabel: `${localHour}:00`,
-      requests: Number(row?.requests || 0),
-      totalTokens: Number(row?.total_tokens || 0),
-      promptTokens: Number(row?.prompt_tokens || 0),
-      completionTokens: Number(row?.completion_tokens || 0),
-      mitmRequests: Number(row?.mitm_requests || 0),
-      proxyRequests: Number(row?.proxy_requests || 0),
-      transcriptRequests: Number(row?.transcript_requests || 0)
-    });
-  }
-  return buckets;
-}
-
 const SWAP_REASON_META = {
   direct: { text: 'Direct', cls: 'is-mint' },
   priority_override: { text: 'Priority #1', cls: 'is-sky' },
@@ -109,7 +68,7 @@ function isMitmTraceSwapped(m) {
 export default function UsageView() {
   const [summary, setSummary] = useState(null);
   const [logs, setLogs] = useState([]);
-  const [chartRows, setChartRows] = useState([]);
+  const [chartSnapshot, setChartSnapshot] = useState(() => ({ rows: null, now: new Date() }));
   const [mitmLogs, setMitmLogs] = useState([]);
   const [activeRequests, setActiveRequests] = useState([]);
   const [detectedAgents, setDetectedAgents] = useState([]);
@@ -117,6 +76,7 @@ export default function UsageView() {
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [breakdownTab, setBreakdownTab] = useState('account'); // 'account' | 'model' | 'provider'
   const [chartMetric, setChartMetric] = useState('tokens'); // 'tokens' | 'requests'
+  const [chartView, setChartView] = useState('waffle');
   const [logSourceFilter, setLogSourceFilter] = useState('all'); // 'all' | 'mitm' | 'proxy' | 'transcript'
   const [logStatusFilter, setLogStatusFilter] = useState('all'); // 'all' | 'ok' | 'error'
   const [logSearch, setLogSearch] = useState('');
@@ -139,16 +99,16 @@ export default function UsageView() {
         fetch(`/api/usage/summary?_t=${now}`, { cache: 'no-store' }),
         fetch(`/api/usage/logs?limit=100&_t=${now}`, { cache: 'no-store' }),
         fetch(`/api/usage/active?_t=${now}`, { cache: 'no-store' }),
-        fetch(`/api/usage/chart?_t=${now}`, { cache: 'no-store' })
+        fetch(`/api/usage/chart?hours=48&_t=${now}`, { cache: 'no-store' })
       ]);
       const sumData = await sumRes.json();
       const logsData = await logsRes.json();
       const activeData = await activeRes.json();
-      const chartData = chartRes.ok ? await chartRes.json() : [];
+      const chartData = chartRes.ok ? await chartRes.json() : null;
 
       setSummary(sumData);
       setLogs(Array.isArray(logsData) ? logsData : []);
-      setChartRows(Array.isArray(chartData) ? chartData : []);
+      if (Array.isArray(chartData)) setChartSnapshot({ rows: chartData, now: new Date(now) });
       const activeList = Array.isArray(activeData) ? activeData : (activeData.activeRequests || []);
       const agentsList = Array.isArray(activeData.detectedAgents) ? activeData.detectedAgents : [];
       setActiveRequests(activeList);
@@ -216,7 +176,7 @@ export default function UsageView() {
       setConfirmClear(false);
       setLogs([]);
       setMitmLogs([]);
-      setChartRows([]);
+      setChartSnapshot({ rows: [], now: new Date() });
       await fetchData();
       showToast(data?.message || 'Đã dọn dẹp toàn bộ lịch sử request logs!');
     } catch (err) {
@@ -251,16 +211,14 @@ export default function UsageView() {
     });
   }, [logs, logSourceFilter, logStatusFilter, logSearch]);
 
-  const hourlyBuckets = useMemo(() => buildHourlyBuckets(chartRows), [chartRows]);
-  const chartMax = useMemo(() => {
-    let max = 0;
-    for (const b of hourlyBuckets) {
-      const val = chartMetric === 'tokens' ? b.totalTokens : b.requests;
-      if (val > max) max = val;
-    }
-    return max;
-  }, [hourlyBuckets, chartMetric]);
-
+  const { hourlyBuckets, previousBuckets } = useMemo(() => {
+    const { rows, now } = chartSnapshot;
+    return {
+      hourlyBuckets: buildHourlyBuckets(rows, { now }),
+      previousBuckets: buildHourlyBuckets(rows, { offsetHours: 24, now })
+    };
+  }, [chartSnapshot]);
+  const chartReady = chartSnapshot.rows !== null;
   const chartTotals = useMemo(() => {
     return hourlyBuckets.reduce(
       (acc, b) => ({
@@ -402,7 +360,7 @@ export default function UsageView() {
 
       {/* 2. 4 KPI METRIC CARDS */}
       <div className="usage-kpi-grid">
-        <div className="usage-kpi-card is-sky">
+        <div className="usage-kpi-card card--inverse">
           <div className="usage-kpi-top">
             <span className="usage-kpi-label">Tổng Requests</span>
             <span className="usage-kpi-icon is-sky">
@@ -410,14 +368,14 @@ export default function UsageView() {
             </span>
           </div>
           <div className="usage-kpi-value usage-tnum">
-            {formatNumber(summary?.totals?.total_requests)}
+            <CountUpValue value={summary?.totals?.total_requests} format={formatNumber} />
           </div>
           <div className="usage-kpi-sub usage-tnum">
             MITM {formatNumber(bySourceMap.mitm)} · Gateway {formatNumber(bySourceMap.proxy)} · IDE {formatNumber(bySourceMap.transcript)}
           </div>
         </div>
 
-        <div className="usage-kpi-card is-peach">
+        <div className="usage-kpi-card">
           <div className="usage-kpi-top">
             <span className="usage-kpi-label">Prompt Tokens</span>
             <span className="usage-kpi-icon is-peach">
@@ -425,7 +383,7 @@ export default function UsageView() {
             </span>
           </div>
           <div className="usage-kpi-value usage-tnum">
-            {formatNumber(summary?.totals?.total_prompt_tokens)}
+            <CountUpValue value={summary?.totals?.total_prompt_tokens} format={formatNumber} />
           </div>
           <div className="usage-kpi-sub usage-tnum">
             {totalTokensOverall > 0
@@ -434,7 +392,7 @@ export default function UsageView() {
           </div>
         </div>
 
-        <div className="usage-kpi-card is-gray">
+        <div className="usage-kpi-card">
           <div className="usage-kpi-top">
             <span className="usage-kpi-label">Completion Tokens</span>
             <span className="usage-kpi-icon">
@@ -442,7 +400,7 @@ export default function UsageView() {
             </span>
           </div>
           <div className="usage-kpi-value usage-tnum">
-            {formatNumber(summary?.totals?.total_completion_tokens)}
+            <CountUpValue value={summary?.totals?.total_completion_tokens} format={formatNumber} />
           </div>
           <div className="usage-kpi-sub usage-tnum">
             {totalTokensOverall > 0
@@ -451,7 +409,7 @@ export default function UsageView() {
           </div>
         </div>
 
-        <div className="usage-kpi-card is-mint">
+        <div className="usage-kpi-card card--mint">
           <div className="usage-kpi-top">
             <span className="usage-kpi-label">Tổng Tokens Đã Đốt</span>
             <span className="usage-kpi-icon is-mint">
@@ -459,7 +417,7 @@ export default function UsageView() {
             </span>
           </div>
           <div className="usage-kpi-value usage-tnum">
-            {formatNumber(summary?.totals?.total_tokens)}
+            <CountUpValue value={summary?.totals?.total_tokens} format={formatNumber} />
           </div>
           <div className="usage-kpi-sub usage-tnum">
             {Number(summary?.totals?.avg_latency_ms || 0) > 0
@@ -491,59 +449,48 @@ export default function UsageView() {
             </span>
           </div>
 
-          <div className="usage-filter-group">
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${chartMetric === 'tokens' ? 'is-active' : ''}`}
-              onClick={() => setChartMetric('tokens')}
-            >
-              Tokens / giờ
-            </button>
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${chartMetric === 'requests' ? 'is-active' : ''}`}
-              onClick={() => setChartMetric('requests')}
-            >
-              Requests / giờ
-            </button>
+          <div className="usage-chart-controls">
+            <SegmentedControl
+              label="Chỉ số lưu lượng"
+              options={[
+                { value: 'tokens', label: 'Tokens / giờ' },
+                { value: 'requests', label: 'Requests / giờ' }
+              ]}
+              value={chartMetric}
+              onChange={setChartMetric}
+            />
+            <SegmentedControl
+              label="Kiểu biểu đồ lưu lượng"
+              options={[
+                { value: 'waffle', label: 'Ô' },
+                { value: 'line', label: 'Đường' }
+              ]}
+              value={chartView}
+              onChange={setChartView}
+            />
           </div>
         </div>
 
-        <div className="usage-chart-wrap">
-          <div className="usage-chart-bars">
-            {hourlyBuckets.map((b) => {
-              const val = chartMetric === 'tokens' ? b.totalTokens : b.requests;
-              const pct = chartMax > 0 ? Math.max(val > 0 ? 6 : 0, Math.round((val / chartMax) * 100)) : 0;
-              return (
-                <div key={b.slotKey} className="usage-chart-col">
-                  <div className="usage-chart-tooltip">
-                    <div className="usage-mono" style={{ fontWeight: 700, marginBottom: '2px' }}>
-                      {b.localLabel}
-                    </div>
-                    <div className="usage-tnum">Tokens: {formatNumber(b.totalTokens)}</div>
-                    <div className="usage-tnum">Requests: {formatNumber(b.requests)}</div>
-                    {b.requests > 0 && (
-                      <div className="usage-tnum" style={{ color: 'var(--ink-secondary)', fontSize: '10px', marginTop: '2px' }}>
-                        MITM {b.mitmRequests} · API {b.proxyRequests} · IDE {b.transcriptRequests}
-                      </div>
-                    )}
-                  </div>
-                  <div
-                    className={`usage-chart-bar ${chartMetric === 'requests' ? 'is-requests' : ''} ${val === 0 ? 'is-empty' : ''}`}
-                    style={{ height: val === 0 ? '2px' : `${pct}%` }}
-                  />
-                </div>
-              );
-            })}
-          </div>
-          <div className="usage-chart-axis">
-            {hourlyBuckets.map((b, idx) => (
-              <span key={`tick-${b.slotKey}`} className="usage-chart-tick usage-tnum">
-                {idx % 4 === 0 || idx === 23 ? b.localLabel : ''}
-              </span>
-            ))}
-          </div>
-        </div>
+        {chartView === 'line' ? (
+          <UsageCompareLineChart
+            current={hourlyBuckets}
+            previous={previousBuckets}
+            metric={chartMetric}
+            ready={chartReady}
+            formatNumber={formatNumber}
+            formatCompact={formatCompact}
+          />
+        ) : (
+          <UsageWaffleChart
+            buckets={hourlyBuckets}
+            metric={chartMetric}
+            ready={chartReady}
+            formatNumber={formatNumber}
+          />
+        )}
+        {!loading && !chartReady && (
+          <div className="usage-empty">Không thể tải biểu đồ lưu lượng 24h</div>
+        )}
       </div>
 
       {/* 5. LIVE EXECUTION TRACE (MITM & GATEWAY REAL-TIME) */}
@@ -606,25 +553,21 @@ export default function UsageView() {
 
         {mitmLogs.length > 0 && (
           <div className="usage-toolbar">
-            <div className="usage-filter-group">
-              {[
-                { id: 'all', label: 'Tất cả', count: mitmCounts.all },
-                { id: 'streaming', label: 'Đang chạy', count: mitmCounts.streaming },
-                { id: 'swapped', label: 'Đổi tài khoản', count: mitmCounts.swapped },
-                { id: 'downgraded', label: 'Hạ model', count: mitmCounts.downgraded },
-                { id: 'error', label: 'Lỗi', count: mitmCounts.error }
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`usage-btn-pill is-sm ${mitmFilter === item.id ? 'is-active' : ''}`}
-                  onClick={() => setMitmFilter(item.id)}
-                >
-                  <span>{item.label}</span>
-                  <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({item.count})</span>
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              label="Lọc execution trace"
+              value={mitmFilter}
+              onChange={setMitmFilter}
+              options={[
+                { value: 'all', label: 'Tất cả', count: mitmCounts.all },
+                { value: 'streaming', label: 'Đang chạy', count: mitmCounts.streaming },
+                { value: 'swapped', label: 'Đổi tài khoản', count: mitmCounts.swapped },
+                { value: 'downgraded', label: 'Hạ model', count: mitmCounts.downgraded },
+                { value: 'error', label: 'Lỗi', count: mitmCounts.error }
+              ].map(({ value, label, count }) => ({
+                value,
+                label: <>{label} <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({count})</span></>
+              }))}
+            />
           </div>
         )}
 
@@ -734,40 +677,17 @@ export default function UsageView() {
       {/* 6. BREAKDOWN SECTION (BY ACCOUNT / MODEL / PROVIDER) */}
       <div className="usage-panel">
         <div className="usage-panel-head">
-          <div className="usage-filter-group">
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${breakdownTab === 'account' ? 'is-active' : ''}`}
-              onClick={() => setBreakdownTab('account')}
-            >
-              <UserCheck size={13} />
-              <span>Theo Tài Khoản</span>
-            </button>
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${breakdownTab === 'model' ? 'is-active' : ''}`}
-              onClick={() => setBreakdownTab('model')}
-            >
-              <Layers size={13} />
-              <span>Theo Model</span>
-            </button>
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${breakdownTab === 'provider' ? 'is-active' : ''}`}
-              onClick={() => setBreakdownTab('provider')}
-            >
-              <Server size={13} />
-              <span>Theo Provider</span>
-            </button>
-            <button
-              type="button"
-              className={`usage-btn-pill is-sm ${breakdownTab === 'flow' ? 'is-active' : ''}`}
-              onClick={() => setBreakdownTab('flow')}
-            >
-              <Workflow size={13} />
-              <span>Theo Flow</span>
-            </button>
-          </div>
+          <SegmentedControl
+            label="Nhóm dữ liệu tổng hợp"
+            options={[
+              { value: 'account', label: <><UserCheck size={13} />Theo Tài Khoản</> },
+              { value: 'model', label: <><Layers size={13} />Theo Model</> },
+              { value: 'provider', label: <><Server size={13} />Theo Provider</> },
+              { value: 'flow', label: <><Workflow size={13} />Theo Flow</> }
+            ]}
+            value={breakdownTab}
+            onChange={setBreakdownTab}
+          />
 
           <span className="usage-panel-meta">
             Dữ liệu tổng hợp từ Database SQLite
@@ -888,24 +808,20 @@ export default function UsageView() {
         </div>
 
         <div className="usage-toolbar">
-          <div className="usage-filter-group">
-            {[
-              { id: 'all', label: 'Tất cả', count: sourceCounts.all },
-              { id: 'mitm', label: 'MITM', count: sourceCounts.mitm },
-              { id: 'proxy', label: 'Gateway', count: sourceCounts.proxy },
-              { id: 'transcript', label: 'Transcript', count: sourceCounts.transcript }
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`usage-btn-pill is-sm ${logSourceFilter === item.id ? 'is-active' : ''}`}
-                onClick={() => setLogSourceFilter(item.id)}
-              >
-                <span>{item.label}</span>
-                <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({item.count})</span>
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            label="Lọc theo nguồn"
+            value={logSourceFilter}
+            onChange={setLogSourceFilter}
+            options={[
+              { value: 'all', label: 'Tất cả', count: sourceCounts.all },
+              { value: 'mitm', label: 'MITM', count: sourceCounts.mitm },
+              { value: 'proxy', label: 'Gateway', count: sourceCounts.proxy },
+              { value: 'transcript', label: 'Transcript', count: sourceCounts.transcript }
+            ].map(({ value, label, count }) => ({
+              value,
+              label: <>{label} <span className="usage-mono usage-tnum" style={{ opacity: 0.75 }}>({count})</span></>
+            }))}
+          />
 
           <div className="usage-search-wrap">
             <div className="usage-select-status">
