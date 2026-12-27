@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { useStretchyIndicator } from '../hooks/use-stretchy-indicator';
+import '../styles/segmented-control.css';
 
 export default function SegmentedControl({ label, options, value, onChange, size = 'sm' }) {
   const groupRef = useRef(null);
@@ -20,14 +21,14 @@ export default function SegmentedControl({ label, options, value, onChange, size
   }
 
   return (
-    <div className="usage-filter-group segmented-control" role="radiogroup" aria-label={label} ref={groupRef}>
+    <div className={`segmented-control is-${size}`} role="radiogroup" aria-label={label} ref={groupRef}>
       <span className="segmented-thumb stretchy-indicator" data-stretchy-indicator aria-hidden="true" />
       {options.map((option, index) => {
         const selected = value === option.value;
         return (
           <button
             key={option.value}
-            className={`usage-btn-pill is-${size}${selected ? ' is-active' : ''}`}
+            className="segmented-option"
             data-indicator-key={option.value}
             type="button"
             role="radio"

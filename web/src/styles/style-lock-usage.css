@@ -1113,59 +1113,6 @@
   border: 1px solid var(--border-subtle);
 }
 
-.usage-filter-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.segmented-control {
-  position: relative;
-  isolation: isolate;
-  gap: 0;
-  padding: 3px;
-  background: var(--bg-surface-muted);
-  border-radius: var(--radius-pill);
-}
-
-.segmented-thumb::before {
-  content: "";
-  position: absolute;
-  inset: var(--indicator-cross-start) var(--indicator-end)
-    var(--indicator-cross-end) var(--indicator-start);
-  background: var(--bg-surface);
-  border-radius: var(--radius-pill);
-  box-shadow: var(--shadow-card);
-}
-
-.segmented-control > .usage-btn-pill {
-  position: relative;
-  border: 1px solid transparent;
-  background: transparent;
-}
-
-.segmented-control > .usage-btn-pill:hover:not(:disabled) {
-  background: var(--bg-canvas);
-}
-
-.segmented-control:not([data-indicator-ready]) > .usage-btn-pill.is-active {
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-card);
-}
-
-.segmented-control > .usage-btn-pill:focus-visible {
-  z-index: 1;
-}
-
-.segmented-label {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .usage-search-wrap {
   display: flex;
   align-items: center;
