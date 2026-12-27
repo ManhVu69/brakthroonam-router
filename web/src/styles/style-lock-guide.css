@@ -69,8 +69,7 @@
 }
 
 .guide-pill-btn:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .guide-pill-btn.is-active {
@@ -127,8 +126,7 @@
 }
 
 .guide-card--interactive:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .guide-step-head {

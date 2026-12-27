@@ -122,8 +122,7 @@
 }
 
 .usage-btn-pill:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .usage-btn-pill:disabled {
@@ -179,8 +178,7 @@
 }
 
 .usage-btn-icon:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .usage-confirm-inline {
@@ -954,8 +952,7 @@
 }
 
 .usage-chart-col:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 1px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .usage-waffle-stack {
@@ -1184,7 +1181,7 @@
 }
 
 .usage-search-box:focus-within {
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .usage-search-input {

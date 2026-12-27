@@ -130,8 +130,7 @@ pre,
 }
 
 .nav-list > .nav-item:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .nav-section-head {
@@ -194,8 +193,7 @@ pre,
 }
 
 .sidebar-theme-btn:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 button.nav-item,
@@ -448,8 +446,7 @@ button.nav-item.active .nav-item-icon,
 }
 
 .gateway-top-bar .btn-glass:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .gateway-top-bar .btn-glass:disabled {
@@ -586,8 +583,7 @@ button.nav-item.active .nav-item-icon,
 }
 
 .provider-card-v2:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 4px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .card-logo-badge {
@@ -813,7 +809,7 @@ button.nav-item.active .nav-item-icon,
 
 .control-select:focus {
   border-color: var(--border-ink);
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 /* Header & Table Action Buttons (Pill, 1.5px border) */
@@ -867,8 +863,7 @@ button.nav-item.active .nav-item-icon,
 }
 
 .btn-engine:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .btn-engine:disabled {
@@ -904,7 +899,7 @@ button.nav-item.active .nav-item-icon,
 }
 
 .manual-add-glass-card .field-input:focus {
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 /* Zero-Account Bento Cards */
@@ -1341,8 +1336,7 @@ button.nav-item.active .nav-item-icon,
 }
 
 .custom-select-trigger:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .custom-select-trigger:disabled {

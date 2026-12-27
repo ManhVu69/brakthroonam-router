@@ -142,8 +142,7 @@
 }
 
 .settings-btn-pill:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .settings-btn-pill:disabled {
@@ -220,8 +219,7 @@
 }
 
 .settings-btn-icon:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .settings-badge {
@@ -336,8 +334,7 @@
 }
 
 .settings-tab-pill:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .settings-tab-count {
@@ -606,7 +603,7 @@
 }
 
 .settings-input:focus {
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .settings-input.is-error {
@@ -749,8 +746,7 @@
 }
 
 .settings-toggle-input:focus-visible + .settings-toggle-track {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 /* 10. Alert Banner */
@@ -1197,8 +1193,7 @@
 }
 
 .settings-ide-meta-link:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
   border-radius: 4px;
 }
 
@@ -1241,8 +1236,7 @@
 }
 
 .settings-ide-btn:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .settings-ide-btn:disabled {
@@ -1377,8 +1371,7 @@
 }
 
 .settings-ide-inline-copy:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .settings-ide-strip-help {
@@ -1489,8 +1482,7 @@
 }
 
 .settings-ide-seg-btn:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 1px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .settings-ide-switch-label {
@@ -1538,8 +1530,7 @@
 }
 
 .settings-toggle-input:focus-visible + .settings-ide-switch-track {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .settings-ide-select-wrap {

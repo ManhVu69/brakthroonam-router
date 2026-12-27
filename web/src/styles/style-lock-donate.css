@@ -332,8 +332,7 @@
 }
 
 .donate-qr-frame:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .donate-qr-img {
@@ -447,8 +446,7 @@
 }
 
 .donate-btn-pill:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .donate-btn-pill:disabled {
@@ -496,8 +494,7 @@
 }
 
 .donate-btn-icon:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .donate-btn-icon.is-sm {

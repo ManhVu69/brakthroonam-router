@@ -79,8 +79,7 @@
 }
 
 .wf-target-pill:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .wf-target-pill:disabled {
@@ -202,7 +201,7 @@
 
 .wf-search-input:focus {
   background: var(--bg-surface);
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .wf-create-btn {
@@ -240,8 +239,7 @@
 }
 
 .wf-flow-item:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .wf-flow-item.is-active {
@@ -526,7 +524,7 @@
 
 .wf-text-input:focus {
   background: var(--bg-surface);
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .wf-slug-wrap {
@@ -543,7 +541,7 @@
 
 .wf-slug-wrap:focus-within {
   background: var(--bg-surface);
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .wf-slug-prefix {
@@ -1265,7 +1263,7 @@
 
 .wf-textarea-input:focus {
   outline: none;
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .wf-textarea-input.is-mono {

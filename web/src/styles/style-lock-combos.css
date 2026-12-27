@@ -169,8 +169,7 @@
 }
 
 .combos-btn-pill:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .combos-btn-pill:disabled {
@@ -1072,7 +1071,7 @@
 
 .combos-input:focus {
   background: var(--bg-surface);
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .combos-modal-chain-box {

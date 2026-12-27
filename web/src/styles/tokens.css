@@ -17,6 +17,7 @@
   --border-default: #b8c9c2;
   --border-subtle: #d4ddd8;
   --border-width: 1.5px;
+  --focus-ring: 0 0 0 3px rgba(79,156,130,.45);
 
   /* Motion shared by both themes */
   --dur-fast: 160ms;
@@ -135,6 +136,7 @@
   --ink-secondary: #a6bfb5;
   --ink-muted: #8aa89e;
   --border-ink: #466b5e;
+  --focus-ring: 0 0 0 3px rgba(159,207,189,.45);
   --border-default: #355249;
   --border-subtle: #253b35;
 

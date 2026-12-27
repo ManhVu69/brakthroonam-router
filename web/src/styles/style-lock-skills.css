@@ -133,8 +133,7 @@
 }
 
 .skills-btn-pill:focus-visible {
-  outline: 2px solid var(--border-ink);
-  outline-offset: 2px;
+  outline: none;  box-shadow: var(--focus-ring);
 }
 
 .skills-btn-pill:disabled {
@@ -440,7 +439,7 @@
 
 .skills-input:focus {
   background: var(--bg-surface);
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .skills-textarea {
@@ -460,7 +459,7 @@
 
 .skills-textarea:focus {
   background: var(--bg-surface);
-  box-shadow: var(--shadow-ink-sm);
+  box-shadow: var(--focus-ring);
 }
 
 .skills-toolbar-filters {
