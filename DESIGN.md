@@ -2,30 +2,40 @@
 > Paths: tokens=web/src/styles/tokens.css | sample=web/src/styles/ui-sample.jsx
 
 ## 1. Vibe & Density
-- **Style:** Neo-retro editorial brutalism — warm cream canvas, deep moss-green ink & 1.5px hard borders, zero-blur offset shadows (mint/peach), marker-style text highlights.
-- **Density:** Compact (technical dashboard) — Base unit: 4px (`--space-1`).
-- **Typography:** Heading `Be Vietnam Pro` (`--font-sans`) 600–700 `--tracking-tight` | Body `--font-sans` `--text-sm` / `--text-body-sm` `--leading-normal`–`--leading-relaxed` (zero negative tracking on body) | Caps labels `--text-xs` 600 `--tracking-caps` | Technical specs only (model IDs, URLs, ports, emails) `JetBrains Mono` (`--font-mono`) | Numbers/quotas `font-feature-settings: "tnum"`.
+
+- **Calm data desk.** Cool mint-gray canvas, soft shadows, thin borders and generous card radii. Give the most useful metric a single inverse accent.
+- **Density.** Compact 4px spacing grid. Controls are 32–36px high. Keep labels in sentence case. Sidebar group labels use caps.
+- **Typography.** Use Be Vietnam Pro for interface text. Page titles use `--text-2xl` at 600 with `--tracking-tight`. KPI values use `--text-xl` or `--text-2xl`, weight 600 and tabular numbers. Use JetBrains Mono for identifiers, URLs, ports and email addresses.
 
 ## 2. Layout Skeleton
-- **Shell:** Compact left sidebar (`220px`, bordered panel, no illustrations) + sticky topbar (`52px`) + fluid main workspace.
-- **Container:** Max-width `1360px`, page padding `16px`–`24px`, grid `12-col`, gap `16px`.
-- **Responsive / Theme:** `<768px` sidebar collapses to drawer | Light (Warm Cream `#fefbf0`) + Dark (Deep Moss Editorial `#0e1715`) via `tokens.css` `[data-theme="dark"]`.
 
-## 3. Component Signatures (Reference `tokens.css` only)
-- **Button (Pill):** `--bg-surface`, `--ink-primary`, `--border-width` solid `--border-ink`, `--radius-pill`, uppercase `--text-xs` `--tracking-caps`, padding `8px 18px` | Hover: `--bg-nav-active` + `--shadow-ink-sm` | Focus: `2px` outline `--border-ink` offset `2px` | Disabled: `opacity: 0.45`, no shadow.
-- **Card (Hard-Shadow):** `--bg-surface`, `--border-width` solid `--border-ink`, `--radius-md`, `--shadow-mint` / `--shadow-peach` / `--shadow-sky`, padding `--space-4` | Hover: keep `--bg-surface` & ink unchanged, `transform: translate(-2px, -2px)` + hard offset shadow (no dark bg, no blur).
-- **Card (Muted Banner):** `--bg-surface-muted`, no border/shadow, `--radius-md`, padding `--space-3` `--space-4`.
-- **Input:** `--bg-surface`, `--border-width` solid `--border-ink`, `--radius-sm`, height `36px`, padding `0 12px` | Focus: `--shadow-ink-sm`, outline none | Error: border `--status-danger`.
-- **Select (`<CustomSelect>`):** `--bg-canvas` trigger, `--border-width` solid `--border-ink`, `--radius-sm`; menu `--bg-surface`, `--radius-md`, `--shadow-ink-sm`; option hover/active `--bg-nav-active`.
-- **Highlight Mark:** Inline span with `--highlight-mint` or `--highlight-peach`, padding `1px 4px`, `--radius-sm`.
-- **Table / List:** Row height `36px`, `1px solid var(--border-subtle)` divider, uppercase `--text-xs` header.
+- **Desktop.** At 1024px and up, the app has a rounded `--bg-shell` frame with a 12px canvas gutter. The 220px sidebar shares the shell surface with a thin divider. The main workspace is fluid.
+- **Content.** Constrain the page container to 1360px and use a 16px grid gap.
+- **Mobile.** Below 768px, the sidebar becomes a drawer and the outer frame loses its gutter and radius.
+- **Themes.** Calm Mist and Calm Night share spacing and motion. Theme-specific colors come from `tokens.css`.
 
-## 4. Hard Rules (Do / Don't)
-- **DO:** Use `--border-width` (`1.5px`) solid `--border-ink` and zero-blur offset shadows (`--shadow-mint` / `--shadow-peach` / `--shadow-sky`) for primary cards.
-- **DO:** Keep dashboard density compact (`--space-3` / `--space-4` gaps, `36px` controls) and align numeric columns with `tabular-nums`.
-- **DON'T:** Do NOT copy the Billing page layout or add any character/people illustrations on the sidebar.
-- **DON'T:** No blurred drop shadows, no gradients, no pure `#000000` ink, no hardcoded hex values outside `tokens.css`.
-- **DON'T:** Never use native `<select>` elements (avoids OS default blue highlights); always use the shared `<CustomSelect>` component (`web/src/components/CustomSelect.jsx`).
+## 3. Component Signatures
+
+| Component | Appearance |
+| --- | --- |
+| Card | `--bg-surface`, 1px `--border-subtle`, `--radius-lg`, `--shadow-card`, 16px padding. Clickable cards use `--border-default` on hover. |
+| Inverse and mint cards | `.card--inverse` uses `--inverse-bg` with `--inverse-ink` and `--inverse-ink-muted`. `.card--mint` uses `--accent-mint-soft` and `--ink-primary`. |
+| Buttons | Primary uses the inverse colors and `--inverse-bg-hover`. Secondary uses `--bg-surface` with a 1px `--border-default` and a muted hover surface. Both use `--radius-pill`. |
+| Focus | Use `--focus-ring` on interactive controls and retain a visible outline in forced-colors mode. |
+| Inputs and selects | 36px high, `--bg-surface`, 1px `--border-default`, `--radius-md` and 12px inline padding. Use the shared `CustomSelect` with a softly elevated menu. |
+| Segmented controls | Muted pill track with 3px padding, a surface-colored thumb and `--shadow-card`. |
+| Badges | Pill shape, subtle status surface and no heavy border. Sidebar count badges use the inverse colors. |
+| Tables and lists | Aim for 40px rows, horizontal `--border-subtle` dividers and sentence-case header labels. |
+| Modal and drawer | Surface, `--radius-xl`, `--shadow-overlay` and `--bg-backdrop`. |
+| Charts | Use `--chart-1` through `--chart-4`, subtle grid lines and muted axis labels. |
+| Highlight | Use `--highlight-mint`, 1px by 4px padding and `--radius-sm`. |
+
+## 4. Design Rules
+
+- Use shared tokens, tabular numerals and visible focus states. Target WCAG AA contrast for text.
+- Give pages with KPI cards one inverse accent and at most one mint accent.
+- Use borders up to 1px and softly blurred shadows. Keep hover changes to color or elevation.
+- Preserve the dashboard's navigation, controls and content. Use original layouts and the existing app branding.
 
 ## 5. Motion
 - Use the duration, easing and stagger tokens in `web/src/styles/tokens.css` for new motion. Favor transform, opacity and clipping for movement.
