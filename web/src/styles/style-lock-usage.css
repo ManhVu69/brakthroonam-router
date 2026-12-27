@@ -974,7 +974,17 @@
 }
 
 .usage-chart-col:focus-visible {
-  outline: none;  box-shadow: var(--focus-ring);
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.usage-chart-col:last-child::after {
+  content: "";
+  position: absolute;
+  inset: -3px -1px;
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
 }
 
 .usage-waffle-stack {
@@ -989,7 +999,7 @@
   display: block;
   width: 100%;
   aspect-ratio: 1;
-  border-radius: var(--radius-sm);
+  border-radius: 3px;
   background: var(--chart-4);
   transition: background-color var(--dur-fast) var(--ease-out-3);
 }
@@ -997,6 +1007,7 @@
 .usage-waffle-cell.is-proxy { background: var(--chart-1); }
 .usage-waffle-cell.is-mitm { background: var(--chart-2); }
 .usage-waffle-cell.is-transcript { background: var(--chart-3); }
+.usage-waffle-cell.is-unattributed { background: var(--chart-2); opacity: 0.6; }
 
 .usage-waffle-stack--enter > .usage-waffle-cell {
   animation: usage-waffle-in var(--dur-enter) var(--ease-out-3) backwards;
@@ -1017,12 +1028,12 @@
 .usage-waffle-legend {
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
-  color: var(--ink-secondary);
+  color: var(--ink-muted);
   font-size: var(--text-xs);
 }
 
 .usage-waffle-legend .usage-waffle-cell {
-  width: 10px;
+  width: 8px;
 }
 
 .usage-chart-tooltip {
@@ -1034,7 +1045,7 @@
   z-index: 30;
   min-width: 155px;
   padding: 6px 9px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
   box-shadow: var(--shadow-overlay);
@@ -1068,7 +1079,7 @@
 }
 
 .usage-chart-tick {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 10px;
   font-weight: 600;
   color: var(--ink-muted);

@@ -452,7 +452,7 @@ button.nav-item.active .nav-item-icon,
 }
 
 :root:not([data-motion="reduce"]) :where(.view-enter > *) > :is(.metric-ribbon, .bento-section-header, .bento-trio-grid,
-    .usage-page-header, .usage-kpi-grid, .quota-header-row, .quota-telemetry-strip):nth-child(-n+6) {
+    .usage-page-header, .usage-kpi-grid, .quota-header-row, .quota-telemetry-strip, .skills-kpi-grid):nth-child(-n+6) {
   animation: view-rise var(--dur-enter) var(--ease-out-3) backwards;
   animation-delay: calc(var(--view-order, 0) * var(--stagger-step) * 2);
 }

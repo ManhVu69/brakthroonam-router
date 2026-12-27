@@ -41,7 +41,7 @@ export default function UsageWaffleChart({ buckets, metric, ready, formatNumber 
                 aria-label={`${time}. Tokens: ${tokens}. Requests: ${requests}. ${sourceInfo}`}
               >
                 <span className="usage-chart-tooltip" aria-hidden="true">
-                  <strong className="usage-mono">{bucket.localLabel}</strong>
+                  <strong className="usage-tnum">{bucket.localLabel}</strong>
                   <span className="usage-tnum">Tokens: {tokens}</span>
                   <span className="usage-tnum">Requests: {requests}</span>
                   {bucket.requests > 0 && <span className="usage-chart-source-mix">{sourceInfo}</span>}

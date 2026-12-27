@@ -121,7 +121,7 @@ pre,
 .nav-pill {
   background: var(--bg-nav-active);
   clip-path: inset(var(--indicator-start) var(--indicator-cross-end)
-    var(--indicator-end) var(--indicator-cross-start) round var(--radius-sm));
+    var(--indicator-end) var(--indicator-cross-start) round var(--radius-md));
 }
 
 .nav-list > .nav-item {
@@ -202,7 +202,7 @@ button.nav-item,
   font-size: var(--text-sm);
   font-weight: 500;
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
 }
 
