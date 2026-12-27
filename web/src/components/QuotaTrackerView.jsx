@@ -344,25 +344,7 @@ export default function QuotaTrackerView() {
     <div className="quota-tracker-shell">
       {/* Toast Notification */}
       {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          bottom: '24px',
-          right: '24px',
-          backgroundColor: 'var(--bg-surface)',
-          color: 'var(--ink-primary)',
-          border: 'var(--border-width) solid var(--border-ink)',
-          padding: '10px 18px',
-          borderRadius: 'var(--radius-md)',
-          fontSize: 'var(--text-sm)',
-          fontWeight: 600,
-          boxShadow: 'var(--shadow-mint)',
-          zIndex: 9999,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-          fontFamily: 'var(--font-sans)',
-          animation: 'fadeIn 0.15s ease'
-        }}>
+        <div className="quota-toast">
           <CheckCircle2 size={16} color="var(--ink-primary)" />
           <span>{toastMessage}</span>
         </div>
