@@ -7,6 +7,7 @@ import TopologyGraph from './TopologyGraph';
 import CustomSelect from './CustomSelect';
 import SegmentedControl from './SegmentedControl';
 import UsageWaffleChart from './usage/UsageWaffleChart';
+import { buildHourlyBuckets } from './usage/hourly-buckets';
 import CountUpValue from './CountUpValue';
 
 function parseUtcDate(ts) {
@@ -40,53 +41,6 @@ function formatTime(isoStr) {
   const d = parseUtcDate(isoStr);
   if (!d) return String(isoStr);
   return `${d.toLocaleTimeString()} ${d.toLocaleDateString()}`;
-}
-
-function buildHourlyBuckets(chartRows) {
-  const map = new Map();
-  for (const r of Array.isArray(chartRows) ? chartRows : []) {
-    if (r?.time_slot) {
-      map.set(r.time_slot, r);
-    }
-  }
-
-  const buckets = [];
-  const now = new Date();
-  const endHourMs = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate(),
-    now.getUTCHours(),
-    0,
-    0,
-    0
-  );
-
-  for (let i = 23; i >= 0; i--) {
-    const slotMs = endHourMs - i * 3600 * 1000;
-    const d = new Date(slotMs);
-    const yyyy = d.getUTCFullYear();
-    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const dd = String(d.getUTCDate()).padStart(2, '0');
-    const hh = String(d.getUTCHours()).padStart(2, '0');
-    const slotKey = `${yyyy}-${mm}-${dd}T${hh}:00:00Z`;
-    const row = map.get(slotKey);
-    const localHour = String(d.getHours()).padStart(2, '0');
-    const localMinute = String(d.getMinutes()).padStart(2, '0');
-
-    buckets.push({
-      slotKey,
-      localLabel: `${localHour}:${localMinute}`,
-      requests: Number(row?.requests || 0),
-      totalTokens: Number(row?.total_tokens || 0),
-      promptTokens: Number(row?.prompt_tokens || 0),
-      completionTokens: Number(row?.completion_tokens || 0),
-      mitmRequests: Number(row?.mitm_requests || 0),
-      proxyRequests: Number(row?.proxy_requests || 0),
-      transcriptRequests: Number(row?.transcript_requests || 0)
-    });
-  }
-  return buckets;
 }
 
 const SWAP_REASON_META = {
@@ -143,7 +97,7 @@ export default function UsageView() {
         fetch(`/api/usage/summary?_t=${now}`, { cache: 'no-store' }),
         fetch(`/api/usage/logs?limit=100&_t=${now}`, { cache: 'no-store' }),
         fetch(`/api/usage/active?_t=${now}`, { cache: 'no-store' }),
-        fetch(`/api/usage/chart?_t=${now}`, { cache: 'no-store' })
+        fetch(`/api/usage/chart?hours=48&_t=${now}`, { cache: 'no-store' })
       ]);
       const sumData = await sumRes.json();
       const logsData = await logsRes.json();
